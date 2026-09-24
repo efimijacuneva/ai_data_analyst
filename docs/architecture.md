@@ -1,0 +1,329 @@
+# Architecture
+
+> **Status:** Design document written in Phase 0. Sections are marked with the phase
+> in which they are implemented. See [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md)
+> for what actually exists today.
+
+## 1. Goals and non-goals
+
+**Goals**
+
+- Answer natural-language questions about user-uploaded tabular data with answers that are
+  **computed**, not generated. The LLM plans and explains; deterministic code calculates.
+- Train and evaluate ML models when a question calls for prediction, with every run tracked.
+- Be observable end to end: structured logs, agent/LLM traces, ML experiment tracking.
+- Be secure by default: uploaded data and LLM output are treated as untrusted input.
+- Be reproducible: one `docker compose` command locally, Terraform + CI/CD for AWS.
+
+**Non-goals**
+
+- A general "chat with anything" assistant. The system only answers questions about datasets.
+- Executing arbitrary SQL or Python produced by an LLM. This is never done (see ADR-007).
+- Multi-tenant enterprise features such as organisations, SSO or billing.
+- Real-time streaming analytics or datasets larger than a single worker's memory.
+
+## 2. System overview
+
+```mermaid
+flowchart TB
+    user([User / Browser])
+
+    subgraph client["Frontend (React + Vite, served by nginx)"]
+        ui[Web UI]
+    end
+
+    subgraph api_layer["API (FastAPI)"]
+        auth[Auth: JWT + ownership checks]
+        routes[REST routes /api/v1]
+        svc[Services: datasets, analyses, models, reports]
+    end
+
+    subgraph async_layer["Background processing"]
+        redis[(Redis<br/>Celery broker)]
+        worker[Celery worker]
+        subgraph graph["LangGraph agent workflow"]
+            orch[Orchestrator]
+            prof[Profiling agent]
+            ana[Analysis agent]
+            ml[ML agent]
+            viz[Visualization agent]
+            rep[Report agent]
+        end
+    end
+
+    subgraph data_layer["State and storage"]
+        pg[(PostgreSQL<br/>metadata and state)]
+        s3[(S3<br/>datasets, artifacts, models, reports)]
+        duck[[DuckDB<br/>in-process, read-only, per query]]
+    end
+
+    subgraph obs["Observability"]
+        mlflow[MLflow<br/>experiments and registry]
+        langfuse[Langfuse<br/>traces, generations, cost]
+        logs[Structured JSON logs<br/>CloudWatch in AWS]
+    end
+
+    llm{{LLM provider<br/>behind the LLMProvider interface}}
+
+    user --> ui --> routes
+    routes --> auth --> svc
+    svc --> pg
+    svc --> s3
+    svc -- enqueue --> redis --> worker
+    worker --> orch
+    orch --> prof & ana & ml
+    prof & ana & ml --> viz --> rep
+    ana --> duck
+    duck -. reads Parquet copy .-> s3
+    ml --> mlflow
+    orch & ana & ml & rep -. structured calls .-> llm
+    worker --> pg
+    worker --> s3
+    graph -. traces .-> langfuse
+    api_layer & async_layer -. logs .-> logs
+```
+
+### Request lifecycle, in short
+
+1. The **API** authenticates the user, validates input, writes metadata to **PostgreSQL**,
+   stores files in **S3**, and for long work **enqueues** a Celery task and returns `202`.
+2. The **worker** runs the **LangGraph** workflow. The LLM turns the question into a
+   *structured plan* (validated Pydantic objects). Deterministic code runs the plan on
+   **DuckDB** (analytics) or **scikit-learn** (ML) and renders charts.
+3. Results, steps and artifacts are persisted (PostgreSQL rows + S3 objects). The client
+   polls `/status` and then reads `/result`.
+4. Each LLM call, tool call and agent step is traced in **Langfuse**. Each ML run is logged
+   in **MLflow**.
+
+## 3. Component responsibilities
+
+| Component | Responsibility | Why it exists | Phase |
+|---|---|---|---|
+| FastAPI app | HTTP API, auth, validation, OpenAPI | Typed request/response contracts; async-capable; auto docs | 1–2 |
+| PostgreSQL | Users, dataset metadata, analyses, steps, models, reports | Relational integrity for application state | 1 |
+| S3 | Original files, Parquet copies, charts, reports, model artifacts | Large binary objects do not belong in a relational DB | 3 |
+| DuckDB | Analytical execution over one dataset version | Fast columnar SQL over Parquet, embedded, isolated from app DB | 4 |
+| LangGraph | Stateful multi-step agent workflow with branching and retries | Explicit, testable control flow instead of free-running agents | 5 |
+| LLMProvider | Provider-agnostic structured LLM calls | Swap providers; deterministic fake provider for tests | 6 |
+| scikit-learn / XGBoost | Model training and evaluation | Standard, well-understood tabular ML | 7 |
+| MLflow | Experiment tracking, model artifacts, model registry | ML lifecycle and reproducibility | 7 |
+| Langfuse | LLM/agent traces, token usage, cost, latency, evals | LLM-specific observability that APM tools lack | 8 |
+| Redis + Celery | Background job queue with retries | Analyses/training take longer than an HTTP request should | 9 |
+| React frontend | Upload, ask, track, inspect results | Usable demo for non-API users | 10 |
+| AWS (S3, ECR, IAM, EC2, CloudWatch) | Hosting | Realistic cloud deployment | 12 |
+| GitHub Actions | CI (lint, types, tests, build) and CD (ECR push, deploy) | Every change is verified before deploy | 13 |
+| Terraform | Declarative AWS infrastructure | Reproducible, reviewable infrastructure | 14 |
+
+## 4. Backend layering
+
+```text
+api/routes      HTTP only: parse/validate, call a service, map to response schema
+   │
+services/       business logic; no FastAPI or Celery imports
+   │
+db/repositories all SQL; every user-facing query is scoped by owner_id
+db/models       SQLAlchemy ORM models
+```
+
+Rules that keep the code base clean:
+
+- Routes never touch the ORM session directly. They call services.
+- Services receive their dependencies (repositories, storage, LLM provider) through
+  constructor or function arguments. FastAPI `Depends` and Celery tasks do the wiring, so
+  services are unit-testable with fakes.
+- `agents/` orchestrates. It calls `services/` for real work and `llm/` for language work.
+- `core/` has no imports from other app packages, so there are no circular dependencies.
+
+Planned module map (created in the phase noted, not as empty placeholders):
+
+| Package | Key modules | Phase |
+|---|---|---|
+| `core/` | `config.py`, `logging.py`, `errors.py`, `security.py` | 1–2 |
+| `db/` | `database.py`, `models/*.py`, `repositories/*.py`, Alembic migrations | 1–3 |
+| `api/` | `routes/health.py`, `auth.py`, `datasets.py`, `analyses.py`, `models.py`, `reports.py`, `dependencies.py` | 1–9 |
+| `services/storage` | `base.py` (ObjectStorage protocol), `s3.py` | 3 |
+| `services/data` | `ingestion.py`, `validation.py`, `profiling.py` | 3 |
+| `services/analysis` | `plan.py` (DSL), `compiler.py`, `executor.py` | 4 |
+| `agents/` | `state.py`, `orchestrator.py`, `profiling_agent.py`, `analysis_agent.py`, `ml_agent.py`, `visualization_agent.py`, `report_agent.py` | 5–7 |
+| `llm/` | `base.py` (LLMProvider), `anthropic.py`, `openai_compat.py`, `fake.py`, `prompts/` | 6 |
+| `services/ml` | `task_detection.py`, `pipeline.py`, `training.py`, `evaluation.py`, `tracking.py`, `inference.py` | 7 |
+| `observability/` | `tracing.py` (Langfuse wrapper, no-op when disabled) | 8 |
+| `workers/` | `celery_app.py`, `tasks.py` | 9 |
+
+## 5. Data model
+
+Implemented with SQLAlchemy 2.0 + Alembic (Phases 1–7). All primary keys are UUIDs and
+all timestamps are `timestamptz` in UTC.
+
+```mermaid
+erDiagram
+    users ||--o{ datasets : owns
+    users ||--o{ analyses : requests
+    datasets ||--|{ dataset_versions : has
+    dataset_versions ||--o{ analyses : "analysed by"
+    analyses ||--o{ analysis_steps : "consists of"
+    analyses ||--o{ artifacts : produces
+    analyses ||--o| reports : "summarised by"
+    analyses ||--o{ ml_experiments : "may train"
+    dataset_versions ||--o{ ml_experiments : "trained on"
+    ml_experiments ||--o{ ml_models : "candidate models"
+
+    users {
+        uuid id PK
+        string email UK "stored lower-cased"
+        string hashed_password "argon2"
+        bool is_active
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    datasets {
+        uuid id PK
+        uuid owner_id FK
+        string name
+        string description
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    dataset_versions {
+        uuid id PK
+        uuid dataset_id FK
+        int version_number "unique per dataset"
+        string original_filename "display only, sanitised"
+        string file_format "csv or xlsx"
+        bigint size_bytes
+        string sha256
+        string original_object_key
+        string parquet_object_key
+        int row_count
+        int column_count
+        jsonb schema_json
+        jsonb profile_json
+        string profiling_status
+        timestamptz created_at
+    }
+    analyses {
+        uuid id PK
+        uuid owner_id FK
+        uuid dataset_version_id FK
+        text question
+        string status "queued, running, completed, failed"
+        jsonb plan
+        jsonb result
+        string error_code
+        string celery_task_id
+        string trace_id "Langfuse"
+        timestamptz created_at
+        timestamptz started_at
+        timestamptz completed_at
+    }
+    analysis_steps {
+        uuid id PK
+        uuid analysis_id FK
+        int step_order
+        string agent
+        string status
+        jsonb input
+        jsonb output
+        string error
+        int duration_ms
+    }
+    artifacts {
+        uuid id PK
+        uuid analysis_id FK
+        uuid owner_id FK
+        string kind "chart, table, report, model"
+        string object_key
+        string content_type
+        bigint size_bytes
+        jsonb metadata
+    }
+    reports {
+        uuid id PK
+        uuid analysis_id FK "unique"
+        uuid owner_id FK
+        string title
+        text summary
+        jsonb content
+        string object_key
+    }
+    ml_experiments {
+        uuid id PK
+        uuid analysis_id FK
+        uuid dataset_version_id FK
+        uuid owner_id FK
+        string mlflow_experiment_id
+        string task_type "classification, regression"
+        string target_column
+        jsonb feature_columns
+        string selection_metric
+        string status
+    }
+    ml_models {
+        uuid id PK
+        uuid experiment_id FK
+        uuid owner_id FK
+        string algorithm
+        string mlflow_run_id
+        string mlflow_model_uri
+        string registered_model_name
+        int registered_model_version
+        jsonb metrics
+        bool is_selected
+    }
+```
+
+Design notes:
+
+- **`owner_id` is denormalised** onto every user-facing resource (datasets, analyses,
+  artifacts, reports, experiments, models). Every lookup is then
+  `WHERE id = :id AND owner_id = :current_user`, and a missing or foreign resource returns
+  `404`. This makes authorization bugs structurally hard to write (see [security.md](security.md)).
+- **Dataset versions are immutable.** Re-uploading creates a new version, so analyses and
+  models stay reproducible against the exact data they used.
+- **Large content lives in S3.** PostgreSQL stores object keys, hashes and compact JSON
+  summaries (profile, plan, result tables capped in size).
+- Indexes: `(owner_id, created_at DESC)` on list endpoints, `analyses.status`,
+  `analysis_steps(analysis_id, step_order)` unique, `dataset_versions(dataset_id, version_number)` unique.
+
+## 6. Delivery pipeline (CI/CD)
+
+Implemented in Phase 13.
+
+```mermaid
+flowchart LR
+    dev[Developer push / PR] --> gh[GitHub]
+    gh --> ci
+
+    subgraph ci["CI workflow (every push and PR)"]
+        direction TB
+        lint[Ruff lint + format check] --> types[MyPy]
+        types --> tests["Pytest: unit, integration, API<br/>Postgres and Redis service containers"]
+        tests --> build[Docker build verification]
+        fe[Frontend typecheck + build]
+        tf[terraform fmt + validate]
+    end
+
+    ci -- "all green, main branch only" --> cd
+
+    subgraph cd["CD workflow"]
+        direction TB
+        oidc["Assume AWS role via GitHub OIDC<br/>no stored AWS keys"] --> push["Build and push images to ECR<br/>tags: git SHA + semver"]
+        push --> deploy["Deploy: update EC2 via SSM<br/>pull the tagged images, restart"]
+        deploy --> smoke["Smoke test /health and /ready"]
+    end
+```
+
+Deployment only runs after CI succeeds on `main`. Images are tagged with the immutable git
+SHA, so every deploy can be traced back to an exact commit and rolled back.
+
+## 7. Related documents
+
+- [agents.md](agents.md): agent graph and analysis workflow
+- [data-pipeline.md](data-pipeline.md): upload, storage layout, profiling
+- [ml-pipeline.md](ml-pipeline.md): ML workflow and MLflow
+- [observability.md](observability.md): logging, Langfuse, metrics
+- [security.md](security.md): threat model and controls
+- [aws.md](aws.md): deployment architecture
+- [api.md](api.md): API contract
+- [testing.md](testing.md): test strategy and evaluation framework
+- [decisions.md](decisions.md): architecture decision records

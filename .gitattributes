@@ -1,0 +1,14 @@
+# Normalise line endings. Files that run inside Linux containers (shell
+# scripts, Dockerfiles, Python, YAML) must use LF even when edited on Windows.
+* text=auto eol=lf
+
+*.ps1   text eol=crlf
+*.bat   text eol=crlf
+*.cmd   text eol=crlf
+
+# Binary / data files
+*.png   binary
+*.jpg   binary
+*.xlsx  binary
+*.parquet binary
+*.pkl   binary
