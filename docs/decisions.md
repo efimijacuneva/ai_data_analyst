@@ -10,7 +10,7 @@ consequences. **Accepted** means the decision is final unless new information ap
 |---|---|---|
 | FastAPI | Typed HTTP API with validation and OpenAPI docs generated from code | 003 |
 | PostgreSQL | Relational application state with integrity constraints | 004 |
-| S3 | Durable, cheap storage for large files (datasets, charts, models, reports) | 005 |
+| S3 (SeaweedFS locally) | Durable, cheap storage for large files (datasets, charts, models, reports) | 005 |
 | DuckDB | Fast, embeddable, sandboxable SQL over Parquet for analysis | 007 |
 | Redis | Celery message broker / result backend | 010 |
 | Celery | Background jobs with retries and time limits for long analyses | 010 |
@@ -80,26 +80,60 @@ of concurrent connections.
 **Why UUIDs?** IDs appear in URLs and S3 keys. Non-sequential IDs don't leak counts, and they
 can be generated before the insert (for example, the S3 key is known before the row exists).
 
-## ADR-005: S3 for files, behind an `ObjectStorage` interface; S3-compatible emulator locally
-**Status:** Accepted (emulator image: **Proposed**, pinned in Phase 3)
+## ADR-005: S3 for files, behind an `ObjectStorage` interface; SeaweedFS as the local emulator
+**Status:** Accepted · Phase 3 (emulator chosen after research on 2026-09-24, before implementation)
 
-**Decision.** All file bytes go to S3 through a small `ObjectStorage` protocol with a boto3
-implementation. Locally, `S3_ENDPOINT_URL` points boto3 at an S3-compatible container. On
-AWS it is unset and the IAM role provides credentials. PostgreSQL stores only keys and metadata.
+**Decision.** All file bytes go to S3 through a small `ObjectStorage` protocol with a single
+boto3 implementation (`S3ObjectStorage`). Locally, `S3_ENDPOINT_URL` points boto3 at a
+**SeaweedFS** container (`chrislusf/seaweedfs:4.47`, pinned). On AWS the variable is unset,
+the key variables are empty, and the IAM role provides credentials. The same class and the
+same S3 API calls run in both places. PostgreSQL stores only object keys and metadata.
 
-**Why.** It keeps large binaries out of the database, gives cheap and durable storage and
+**Why S3.** It keeps large binaries out of the database, gives cheap and durable storage and
 presigned URLs, and uses one code path for local and cloud, so local development does not
 fake the integration.
 
-**Open point.** MinIO's community distribution changed in 2025. In Phase 3 we choose and pin
-a maintained S3-compatible image (MinIO build, or an alternative such as those Langfuse's own
-compose uses) and verify it works with boto3.
+**Emulator research (September 2026).**
+
+| Option | Status found | Verdict |
+|---|---|---|
+| MinIO (community) | Stopped publishing images and binaries in Oct 2025; upstream repo in maintenance mode Dec 2025, **archived Apr 2026**; Docker Hub `minio/minio` now returns 404. Chainguard ships a rebuild (`cgr.dev/chainguard/minio`, used by Langfuse's compose), but on top of a frozen upstream | Rejected: no upstream fixes |
+| LocalStack | Since 2026.03 the unified image **requires an account auth token**, even for S3 | Rejected: needs a third-party account and credential just to run tests |
+| RustFS | Apache-2.0, MinIO-like UX, but still **alpha** (1.0.0-alpha) | Rejected for now: too immature |
+| Garage | AGPL-3.0, stable, very light; needs manual `layout assign`, key and bucket creation through its own CLI | Viable, but more setup and a copyleft licence |
+| **SeaweedFS** | Apache-2.0, in production use since 2015, **very active** (4.45–4.47 released Aug 31–Sep 14, 2026); single container (`weed server -s3`) | **Chosen** |
+
+**Verified before adopting it** (throwaway spike with boto3 against 4.47): CreateBucket,
+PutObject, GetObject, HeadObject, ListObjectsV2, multipart upload (6 MiB, 5 MiB parts), presigned
+GET, and DeleteObjects all work. A **wrong secret is rejected** (`SignatureDoesNotMatch`) and
+**anonymous requests get 403**. It uses about 140 MiB of RAM.
+
+**Safety note.** SeaweedFS runs in *allow-all* mode when **no** identity is configured. Compose
+therefore makes `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` mandatory (`${VAR:?}`), and
+the smoke test asserts that anonymous access is refused.
+
+**Consequences.** SeaweedFS is a local-development and CI dependency only. Nothing in the
+application is SeaweedFS-specific: path-style addressing is enabled only when a custom
+endpoint is set. S3 features SeaweedFS lacks (object lock, advanced lifecycle rules) are not
+used by the app. Langfuse (Phase 8) needs its own S3-compatible store and will be pointed at
+this SeaweedFS instance (a separate bucket) instead of Langfuse's bundled MinIO, which is
+verified in Phase 8.
+
+**Sources:** MinIO archival ([minio/minio#21714](https://github.com/minio/minio/issues/21714),
+[Storm Developments, 2026](https://stormdevelopments.ca/blog/minio-s-community-edition-is-archived-what-still-runs-in-2026/));
+LocalStack auth token ([LocalStack blog](https://blog.localstack.cloud/2026-upcoming-pricing-changes/));
+alternatives ([Rilavek 2026 comparison](https://rilavek.com/resources/self-hosted-s3-compatible-object-storage-2026));
+SeaweedFS S3 API and credentials ([wiki](https://github.com/seaweedfs/seaweedfs/wiki/Amazon-S3-API),
+[releases](https://github.com/seaweedfs/seaweedfs/releases)); Langfuse compose
+([docker-compose.yml](https://github.com/langfuse/langfuse/blob/main/docker-compose.yml)).
 
 ## ADR-006: Store a normalised Parquet copy per dataset version
-**Status:** Accepted · Phase 3
+**Status:** Accepted · implemented in Phase 3
 
-Keep the original upload unchanged (audit) plus a typed Parquet copy used by DuckDB, the profiler
-and ML. Parsing happens once, at upload. Dataset versions are immutable.
+Keep the original upload unchanged (audit, sha256 recorded) plus a typed, zstd-compressed Parquet
+copy used by DuckDB, the profiler and ML. Parsing happens once, at upload. Both objects live under
+the version's own prefix (`datasets/{dataset_id}/versions/{version_id}/original/source.{ext}` and
+`…/data.parquet`). Dataset versions are immutable (ADR-021).
 
 ## ADR-007: The LLM emits a validated plan DSL; our code compiles it to DuckDB SQL
 **Status:** Accepted · Phase 4 (the **core safety decision**)
@@ -259,3 +293,58 @@ docker run --rm -v "$PWD/backend:/work" -w /work ghcr.io/astral-sh/uv:0.12.18-py
 - **Warnings are errors** in pytest (`filterwarnings = error`). This already caught two
   upcoming breakages during Phase 1: Starlette's test client moving from `httpx` to `httpx2`,
   and Alembic's `path_separator` deprecation.
+
+## ADR-020: Arrow-native ingestion and profiling (no pandas in the upload path)
+**Status:** Accepted · Phase 3
+
+**Context.** The brief lists pandas for data work. Upload parsing and profiling must be typed,
+memory-bounded and robust to messy files.
+
+**Decision.** Parse CSV with `pyarrow.csv`, stream XLSX rows with openpyxl (read-only), and
+compute the profile with `pyarrow.compute`. pandas is not a dependency in Phase 3. It will
+arrive with scikit-learn in Phase 7, where its API is the natural fit.
+
+**Why.** Arrow gives explicit column types (no object-dtype ambiguity), a compact columnar
+memory layout, and direct Parquet output with no conversion step. Its compute kernels
+(`count_distinct`, `value_counts`, `quantile`, `min_max`, `group_by`) cover the profile. Verified
+before adoption (pyarrow 25): a type change late in a multi-block CSV is re-inferred correctly;
+duplicate or blank headers and a BOM are handled; ragged rows raise (and the message quoting
+the row is not passed on).
+
+**Consequences.** pyarrow ships no type hints, so it has a scoped mypy override and Arrow
+values are `Any` at the boundary. One pitfall found and handled: Arrow infers `date32` for a
+`date`/`datetime` mix and silently drops the time, so such columns are promoted to datetime first.
+
+## ADR-021: Immutable dataset versions and failure-safe upload ordering
+**Status:** Accepted · Phase 3
+
+- **Immutability in the database.** A `BEFORE UPDATE` trigger on `dataset_versions` (migration
+  `0003`) rejects changes to anything except the profiling fields. It applies to ORM and raw
+  SQL alike, so no code path can rewrite the data an analysis or model was computed from.
+- **Ordering.** Validate, parse and profile (no side effects), then write both objects to
+  storage under a fresh version-id prefix, then lock the dataset row, assign the version number,
+  insert and commit. On failure after the storage writes, the prefix is deleted
+  (compensation). Deletes run in reverse order (rows, then objects). The worst case is an
+  orphaned object, never a row pointing at missing data.
+- **Profiling runs in the request** in Phase 3 (bounded by the size and row limits). It moves to
+  the Celery worker in Phase 9; `profiling_status` already models `pending`, `completed` and `failed`.
+- **Versioning** reuses the upload endpoint with a `dataset_id` form field. A version number is
+  assigned under `SELECT … FOR UPDATE`, backed by a unique `(dataset_id, version_number)` constraint.
+
+*Alternatives:* versioning by overwriting objects (loses reproducibility); a DB-first insert with
+a "pending upload" status (needs a sweeper for abandoned rows); S3 object versioning alone
+(not visible to the application model).
+
+## ADR-022: Storage provisioning and request-size limits
+**Status:** Accepted · Phase 3
+
+- **Buckets are infrastructure.** Locally, a one-shot `storage-init` Compose service creates the
+  bucket. On AWS, Terraform owns it, and the application's IAM role gets object-level
+  permissions only (no `CreateBucket`). `init_bucket` refuses to run without a custom endpoint.
+- **Body limits in middleware.** A pure ASGI middleware rejects bodies over the limit, either
+  from the declared `Content-Length` or by counting streamed chunks, before FastAPI buffers the
+  multipart body. That also caps what unauthenticated clients can make the server spool.
+  FastAPI converts errors raised during body parsing into a 400, so the middleware suppresses
+  the app's response and answers `413` itself.
+- **Readiness** checks the database and the bucket (`HeadBucket`) independently and reports each.
+  The number of S3 retries is configurable (`S3_MAX_ATTEMPTS`), which keeps probes fast.

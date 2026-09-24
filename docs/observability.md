@@ -1,6 +1,7 @@
 # Observability
 
-> **Status:** Structured logging, request IDs and health endpoints are **implemented** (Phase 1).
+> **Status:** Structured logging, request IDs and health endpoints are **implemented** (Phase 1;
+> readiness covers object storage since Phase 3).
 > MLflow follows in Phase 7, Langfuse in Phase 8 and CloudWatch in Phase 12.
 
 Three signals, each answering a different question:
@@ -24,6 +25,9 @@ Three signals, each answering a different question:
 - `user_id` is added to the access-log line of every authenticated request. It is set by the
   auth dependency through `request.state`. Auth events (`user_registered`, `login_failed` with a
   `reason`, `login_succeeded`, `token_rejected`) identify users by id only, never by email.
+- Dataset events (`dataset_version_created`, `dataset_deleted`, `profiling_failed`,
+  `storage_error`, `orphaned_objects`, `request_body_too_large`) carry ids, shape and sizes,
+  **never cell values or file names**. Parser and profiler failures are logged by exception type only.
 - Database errors: SQLAlchemy runs with `hide_parameters=True`, and PostgreSQL `DETAIL:` lines
   (which contain row values) are replaced with `[REDACTED]` in every formatted traceback.
 - Errors: full stack traces go to the logs (internal). Clients get only
@@ -83,7 +87,7 @@ S3 as its artifact store.
 | Endpoint | Meaning | Checks |
 |---|---|---|
 | `GET /health` | liveness: the process is up | none (always cheap) |
-| `GET /ready` | readiness: can serve traffic | DB `SELECT 1`; Redis/S3 added as those phases land |
+| `GET /ready` | readiness: can serve traffic | DB `SELECT 1` and S3 `HeadBucket`, reported separately; Redis added in Phase 9 |
 
 `/ready` returns `503` in the standard error format with `details.checks`, and logs only the
 exception type (driver messages can contain host or user names). When the database is down,

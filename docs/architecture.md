@@ -141,8 +141,8 @@ Planned module map (created in the phase noted, not as empty placeholders):
 | `core/` | `config.py`, `logging.py`, `middleware.py`, `errors.py`, `security.py` | 1–2 |
 | `db/` | `base.py`, `database.py`, `models/*.py`, `repositories/*.py`; migrations in `backend/migrations/` | 1–3 |
 | `api/` | `routes/health.py`, `auth.py`, `datasets.py`, `analyses.py`, `models.py`, `reports.py`, `dependencies.py` | 1–9 |
-| `services/storage` | `base.py` (ObjectStorage protocol), `s3.py` | 3 |
-| `services/data` | `ingestion.py`, `validation.py`, `profiling.py` | 3 |
+| `services/storage` | `base.py` (ObjectStorage protocol, key validation), `keys.py`, `s3.py`, `init_bucket.py` | 3 |
+| `services/data` | `formats.py`, `errors.py`, `uploads.py` (receive and sniff), `ingestion.py`, `profiling.py`; use cases in `services/datasets.py` | 3 |
 | `services/analysis` | `plan.py` (DSL), `compiler.py`, `executor.py` | 4 |
 | `agents/` | `state.py`, `orchestrator.py`, `profiling_agent.py`, `analysis_agent.py`, `ml_agent.py`, `visualization_agent.py`, `report_agent.py` | 5–7 |
 | `llm/` | `base.py` (LLMProvider), `anthropic.py`, `openai_compat.py`, `fake.py`, `prompts/` | 6 |
@@ -190,15 +190,19 @@ erDiagram
         int version_number "unique per dataset"
         string original_filename "display only, sanitised"
         string file_format "csv or xlsx"
+        string content_type "canonical, from sniffing"
         bigint size_bytes
         string sha256
         string original_object_key
         string parquet_object_key
+        bigint parquet_size_bytes
         int row_count
         int column_count
-        jsonb schema_json
-        jsonb profile_json
-        string profiling_status
+        jsonb column_schema
+        string profiling_status "pending, completed, failed"
+        jsonb profile
+        string profiling_error
+        timestamptz profiled_at
         timestamptz created_at
     }
     analyses {
@@ -279,7 +283,9 @@ Design notes:
   `WHERE id = :id AND owner_id = :current_user`, and a missing or foreign resource returns
   `404`. This makes authorization bugs structurally hard to write (see [security.md](security.md)).
 - **Dataset versions are immutable.** Re-uploading creates a new version, so analyses and
-  models stay reproducible against the exact data they used.
+  models stay reproducible against the exact data they used. A database trigger enforces this
+  (ADR-021). Versions carry no `owner_id` of their own; every query reaches them through
+  their dataset's `owner_id`.
 - **Large content lives in S3.** PostgreSQL stores object keys, hashes and compact JSON
   summaries (profile, plan, result tables capped in size).
 - Indexes: `(owner_id, created_at DESC)` on list endpoints, `analyses.status`,

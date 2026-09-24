@@ -39,6 +39,11 @@ report generation.
   application table is `TRUNCATE`d before each test. Wrapping tests in rolled-back
   transactions does not work here, because the TestClient runs sync endpoints in a thread
   pool, each with its own connection.
+- Real object storage for integration tests: the `${AWS_S3_BUCKET}-test` bucket on the local
+  SeaweedFS, emptied before each storage test. The fixture refuses names not ending in `-test`.
+- **Environment isolation:** an autouse fixture removes every settings variable before each test
+  (pydantic-settings reads the environment even in `model_validate`), so results never depend
+  on the machine. Infrastructure coordinates are captured once at import time.
 - `ruff check`, `ruff format --check`, and `mypy` in strict mode on `app/`, `migrations/` and `tests/`
 - The same commands run locally (in Docker) and in CI
 
@@ -53,7 +58,7 @@ make check         # lint + typecheck + tests
 These run `docker compose run --rm api pytest --cov` inside the dev image. `TEST_DATABASE_URL`
 is injected by Compose.
 
-Current suite (Phase 2): **108 tests**. Unit 57: config, logging and redaction, passwords, JWT forgery cases. API 45: health, errors, OpenAPI, CORS, and auth (register, login, `/me`, token and account failure modes, log hygiene). Integration 6: DB, readiness, migrations, `alembic check`.
+Current suite (Phase 3): **290 tests**. Unit 172: config, logging, security, filenames, content sniffing (zip bomb, macros, encryption, encodings), CSV/XLSX ingestion, profiling against `statistics`-module reference values, object keys. API 86: auth, datasets (upload, versions, list, delete), **cross-user authorization**, body limits, and failure compensation (storage outage, partial write, DB failure, profiler crash). Integration 32: migrations and `alembic check`, the immutability trigger, and S3 against SeaweedFS (multipart, prefix delete, wrong credentials, anonymous refusal, outages).
 
 ## 5. LLM / agent evaluation framework (Phases 8 and 11)
 

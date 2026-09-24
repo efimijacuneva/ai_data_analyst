@@ -1,7 +1,8 @@
 # API
 
-> **Status:** Contract design (Phase 0). Implemented so far: `/health`, `/ready` (Phase 1) and
-> `/api/v1/auth/*` (Phase 2). Each endpoint lists its implementing phase.
+> **Status:** Contract design (Phase 0). Implemented so far: `/health`, `/ready` (Phase 1),
+> `/api/v1/auth/*` (Phase 2) and `/api/v1/datasets/*` (Phase 3). Each endpoint lists its
+> implementing phase.
 > Once the backend runs, the live, authoritative spec is at `/docs` (Swagger UI) and
 > `/openapi.json`.
 
@@ -40,14 +41,15 @@ traces are never returned.
 | 401 | `INVALID_CREDENTIALS` | login failed; identical for unknown email and wrong password |
 | 403 | `FORBIDDEN` | authenticated but not allowed |
 | 403 | `USER_INACTIVE` | the account is disabled (login only reports this after a correct password) |
-| 404 | `NOT_FOUND`, `DATASET_NOT_FOUND`, `ANALYSIS_NOT_FOUND`, `MODEL_NOT_FOUND`, `REPORT_NOT_FOUND` | missing **or owned by another user** |
+| 400 | `BAD_REQUEST` | e.g. `name`/`description` sent together with `dataset_id` on upload |
+| 404 | `NOT_FOUND`, `DATASET_NOT_FOUND`, `DATASET_VERSION_NOT_FOUND`, `ANALYSIS_NOT_FOUND`, `MODEL_NOT_FOUND`, `REPORT_NOT_FOUND` | missing **or owned by another user** |
 | 409 | `EMAIL_ALREADY_REGISTERED`, `ANALYSIS_NOT_COMPLETED` | conflict with current state |
-| 413 | `FILE_TOO_LARGE` | upload exceeds limit |
+| 413 | `FILE_TOO_LARGE`, `PAYLOAD_TOO_LARGE` | upload over `MAX_UPLOAD_SIZE_MB`; any other body over 1 MiB |
 | 415 | `UNSUPPORTED_FILE_TYPE` | not CSV/XLSX |
-| 422 | `VALIDATION_ERROR`, `EMPTY_DATASET`, `MALFORMED_DATASET` | body/file failed validation |
+| 422 | `VALIDATION_ERROR`, `EMPTY_DATASET`, `MALFORMED_DATASET`, `DATASET_LIMIT_EXCEEDED` | body/file failed validation; too many rows/columns |
 | 429 | `RATE_LIMITED` | too many requests |
 | 500 | `INTERNAL_ERROR` | unexpected. Details only in the logs, by `request_id` |
-| 503 | `SERVICE_UNAVAILABLE` | dependency down (readiness) |
+| 503 | `SERVICE_UNAVAILABLE`, `STORAGE_UNAVAILABLE` | dependency down (readiness); object storage unreachable |
 
 ## 3. Authentication (Phase 2)
 
@@ -65,12 +67,35 @@ token in v1: the client logs in again after `expires_in` seconds (default 30 min
 Another user's resource returns `404`, exactly as if it did not exist.
 
 ```bash
-curl -X POST localhost:8000/api/v1/auth/register -H 'Content-Type: application/json'      -d '{"email":"analyst@example.com","password":"correct-horse-battery-staple"}'
-TOKEN=$(curl -s -X POST localhost:8000/api/v1/auth/login -H 'Content-Type: application/json'      -d '{"email":"analyst@example.com","password":"correct-horse-battery-staple"}' | jq -r .access_token)
+curl -X POST localhost:8000/api/v1/auth/register -H 'Content-Type: application/json' \
+     -d '{"email":"analyst@example.com","password":"correct-horse-battery-staple"}'
+TOKEN=$(curl -s -X POST localhost:8000/api/v1/auth/login -H 'Content-Type: application/json' \
+     -d '{"email":"analyst@example.com","password":"correct-horse-battery-staple"}' | jq -r .access_token)
 curl localhost:8000/api/v1/auth/me -H "Authorization: Bearer $TOKEN"
 ```
 
-## 4. Endpoints
+## 4. Datasets (Phase 3)
+
+`POST /api/v1/datasets/upload` (multipart/form-data):
+
+| Field | Required | Notes |
+|---|---|---|
+| `file` | yes | `.csv` (UTF-8) or `.xlsx`, ≤ `MAX_UPLOAD_SIZE_MB` (default 50) |
+| `name` | no | ≤ 200 chars; defaults to the file name without its extension. New datasets only |
+| `description` | no | ≤ 2000 chars. New datasets only |
+| `dataset_id` | no | add an immutable **new version** to one of *your* datasets (404 otherwise) |
+
+Returns `201 {"dataset": {...}, "version": {...}}`. The version includes the column schema
+(normalised `name`, original `source_name`, Arrow `dtype`) and the profile (see
+[data-pipeline.md](data-pipeline.md#6-profiling)). Object-storage keys are never exposed.
+
+```bash
+curl -X POST localhost:8000/api/v1/datasets/upload -H "Authorization: Bearer $TOKEN" \
+     -F "file=@sample_data/sales.csv;type=text/csv" -F "description=Demo sales"
+curl localhost:8000/api/v1/datasets -H "Authorization: Bearer $TOKEN"
+```
+
+## 5. Endpoints
 
 | Method | Path | Success | Description | Phase |
 |---|---|---|---|---|
@@ -81,7 +106,8 @@ curl localhost:8000/api/v1/auth/me -H "Authorization: Bearer $TOKEN"
 | GET | `/api/v1/auth/me` | 200 | current user (supports the frontend) | 2 |
 | POST | `/api/v1/datasets/upload` | 201 | multipart `file`, optional `name`, `description`; `dataset_id` to add a new version | 3 |
 | GET | `/api/v1/datasets` | 200 | list own datasets | 3 |
-| GET | `/api/v1/datasets/{dataset_id}` | 200 | dataset + versions + latest profile | 3 |
+| GET | `/api/v1/datasets/{dataset_id}` | 200 | dataset + versions (newest first) + latest version detail | 3 |
+| GET | `/api/v1/datasets/{dataset_id}/versions/{version_id}` | 200 | one version: schema + profile | 3 |
 | DELETE | `/api/v1/datasets/{dataset_id}` | 204 | delete metadata and stored objects | 3 |
 | POST | `/api/v1/analyses` | **202** | `{dataset_id, dataset_version_id?, question}` → `{analysis_id, status: "queued"}` | 5 / 9 |
 | GET | `/api/v1/analyses` | 200 | history (filter by dataset, status) | 5 |
@@ -96,7 +122,7 @@ curl localhost:8000/api/v1/auth/me -H "Authorization: Bearer $TOKEN"
 The two "supports the frontend" endpoints are small additions to the brief's list. The UI
 needs them to show the current user and to display charts without exposing the bucket.
 
-## 5. Analysis status lifecycle
+## 6. Analysis status lifecycle
 
 ```mermaid
 stateDiagram-v2

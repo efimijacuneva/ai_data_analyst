@@ -1,0 +1,1001 @@
+customer_id,signup_date,region,segment,age_band
+C0001,2024-08-02,North,Corporate,25-34
+C0002,2021-07-29,East,Small Business,45-54
+C0003,2021-03-07,North,Consumer,18-24
+C0004,2024-02-24,North,Corporate,25-34
+C0005,2023-07-09,East,Corporate,
+C0006,2021-11-23,East,Consumer,35-44
+C0007,2021-07-29,North,Consumer,55-64
+C0008,2022-06-26,West,Corporate,45-54
+C0009,2021-06-11,East,Corporate,35-44
+C0010,2024-03-28,North,Consumer,35-44
+C0011,2021-06-13,West,Small Business,45-54
+C0012,2024-07-25,West,Consumer,65+
+C0013,2022-07-01,West,Corporate,65+
+C0014,2021-12-17,East,Consumer,35-44
+C0015,2024-08-03,East,Consumer,18-24
+C0016,2022-04-15,West,Corporate,18-24
+C0017,2022-03-09,Central,Consumer,25-34
+C0018,2024-09-04,South,Small Business,25-34
+C0019,2022-06-27,North,Corporate,65+
+C0020,2024-04-12,South,Consumer,25-34
+C0021,2023-11-10,South,Corporate,25-34
+C0022,2024-07-09,North,Corporate,45-54
+C0023,2023-02-21,East,Consumer,55-64
+C0024,2021-01-24,East,Consumer,35-44
+C0025,2024-08-05,South,Consumer,18-24
+C0026,2022-06-24,Central,Corporate,18-24
+C0027,2024-07-04,South,Corporate,25-34
+C0028,2023-02-05,West,Consumer,55-64
+C0029,2021-01-02,East,Consumer,35-44
+C0030,2022-09-22,North,Consumer,18-24
+C0031,2021-06-25,West,Corporate,55-64
+C0032,2021-09-15,North,Consumer,35-44
+C0033,2023-12-17,West,Consumer,55-64
+C0034,2024-11-13,North,Consumer,65+
+C0035,2023-02-04,South,Consumer,25-34
+C0036,2021-05-12,South,Consumer,25-34
+C0037,2021-01-15,North,Corporate,18-24
+C0038,2022-11-08,North,Consumer,25-34
+C0039,2024-01-10,North,Small Business,45-54
+C0040,2022-05-13,West,Corporate,18-24
+C0041,2024-09-11,South,Consumer,65+
+C0042,2021-04-21,East,Small Business,45-54
+C0043,2022-11-26,West,Consumer,55-64
+C0044,2023-07-08,North,Consumer,18-24
+C0045,2023-06-27,West,Small Business,65+
+C0046,2024-01-13,West,Small Business,25-34
+C0047,2021-12-07,South,Consumer,18-24
+C0048,2021-12-04,South,Small Business,45-54
+C0049,2022-08-08,South,Small Business,55-64
+C0050,2024-09-17,West,Consumer,18-24
+C0051,2024-04-01,West,Consumer,18-24
+C0052,2024-04-11,South,Small Business,18-24
+C0053,2023-11-07,North,Consumer,65+
+C0054,2022-04-27,South,Small Business,55-64
+C0055,2024-05-02,North,Consumer,55-64
+C0056,2023-12-07,South,Consumer,35-44
+C0057,2022-05-04,North,Consumer,45-54
+C0058,2022-10-10,Central,Small Business,
+C0059,2024-06-26,Central,Small Business,25-34
+C0060,2023-11-03,North,Small Business,25-34
+C0061,2023-01-27,South,Consumer,35-44
+C0062,2024-06-06,Central,Corporate,65+
+C0063,2024-02-10,South,Corporate,25-34
+C0064,2022-06-26,North,Consumer,35-44
+C0065,2022-08-01,East,Corporate,65+
+C0066,2022-06-25,East,Consumer,18-24
+C0067,2021-07-09,East,Corporate,35-44
+C0068,2021-09-25,East,Consumer,55-64
+C0069,2024-12-16,South,Consumer,65+
+C0070,2021-11-02,East,Corporate,25-34
+C0071,2023-05-31,North,Consumer,18-24
+C0072,2023-01-03,North,Consumer,55-64
+C0073,2023-04-13,Central,Corporate,25-34
+C0074,2021-11-29,Central,Corporate,18-24
+C0075,2022-01-03,West,Consumer,65+
+C0076,2022-05-24,North,Corporate,18-24
+C0077,2023-08-22,North,Corporate,35-44
+C0078,2022-04-12,North,Corporate,35-44
+C0079,2021-05-23,Central,Consumer,45-54
+C0080,2024-10-23,Central,Consumer,18-24
+C0081,2022-06-19,North,Small Business,18-24
+C0082,2024-05-06,South,Corporate,55-64
+C0083,2023-11-14,North,Small Business,18-24
+C0084,2024-12-22,South,Consumer,65+
+C0085,2024-10-05,North,Consumer,35-44
+C0086,2024-06-30,South,Corporate,35-44
+C0087,2023-11-05,South,Consumer,35-44
+C0088,2024-02-10,North,Consumer,65+
+C0089,2021-12-23,East,Consumer,18-24
+C0090,2022-09-15,South,Consumer,65+
+C0091,2022-10-22,South,Consumer,45-54
+C0092,2021-12-14,East,Consumer,55-64
+C0093,2022-11-18,North,Small Business,35-44
+C0094,2022-04-06,West,Consumer,45-54
+C0095,2024-06-05,West,Consumer,65+
+C0096,2024-03-24,North,Corporate,25-34
+C0097,2021-10-30,East,Consumer,18-24
+C0098,2023-05-21,North,Corporate,45-54
+C0099,2021-04-13,East,Small Business,25-34
+C0100,2023-08-10,East,Small Business,45-54
+C0101,2024-06-08,West,Small Business,55-64
+C0102,2023-07-03,Central,Corporate,35-44
+C0103,2022-05-22,West,Consumer,45-54
+C0104,2024-07-07,North,Consumer,25-34
+C0105,2022-07-11,South,Small Business,25-34
+C0106,2022-04-19,South,Consumer,45-54
+C0107,2023-04-15,South,Consumer,45-54
+C0108,2023-03-09,Central,Consumer,55-64
+C0109,2023-02-19,South,Small Business,45-54
+C0110,2023-05-09,East,Corporate,25-34
+C0111,2023-09-27,North,Consumer,
+C0112,2022-11-20,East,Corporate,45-54
+C0113,2021-09-19,Central,Consumer,55-64
+C0114,2024-03-01,East,Consumer,45-54
+C0115,2022-01-08,North,Consumer,35-44
+C0116,2022-11-23,West,Consumer,45-54
+C0117,2022-06-01,West,Consumer,18-24
+C0118,2022-12-18,North,Consumer,18-24
+C0119,2021-03-05,Central,Consumer,
+C0120,2021-11-09,North,Consumer,25-34
+C0121,2023-08-11,East,Corporate,55-64
+C0122,2021-08-23,West,Consumer,55-64
+C0123,2021-02-22,Central,Consumer,45-54
+C0124,2023-03-24,Central,Consumer,65+
+C0125,2022-05-13,North,Corporate,55-64
+C0126,2021-09-05,West,Consumer,55-64
+C0127,2023-05-28,East,Consumer,18-24
+C0128,2023-05-11,West,Consumer,65+
+C0129,2023-07-31,West,Consumer,65+
+C0130,2022-07-08,East,Small Business,45-54
+C0131,2023-06-12,West,Consumer,25-34
+C0132,2021-06-27,North,Consumer,55-64
+C0133,2024-06-03,East,Consumer,35-44
+C0134,2022-01-08,South,Consumer,35-44
+C0135,2024-05-05,West,Consumer,
+C0136,2022-01-27,North,Corporate,25-34
+C0137,2024-11-15,South,Corporate,18-24
+C0138,2021-07-10,South,Consumer,65+
+C0139,2024-04-06,South,Consumer,65+
+C0140,2024-02-02,South,Corporate,35-44
+C0141,2022-04-18,North,Consumer,55-64
+C0142,2024-11-14,North,Consumer,65+
+C0143,2024-04-22,Central,Consumer,18-24
+C0144,2022-02-02,South,Consumer,65+
+C0145,2023-12-30,North,Consumer,35-44
+C0146,2024-11-29,Central,Corporate,18-24
+C0147,2021-01-26,East,Consumer,25-34
+C0148,2021-04-16,North,Small Business,18-24
+C0149,2023-04-01,South,Consumer,25-34
+C0150,2021-11-02,West,Small Business,25-34
+C0151,2021-08-31,East,Consumer,55-64
+C0152,2022-04-08,West,Consumer,35-44
+C0153,2024-04-20,Central,Consumer,55-64
+C0154,2021-07-23,Central,Consumer,65+
+C0155,2021-06-16,North,Consumer,18-24
+C0156,2023-04-17,South,Consumer,25-34
+C0157,2022-08-14,West,Corporate,65+
+C0158,2022-04-24,Central,Corporate,65+
+C0159,2022-02-10,South,Consumer,35-44
+C0160,2021-10-19,North,Consumer,65+
+C0161,2024-03-11,Central,Consumer,35-44
+C0162,2024-12-04,South,Consumer,45-54
+C0163,2021-06-14,East,Small Business,55-64
+C0164,2022-05-28,North,Consumer,55-64
+C0165,2024-04-17,Central,Small Business,35-44
+C0166,2024-03-26,North,Corporate,65+
+C0167,2023-06-25,Central,Consumer,65+
+C0168,2023-10-05,Central,Consumer,35-44
+C0169,2024-10-04,North,Consumer,45-54
+C0170,2022-08-14,East,Consumer,18-24
+C0171,2023-07-21,North,Consumer,45-54
+C0172,2023-11-20,West,Consumer,45-54
+C0173,2023-04-27,North,Consumer,45-54
+C0174,2024-07-04,South,Consumer,25-34
+C0175,2022-08-13,South,Corporate,65+
+C0176,2024-05-31,West,Corporate,18-24
+C0177,2024-02-06,South,Consumer,18-24
+C0178,2023-08-04,Central,Corporate,65+
+C0179,2022-08-21,East,Consumer,45-54
+C0180,2022-05-15,South,Consumer,55-64
+C0181,2023-11-07,West,Consumer,45-54
+C0182,2022-11-28,Central,Consumer,35-44
+C0183,2022-09-04,West,Consumer,25-34
+C0184,2023-07-04,East,Consumer,55-64
+C0185,2023-02-12,South,Consumer,65+
+C0186,2022-05-05,East,Consumer,18-24
+C0187,2022-10-14,West,Corporate,45-54
+C0188,2024-09-21,West,Corporate,18-24
+C0189,2021-09-16,East,Consumer,45-54
+C0190,2021-07-24,East,Consumer,45-54
+C0191,2024-09-02,Central,Consumer,35-44
+C0192,2022-11-25,East,Consumer,35-44
+C0193,2024-10-13,West,Consumer,65+
+C0194,2023-09-27,West,Consumer,65+
+C0195,2024-11-02,Central,Small Business,45-54
+C0196,2021-07-21,West,Corporate,25-34
+C0197,2024-11-22,South,Consumer,18-24
+C0198,2022-08-24,South,Consumer,45-54
+C0199,2024-03-05,East,Consumer,55-64
+C0200,2023-02-23,East,Consumer,25-34
+C0201,2022-04-21,South,Consumer,18-24
+C0202,2023-08-11,Central,Corporate,45-54
+C0203,2022-12-09,Central,Consumer,65+
+C0204,2022-05-28,South,Consumer,45-54
+C0205,2021-08-07,North,Consumer,65+
+C0206,2022-08-28,North,Corporate,18-24
+C0207,2024-03-05,West,Corporate,55-64
+C0208,2023-10-15,West,Small Business,25-34
+C0209,2024-05-28,West,Consumer,35-44
+C0210,2024-10-20,West,Corporate,25-34
+C0211,2024-07-10,North,Corporate,45-54
+C0212,2021-03-10,East,Corporate,35-44
+C0213,2022-11-01,West,Consumer,55-64
+C0214,2023-01-20,East,Small Business,35-44
+C0215,2023-09-14,Central,Consumer,18-24
+C0216,2023-08-18,Central,Consumer,65+
+C0217,2024-10-13,Central,Small Business,35-44
+C0218,2021-07-04,West,Consumer,45-54
+C0219,2023-01-25,East,Corporate,65+
+C0220,2023-01-31,North,Consumer,
+C0221,2024-02-24,South,Corporate,65+
+C0222,2023-08-09,Central,Consumer,25-34
+C0223,2021-04-03,Central,Consumer,18-24
+C0224,2022-04-26,Central,Consumer,65+
+C0225,2024-11-27,Central,Consumer,25-34
+C0226,2023-04-30,East,Corporate,35-44
+C0227,2021-03-09,East,Consumer,25-34
+C0228,2023-01-13,North,Corporate,65+
+C0229,2023-01-05,North,Consumer,45-54
+C0230,2021-07-07,East,Corporate,18-24
+C0231,2021-04-14,West,Consumer,55-64
+C0232,2022-02-25,North,Corporate,25-34
+C0233,2022-04-23,South,Consumer,18-24
+C0234,2022-07-22,West,Consumer,35-44
+C0235,2021-12-24,North,Small Business,35-44
+C0236,2022-05-03,East,Consumer,25-34
+C0237,2023-05-13,East,Corporate,35-44
+C0238,2023-11-18,East,Consumer,55-64
+C0239,2021-03-30,West,Small Business,35-44
+C0240,2023-07-28,East,Consumer,45-54
+C0241,2023-05-24,East,Consumer,18-24
+C0242,2021-06-15,South,Consumer,55-64
+C0243,2024-07-20,East,Corporate,55-64
+C0244,2023-12-23,South,Consumer,65+
+C0245,2021-08-23,West,Corporate,65+
+C0246,2022-03-17,South,Small Business,45-54
+C0247,2023-03-28,South,Consumer,65+
+C0248,2022-06-07,South,Consumer,18-24
+C0249,2021-07-06,West,Consumer,65+
+C0250,2023-02-03,West,Consumer,55-64
+C0251,2024-02-25,South,Consumer,65+
+C0252,2023-05-17,West,Corporate,55-64
+C0253,2022-10-02,South,Consumer,65+
+C0254,2023-09-15,North,Consumer,35-44
+C0255,2021-08-24,West,Consumer,55-64
+C0256,2024-06-27,East,Corporate,
+C0257,2024-09-09,West,Consumer,65+
+C0258,2022-09-25,Central,Consumer,25-34
+C0259,2024-03-05,East,Consumer,18-24
+C0260,2021-07-07,West,Consumer,35-44
+C0261,2021-11-19,South,Corporate,55-64
+C0262,2024-05-06,North,Consumer,55-64
+C0263,2021-04-12,East,Consumer,45-54
+C0264,2024-05-28,South,Consumer,18-24
+C0265,2022-12-08,South,Consumer,45-54
+C0266,2023-12-16,East,Consumer,55-64
+C0267,2021-04-23,North,Consumer,25-34
+C0268,2022-06-08,South,Consumer,45-54
+C0269,2021-12-26,North,Consumer,55-64
+C0270,2024-09-30,West,Consumer,18-24
+C0271,2023-06-13,North,Small Business,55-64
+C0272,2023-05-30,East,Corporate,18-24
+C0273,2023-04-10,North,Consumer,55-64
+C0274,2023-08-01,West,Small Business,18-24
+C0275,2022-05-14,South,Consumer,35-44
+C0276,2022-11-27,North,Corporate,65+
+C0277,2021-08-22,East,Consumer,35-44
+C0278,2024-08-14,West,Consumer,25-34
+C0279,2021-12-22,East,Corporate,25-34
+C0280,2024-07-10,South,Corporate,45-54
+C0281,2024-10-26,Central,Consumer,55-64
+C0282,2022-10-24,West,Corporate,18-24
+C0283,2023-08-19,South,Consumer,18-24
+C0284,2022-12-22,East,Consumer,18-24
+C0285,2023-01-26,West,Consumer,18-24
+C0286,2024-06-13,East,Consumer,65+
+C0287,2021-03-26,South,Corporate,35-44
+C0288,2024-05-24,South,Consumer,18-24
+C0289,2022-12-05,Central,Consumer,18-24
+C0290,2022-05-23,West,Small Business,55-64
+C0291,2021-11-22,South,Small Business,35-44
+C0292,2024-10-22,East,Corporate,18-24
+C0293,2022-11-07,North,Corporate,65+
+C0294,2024-09-06,Central,Corporate,18-24
+C0295,2024-04-08,East,Small Business,65+
+C0296,2024-12-01,East,Consumer,18-24
+C0297,2022-09-27,East,Corporate,25-34
+C0298,2024-10-04,West,Small Business,55-64
+C0299,2021-07-11,East,Consumer,35-44
+C0300,2022-09-25,North,Consumer,45-54
+C0301,2022-01-29,North,Consumer,18-24
+C0302,2023-11-06,West,Corporate,18-24
+C0303,2024-09-17,South,Corporate,45-54
+C0304,2021-11-12,North,Corporate,25-34
+C0305,2023-06-16,North,Consumer,45-54
+C0306,2024-06-04,South,Corporate,55-64
+C0307,2022-05-05,South,Corporate,25-34
+C0308,2023-01-24,East,Consumer,35-44
+C0309,2023-02-22,East,Consumer,25-34
+C0310,2024-05-23,North,Consumer,35-44
+C0311,2024-02-10,Central,Corporate,18-24
+C0312,2022-08-07,North,Consumer,55-64
+C0313,2021-10-29,West,Consumer,45-54
+C0314,2022-12-17,Central,Consumer,35-44
+C0315,2022-04-28,South,Consumer,35-44
+C0316,2021-07-22,West,Corporate,25-34
+C0317,2021-03-20,South,Corporate,25-34
+C0318,2024-12-15,South,Corporate,18-24
+C0319,2022-06-09,North,Consumer,55-64
+C0320,2023-12-17,South,Corporate,18-24
+C0321,2021-04-08,North,Corporate,18-24
+C0322,2021-08-16,West,Consumer,65+
+C0323,2023-11-22,East,Corporate,18-24
+C0324,2024-06-13,South,Consumer,65+
+C0325,2021-06-25,East,Consumer,55-64
+C0326,2023-11-06,West,Consumer,
+C0327,2023-08-21,North,Consumer,65+
+C0328,2021-02-03,South,Consumer,65+
+C0329,2024-07-10,North,Consumer,25-34
+C0330,2021-04-01,South,Consumer,65+
+C0331,2023-08-10,Central,Consumer,25-34
+C0332,2021-05-10,West,Small Business,25-34
+C0333,2021-03-31,West,Small Business,35-44
+C0334,2023-11-22,South,Corporate,18-24
+C0335,2024-08-17,North,Consumer,65+
+C0336,2022-11-11,North,Corporate,45-54
+C0337,2023-06-20,Central,Consumer,45-54
+C0338,2024-11-18,South,Small Business,18-24
+C0339,2023-05-20,North,Corporate,55-64
+C0340,2022-08-25,South,Consumer,35-44
+C0341,2023-07-03,East,Consumer,35-44
+C0342,2023-07-05,North,Small Business,45-54
+C0343,2022-07-17,East,Corporate,65+
+C0344,2024-07-29,South,Consumer,25-34
+C0345,2021-03-05,North,Corporate,18-24
+C0346,2021-09-16,North,Corporate,45-54
+C0347,2024-03-07,North,Consumer,35-44
+C0348,2023-02-01,South,Consumer,35-44
+C0349,2023-03-27,South,Consumer,18-24
+C0350,2022-01-17,South,Consumer,35-44
+C0351,2022-06-18,West,Consumer,65+
+C0352,2023-10-03,North,Consumer,25-34
+C0353,2023-07-01,Central,Corporate,35-44
+C0354,2024-09-29,South,Consumer,35-44
+C0355,2021-11-19,West,Small Business,35-44
+C0356,2023-11-08,North,Small Business,25-34
+C0357,2023-10-09,North,Consumer,55-64
+C0358,2021-09-23,East,Consumer,65+
+C0359,2023-09-08,East,Corporate,18-24
+C0360,2021-09-14,Central,Corporate,65+
+C0361,2023-11-26,South,Small Business,65+
+C0362,2024-04-18,North,Small Business,18-24
+C0363,2021-09-12,East,Consumer,65+
+C0364,2022-04-07,South,Small Business,18-24
+C0365,2022-05-29,North,Small Business,65+
+C0366,2022-09-13,East,Consumer,55-64
+C0367,2024-04-04,North,Corporate,55-64
+C0368,2022-11-23,West,Consumer,18-24
+C0369,2021-06-16,North,Corporate,65+
+C0370,2022-03-08,West,Consumer,45-54
+C0371,2024-07-08,East,Corporate,25-34
+C0372,2024-11-03,South,Consumer,25-34
+C0373,2023-06-20,South,Consumer,25-34
+C0374,2022-10-03,West,Consumer,35-44
+C0375,2023-03-28,North,Consumer,35-44
+C0376,2022-05-11,South,Consumer,18-24
+C0377,2021-04-14,South,Consumer,25-34
+C0378,2021-11-24,West,Small Business,25-34
+C0379,2021-11-23,South,Consumer,35-44
+C0380,2023-10-16,North,Small Business,25-34
+C0381,2022-03-17,East,Consumer,55-64
+C0382,2024-09-01,East,Consumer,
+C0383,2021-08-09,South,Small Business,45-54
+C0384,2023-01-20,North,Consumer,35-44
+C0385,2024-02-08,South,Consumer,55-64
+C0386,2022-07-27,West,Corporate,25-34
+C0387,2021-07-18,South,Corporate,35-44
+C0388,2021-10-23,North,Consumer,18-24
+C0389,2021-03-21,North,Consumer,45-54
+C0390,2021-11-02,East,Consumer,55-64
+C0391,2022-10-15,North,Small Business,35-44
+C0392,2024-04-30,South,Corporate,65+
+C0393,2024-02-27,South,Corporate,65+
+C0394,2021-08-13,Central,Consumer,65+
+C0395,2024-11-10,East,Consumer,65+
+C0396,2024-03-30,East,Corporate,25-34
+C0397,2023-12-10,East,Corporate,25-34
+C0398,2024-10-26,North,Consumer,25-34
+C0399,2021-02-08,South,Consumer,25-34
+C0400,2023-04-21,East,Corporate,65+
+C0401,2021-05-08,West,Consumer,65+
+C0402,2023-09-07,East,Consumer,55-64
+C0403,2022-12-03,East,Corporate,65+
+C0404,2024-08-10,West,Consumer,25-34
+C0405,2022-07-26,East,Consumer,35-44
+C0406,2022-08-15,West,Corporate,45-54
+C0407,2022-12-16,East,Small Business,35-44
+C0408,2021-09-07,East,Consumer,45-54
+C0409,2022-12-08,Central,Corporate,35-44
+C0410,2021-06-11,South,Consumer,45-54
+C0411,2022-03-15,North,Consumer,65+
+C0412,2022-07-11,North,Corporate,25-34
+C0413,2021-04-14,East,Consumer,18-24
+C0414,2021-07-25,South,Corporate,25-34
+C0415,2021-01-11,Central,Small Business,65+
+C0416,2023-09-02,South,Consumer,35-44
+C0417,2022-08-08,East,Small Business,55-64
+C0418,2022-04-21,East,Corporate,25-34
+C0419,2023-05-06,Central,Consumer,45-54
+C0420,2023-10-12,North,Corporate,35-44
+C0421,2021-03-18,North,Consumer,35-44
+C0422,2022-08-06,South,Corporate,25-34
+C0423,2023-10-30,South,Consumer,25-34
+C0424,2023-07-29,East,Corporate,
+C0425,2022-11-22,West,Consumer,25-34
+C0426,2024-06-05,West,Small Business,55-64
+C0427,2022-11-03,North,Corporate,25-34
+C0428,2023-09-05,South,Consumer,25-34
+C0429,2023-07-04,West,Small Business,65+
+C0430,2024-03-19,North,Corporate,18-24
+C0431,2024-09-29,North,Consumer,55-64
+C0432,2024-12-11,West,Corporate,35-44
+C0433,2023-01-23,East,Consumer,25-34
+C0434,2023-07-21,West,Corporate,55-64
+C0435,2023-08-23,West,Corporate,25-34
+C0436,2024-10-25,West,Small Business,45-54
+C0437,2023-12-18,West,Consumer,18-24
+C0438,2024-01-27,Central,Consumer,25-34
+C0439,2022-11-03,West,Consumer,65+
+C0440,2024-04-09,South,Small Business,18-24
+C0441,2023-07-18,North,Consumer,55-64
+C0442,2023-08-05,East,Consumer,
+C0443,2022-06-06,West,Corporate,18-24
+C0444,2023-05-18,South,Consumer,18-24
+C0445,2023-08-25,North,Consumer,65+
+C0446,2024-08-15,Central,Consumer,45-54
+C0447,2023-02-13,South,Corporate,55-64
+C0448,2021-09-30,East,Consumer,55-64
+C0449,2023-03-16,East,Corporate,18-24
+C0450,2021-02-16,Central,Consumer,45-54
+C0451,2023-12-26,South,Consumer,25-34
+C0452,2022-07-19,North,Small Business,18-24
+C0453,2024-09-14,South,Corporate,18-24
+C0454,2022-05-08,North,Consumer,55-64
+C0455,2024-10-08,West,Consumer,45-54
+C0456,2023-06-18,North,Consumer,18-24
+C0457,2021-10-14,East,Consumer,65+
+C0458,2024-03-25,South,Consumer,35-44
+C0459,2022-05-01,South,Consumer,25-34
+C0460,2023-04-27,South,Consumer,65+
+C0461,2021-12-25,East,Consumer,35-44
+C0462,2024-08-10,East,Corporate,45-54
+C0463,2023-04-17,North,Consumer,45-54
+C0464,2022-05-09,West,Consumer,45-54
+C0465,2021-04-29,East,Small Business,25-34
+C0466,2023-03-07,North,Consumer,45-54
+C0467,2023-01-30,North,Corporate,35-44
+C0468,2023-02-12,East,Corporate,25-34
+C0469,2024-04-18,West,Consumer,35-44
+C0470,2022-09-13,Central,Consumer,65+
+C0471,2021-08-29,West,Corporate,65+
+C0472,2024-05-22,West,Consumer,35-44
+C0473,2022-08-03,South,Consumer,35-44
+C0474,2023-01-07,East,Consumer,65+
+C0475,2023-08-20,West,Consumer,35-44
+C0476,2023-04-28,North,Small Business,18-24
+C0477,2022-06-19,East,Consumer,35-44
+C0478,2021-11-09,North,Consumer,25-34
+C0479,2023-10-20,East,Small Business,45-54
+C0480,2024-08-07,West,Consumer,35-44
+C0481,2021-12-13,North,Consumer,55-64
+C0482,2024-08-07,Central,Consumer,18-24
+C0483,2024-09-30,North,Consumer,65+
+C0484,2022-04-19,North,Consumer,45-54
+C0485,2023-02-04,North,Corporate,45-54
+C0486,2024-09-12,South,Consumer,18-24
+C0487,2021-02-04,East,Consumer,18-24
+C0488,2023-10-26,West,Corporate,25-34
+C0489,2021-08-08,Central,Consumer,55-64
+C0490,2023-12-15,North,Consumer,18-24
+C0491,2023-02-04,Central,Consumer,65+
+C0492,2022-04-08,South,Corporate,65+
+C0493,2021-03-06,North,Consumer,18-24
+C0494,2024-07-28,North,Consumer,45-54
+C0495,2024-08-13,West,Consumer,18-24
+C0496,2023-12-18,Central,Consumer,65+
+C0497,2024-03-06,South,Consumer,35-44
+C0498,2024-01-18,East,Consumer,35-44
+C0499,2021-02-02,Central,Consumer,65+
+C0500,2023-03-27,Central,Consumer,55-64
+C0501,2023-03-08,East,Consumer,65+
+C0502,2021-10-14,West,Corporate,65+
+C0503,2022-12-10,North,Consumer,35-44
+C0504,2024-05-24,West,Small Business,35-44
+C0505,2021-03-02,East,Corporate,25-34
+C0506,2022-12-30,East,Consumer,55-64
+C0507,2024-09-15,South,Corporate,25-34
+C0508,2021-05-31,North,Consumer,65+
+C0509,2021-11-12,West,Consumer,18-24
+C0510,2022-09-24,South,Corporate,18-24
+C0511,2022-01-19,South,Consumer,18-24
+C0512,2021-02-23,North,Consumer,35-44
+C0513,2023-02-28,North,Consumer,65+
+C0514,2024-02-20,Central,Small Business,25-34
+C0515,2024-11-04,South,Consumer,45-54
+C0516,2021-10-26,North,Consumer,45-54
+C0517,2021-06-07,South,Small Business,45-54
+C0518,2024-05-01,East,Consumer,18-24
+C0519,2023-03-22,South,Corporate,35-44
+C0520,2023-06-21,South,Corporate,55-64
+C0521,2021-10-06,South,Corporate,45-54
+C0522,2022-10-06,North,Consumer,65+
+C0523,2024-11-24,East,Small Business,35-44
+C0524,2023-02-10,South,Corporate,55-64
+C0525,2022-02-14,East,Consumer,55-64
+C0526,2021-02-25,Central,Consumer,45-54
+C0527,2022-08-20,West,Consumer,45-54
+C0528,2024-10-10,South,Corporate,65+
+C0529,2021-11-12,West,Corporate,55-64
+C0530,2023-09-09,East,Consumer,65+
+C0531,2023-05-07,East,Corporate,55-64
+C0532,2024-05-01,East,Consumer,65+
+C0533,2024-09-23,South,Corporate,65+
+C0534,2024-10-19,East,Small Business,45-54
+C0535,2021-08-05,North,Consumer,55-64
+C0536,2024-02-17,East,Consumer,45-54
+C0537,2023-08-07,West,Consumer,35-44
+C0538,2021-02-20,South,Consumer,18-24
+C0539,2021-08-26,West,Corporate,35-44
+C0540,2023-07-22,West,Consumer,18-24
+C0541,2023-06-17,West,Consumer,18-24
+C0542,2024-12-26,North,Corporate,65+
+C0543,2021-12-03,Central,Corporate,55-64
+C0544,2021-11-24,South,Consumer,45-54
+C0545,2024-07-13,North,Corporate,18-24
+C0546,2024-06-11,Central,Consumer,18-24
+C0547,2024-12-14,North,Consumer,18-24
+C0548,2024-03-28,North,Small Business,35-44
+C0549,2022-02-08,South,Consumer,55-64
+C0550,2024-08-01,South,Consumer,18-24
+C0551,2022-12-14,South,Consumer,65+
+C0552,2024-12-16,West,Small Business,65+
+C0553,2021-10-02,South,Consumer,35-44
+C0554,2024-11-21,North,Consumer,55-64
+C0555,2023-02-25,South,Consumer,65+
+C0556,2021-12-21,East,Consumer,35-44
+C0557,2023-07-13,East,Small Business,45-54
+C0558,2021-10-07,North,Consumer,65+
+C0559,2023-10-11,South,Consumer,45-54
+C0560,2023-09-28,North,Consumer,25-34
+C0561,2022-08-22,North,Consumer,45-54
+C0562,2024-03-04,West,Corporate,18-24
+C0563,2024-03-18,North,Corporate,35-44
+C0564,2024-01-16,West,Consumer,55-64
+C0565,2022-03-24,Central,Consumer,25-34
+C0566,2022-09-02,West,Consumer,18-24
+C0567,2023-06-19,West,Consumer,25-34
+C0568,2024-04-19,East,Small Business,45-54
+C0569,2021-12-06,East,Corporate,18-24
+C0570,2024-03-13,South,Consumer,35-44
+C0571,2024-12-12,South,Consumer,55-64
+C0572,2024-10-23,West,Consumer,45-54
+C0573,2021-05-02,Central,Small Business,25-34
+C0574,2022-05-27,North,Consumer,65+
+C0575,2023-03-16,South,Consumer,45-54
+C0576,2023-02-08,South,Corporate,18-24
+C0577,2023-04-06,East,Consumer,35-44
+C0578,2023-07-21,Central,Consumer,
+C0579,2021-07-10,West,Consumer,35-44
+C0580,2021-05-10,West,Consumer,25-34
+C0581,2023-10-11,North,Corporate,55-64
+C0582,2021-09-25,East,Consumer,65+
+C0583,2021-04-10,North,Corporate,18-24
+C0584,2021-09-12,Central,Consumer,45-54
+C0585,2022-02-19,Central,Small Business,35-44
+C0586,2021-11-22,West,Small Business,35-44
+C0587,2022-05-28,North,Corporate,18-24
+C0588,2023-03-23,East,Corporate,45-54
+C0589,2024-09-04,North,Consumer,18-24
+C0590,2021-09-29,East,Consumer,18-24
+C0591,2024-11-25,South,Consumer,65+
+C0592,2021-09-28,South,Consumer,18-24
+C0593,2021-07-31,South,Small Business,25-34
+C0594,2024-08-06,Central,Consumer,18-24
+C0595,2024-06-03,East,Consumer,65+
+C0596,2021-11-07,Central,Corporate,25-34
+C0597,2021-06-27,Central,Consumer,65+
+C0598,2023-02-26,South,Consumer,25-34
+C0599,2022-07-22,East,Consumer,65+
+C0600,2024-05-29,South,Small Business,
+C0601,2024-09-10,West,Consumer,25-34
+C0602,2023-03-14,South,Consumer,25-34
+C0603,2023-10-11,South,Consumer,18-24
+C0604,2023-12-18,Central,Consumer,35-44
+C0605,2021-09-28,South,Corporate,55-64
+C0606,2024-10-30,North,Consumer,18-24
+C0607,2021-02-04,East,Consumer,18-24
+C0608,2023-03-27,East,Corporate,45-54
+C0609,2023-05-18,West,Consumer,55-64
+C0610,2021-11-09,North,Consumer,25-34
+C0611,2021-11-15,East,Consumer,65+
+C0612,2024-10-26,East,Consumer,25-34
+C0613,2021-04-29,North,Small Business,55-64
+C0614,2024-05-31,North,Corporate,25-34
+C0615,2021-09-02,North,Consumer,
+C0616,2023-10-14,Central,Consumer,65+
+C0617,2022-06-15,North,Consumer,35-44
+C0618,2021-08-30,West,Consumer,35-44
+C0619,2023-12-09,North,Corporate,18-24
+C0620,2023-10-14,South,Consumer,55-64
+C0621,2021-12-08,South,Consumer,55-64
+C0622,2024-10-12,West,Consumer,18-24
+C0623,2021-01-26,North,Consumer,25-34
+C0624,2022-01-02,Central,Small Business,65+
+C0625,2024-09-04,South,Consumer,65+
+C0626,2022-10-18,North,Consumer,55-64
+C0627,2024-10-10,Central,Consumer,18-24
+C0628,2023-04-02,North,Consumer,35-44
+C0629,2022-11-02,North,Consumer,35-44
+C0630,2024-02-29,West,Corporate,35-44
+C0631,2024-04-26,Central,Small Business,65+
+C0632,2024-01-25,West,Consumer,
+C0633,2023-04-20,North,Consumer,65+
+C0634,2021-01-20,Central,Consumer,65+
+C0635,2022-09-22,North,Consumer,45-54
+C0636,2021-05-03,Central,Consumer,18-24
+C0637,2022-04-20,Central,Consumer,35-44
+C0638,2023-07-28,Central,Consumer,25-34
+C0639,2024-07-29,West,Consumer,45-54
+C0640,2024-09-18,Central,Consumer,35-44
+C0641,2023-03-16,West,Corporate,35-44
+C0642,2022-04-24,North,Consumer,55-64
+C0643,2021-08-12,North,Consumer,45-54
+C0644,2021-09-05,East,Small Business,35-44
+C0645,2023-08-07,North,Consumer,65+
+C0646,2022-09-16,West,Corporate,35-44
+C0647,2021-10-31,North,Consumer,55-64
+C0648,2021-04-11,East,Consumer,18-24
+C0649,2023-04-09,West,Consumer,18-24
+C0650,2023-08-05,North,Corporate,18-24
+C0651,2022-04-01,North,Corporate,65+
+C0652,2024-08-13,North,Consumer,18-24
+C0653,2021-02-14,Central,Consumer,25-34
+C0654,2021-07-08,Central,Corporate,18-24
+C0655,2023-08-03,North,Small Business,65+
+C0656,2023-03-20,South,Consumer,35-44
+C0657,2022-03-16,Central,Consumer,25-34
+C0658,2021-03-12,East,Corporate,45-54
+C0659,2023-04-24,Central,Consumer,45-54
+C0660,2021-10-09,South,Corporate,25-34
+C0661,2024-07-15,Central,Consumer,
+C0662,2023-02-23,West,Consumer,45-54
+C0663,2022-12-06,Central,Consumer,25-34
+C0664,2021-02-23,South,Consumer,35-44
+C0665,2021-04-30,West,Consumer,55-64
+C0666,2022-04-22,Central,Consumer,35-44
+C0667,2023-12-29,West,Small Business,25-34
+C0668,2024-03-25,West,Corporate,25-34
+C0669,2021-12-27,North,Consumer,35-44
+C0670,2024-04-26,North,Corporate,55-64
+C0671,2021-10-19,East,Consumer,45-54
+C0672,2024-01-16,South,Consumer,25-34
+C0673,2024-05-17,North,Consumer,
+C0674,2024-06-11,North,Consumer,35-44
+C0675,2021-05-02,North,Consumer,18-24
+C0676,2023-12-14,West,Small Business,65+
+C0677,2023-03-22,East,Consumer,25-34
+C0678,2023-06-14,West,Small Business,25-34
+C0679,2024-12-19,Central,Corporate,35-44
+C0680,2022-04-03,East,Corporate,65+
+C0681,2024-11-11,South,Consumer,
+C0682,2024-12-08,Central,Consumer,55-64
+C0683,2021-03-08,North,Consumer,55-64
+C0684,2022-03-29,East,Consumer,35-44
+C0685,2021-06-09,North,Small Business,18-24
+C0686,2024-12-22,East,Corporate,18-24
+C0687,2022-06-28,North,Corporate,18-24
+C0688,2021-01-03,North,Consumer,25-34
+C0689,2023-04-28,South,Consumer,18-24
+C0690,2023-09-09,West,Consumer,25-34
+C0691,2021-11-30,South,Corporate,18-24
+C0692,2022-10-15,North,Consumer,45-54
+C0693,2021-11-26,West,Consumer,18-24
+C0694,2022-11-24,East,Corporate,18-24
+C0695,2023-06-03,Central,Consumer,25-34
+C0696,2021-04-20,North,Consumer,65+
+C0697,2024-02-09,West,Corporate,35-44
+C0698,2022-09-02,North,Consumer,45-54
+C0699,2021-11-11,North,Consumer,65+
+C0700,2024-07-04,East,Consumer,
+C0701,2021-12-16,East,Small Business,18-24
+C0702,2022-09-24,West,Consumer,35-44
+C0703,2021-07-06,East,Consumer,45-54
+C0704,2023-01-27,North,Consumer,35-44
+C0705,2022-04-09,West,Consumer,65+
+C0706,2024-09-28,North,Corporate,45-54
+C0707,2024-04-22,North,Consumer,55-64
+C0708,2023-05-08,Central,Corporate,55-64
+C0709,2022-04-28,South,Consumer,65+
+C0710,2021-03-13,East,Small Business,65+
+C0711,2024-06-24,North,Small Business,25-34
+C0712,2022-03-10,West,Consumer,65+
+C0713,2023-06-11,North,Corporate,55-64
+C0714,2022-06-13,South,Corporate,18-24
+C0715,2023-03-06,East,Consumer,55-64
+C0716,2023-07-28,Central,Consumer,55-64
+C0717,2023-12-07,West,Consumer,55-64
+C0718,2024-04-19,East,Small Business,18-24
+C0719,2024-02-27,West,Corporate,35-44
+C0720,2023-04-22,North,Corporate,45-54
+C0721,2021-03-18,North,Consumer,65+
+C0722,2024-11-21,South,Consumer,65+
+C0723,2022-05-02,North,Consumer,35-44
+C0724,2021-02-11,South,Corporate,45-54
+C0725,2024-11-26,East,Small Business,35-44
+C0726,2023-06-27,West,Consumer,55-64
+C0727,2024-08-15,North,Consumer,45-54
+C0728,2023-09-20,West,Small Business,55-64
+C0729,2021-11-22,North,Corporate,55-64
+C0730,2024-03-10,North,Consumer,18-24
+C0731,2022-05-26,North,Consumer,25-34
+C0732,2022-07-16,South,Consumer,18-24
+C0733,2024-10-27,North,Consumer,25-34
+C0734,2023-08-30,East,Consumer,35-44
+C0735,2024-11-11,North,Consumer,55-64
+C0736,2022-03-15,West,Corporate,35-44
+C0737,2024-08-27,South,Consumer,65+
+C0738,2021-01-19,South,Consumer,18-24
+C0739,2022-04-04,North,Corporate,65+
+C0740,2024-08-09,North,Small Business,45-54
+C0741,2022-06-01,North,Consumer,55-64
+C0742,2023-03-25,East,Consumer,35-44
+C0743,2024-02-24,East,Corporate,18-24
+C0744,2023-09-14,North,Small Business,35-44
+C0745,2022-06-19,East,Small Business,25-34
+C0746,2021-11-04,East,Consumer,55-64
+C0747,2023-04-08,East,Corporate,65+
+C0748,2023-10-16,Central,Consumer,45-54
+C0749,2021-03-14,East,Small Business,35-44
+C0750,2022-04-01,East,Corporate,65+
+C0751,2023-01-05,East,Corporate,55-64
+C0752,2022-01-06,South,Consumer,65+
+C0753,2024-02-19,West,Consumer,35-44
+C0754,2024-09-02,North,Consumer,35-44
+C0755,2023-05-12,West,Consumer,35-44
+C0756,2023-08-08,West,Consumer,55-64
+C0757,2024-04-03,Central,Consumer,55-64
+C0758,2021-09-03,West,Consumer,18-24
+C0759,2021-11-05,North,Consumer,55-64
+C0760,2023-07-27,North,Small Business,18-24
+C0761,2023-09-26,South,Small Business,18-24
+C0762,2021-01-10,South,Consumer,55-64
+C0763,2021-11-21,South,Corporate,55-64
+C0764,2023-06-08,East,Consumer,45-54
+C0765,2021-01-10,North,Consumer,18-24
+C0766,2022-10-22,West,Consumer,
+C0767,2021-01-09,East,Consumer,35-44
+C0768,2022-10-02,North,Consumer,25-34
+C0769,2021-05-14,West,Consumer,65+
+C0770,2023-12-02,East,Consumer,25-34
+C0771,2022-12-03,Central,Consumer,25-34
+C0772,2023-04-07,North,Consumer,25-34
+C0773,2021-02-14,East,Consumer,65+
+C0774,2021-03-18,South,Corporate,55-64
+C0775,2021-04-10,East,Consumer,18-24
+C0776,2021-04-09,East,Consumer,55-64
+C0777,2022-06-02,South,Consumer,65+
+C0778,2021-01-20,South,Corporate,35-44
+C0779,2024-06-29,East,Consumer,18-24
+C0780,2023-11-14,West,Consumer,18-24
+C0781,2023-10-17,North,Consumer,55-64
+C0782,2022-02-18,South,Consumer,55-64
+C0783,2023-10-14,Central,Corporate,25-34
+C0784,2021-01-06,North,Consumer,55-64
+C0785,2024-10-02,South,Small Business,18-24
+C0786,2021-07-27,Central,Corporate,35-44
+C0787,2022-06-25,South,Consumer,18-24
+C0788,2022-08-19,South,Corporate,18-24
+C0789,2021-07-14,West,Small Business,
+C0790,2021-10-11,East,Consumer,45-54
+C0791,2024-06-27,North,Corporate,35-44
+C0792,2022-01-10,North,Consumer,45-54
+C0793,2024-11-13,West,Corporate,25-34
+C0794,2021-08-20,North,Corporate,25-34
+C0795,2021-08-01,South,Consumer,65+
+C0796,2023-06-17,North,Consumer,18-24
+C0797,2024-11-02,West,Corporate,45-54
+C0798,2023-09-27,North,Consumer,35-44
+C0799,2024-09-03,South,Corporate,65+
+C0800,2024-03-26,West,Consumer,35-44
+C0801,2023-11-30,East,Corporate,65+
+C0802,2022-05-25,South,Corporate,25-34
+C0803,2024-02-18,Central,Corporate,
+C0804,2021-11-18,East,Consumer,25-34
+C0805,2021-06-03,West,Consumer,35-44
+C0806,2021-04-14,East,Consumer,25-34
+C0807,2021-06-11,South,Corporate,45-54
+C0808,2023-07-05,South,Small Business,18-24
+C0809,2021-07-30,South,Consumer,18-24
+C0810,2024-05-22,Central,Corporate,55-64
+C0811,2022-02-28,East,Consumer,18-24
+C0812,2022-04-02,West,Consumer,55-64
+C0813,2023-08-27,West,Consumer,18-24
+C0814,2024-09-11,North,Consumer,35-44
+C0815,2024-01-27,East,Corporate,25-34
+C0816,2023-10-06,North,Corporate,18-24
+C0817,2022-06-05,East,Consumer,45-54
+C0818,2022-03-18,South,Corporate,18-24
+C0819,2023-04-29,North,Corporate,18-24
+C0820,2023-07-12,South,Consumer,45-54
+C0821,2021-01-09,East,Consumer,55-64
+C0822,2023-09-17,Central,Corporate,65+
+C0823,2024-03-30,North,Corporate,65+
+C0824,2024-05-14,East,Consumer,45-54
+C0825,2024-06-01,Central,Corporate,35-44
+C0826,2022-08-26,South,Consumer,65+
+C0827,2023-11-16,South,Corporate,65+
+C0828,2024-02-08,East,Consumer,35-44
+C0829,2024-11-07,South,Corporate,65+
+C0830,2021-12-31,East,Corporate,18-24
+C0831,2022-12-23,East,Consumer,65+
+C0832,2023-05-05,East,Small Business,45-54
+C0833,2021-01-27,East,Consumer,65+
+C0834,2021-04-26,North,Corporate,35-44
+C0835,2024-10-31,North,Corporate,35-44
+C0836,2022-02-22,West,Consumer,18-24
+C0837,2024-06-15,West,Corporate,65+
+C0838,2024-08-18,East,Consumer,65+
+C0839,2022-08-13,East,Consumer,45-54
+C0840,2024-11-04,South,Consumer,
+C0841,2022-05-30,North,Small Business,45-54
+C0842,2022-04-07,Central,Corporate,55-64
+C0843,2024-01-25,West,Consumer,25-34
+C0844,2022-08-26,South,Small Business,25-34
+C0845,2023-11-19,North,Consumer,35-44
+C0846,2021-09-24,North,Corporate,
+C0847,2023-08-14,West,Consumer,35-44
+C0848,2024-05-07,North,Small Business,65+
+C0849,2022-09-09,South,Consumer,65+
+C0850,2022-10-13,East,Small Business,55-64
+C0851,2021-11-23,South,Consumer,25-34
+C0852,2022-03-13,East,Consumer,55-64
+C0853,2023-12-23,South,Consumer,65+
+C0854,2021-01-19,North,Consumer,65+
+C0855,2024-06-10,Central,Consumer,35-44
+C0856,2023-02-21,Central,Small Business,55-64
+C0857,2022-08-03,North,Consumer,55-64
+C0858,2023-11-08,South,Consumer,25-34
+C0859,2022-10-19,East,Small Business,55-64
+C0860,2023-12-29,North,Consumer,25-34
+C0861,2024-11-04,South,Consumer,65+
+C0862,2023-06-11,East,Small Business,25-34
+C0863,2021-02-18,South,Consumer,18-24
+C0864,2021-12-31,West,Consumer,25-34
+C0865,2022-06-14,South,Consumer,35-44
+C0866,2021-02-04,South,Consumer,
+C0867,2024-06-20,North,Corporate,18-24
+C0868,2023-01-03,Central,Consumer,35-44
+C0869,2024-05-27,North,Corporate,45-54
+C0870,2024-09-15,North,Consumer,65+
+C0871,2023-03-12,West,Corporate,65+
+C0872,2021-10-23,South,Small Business,65+
+C0873,2024-08-19,South,Small Business,55-64
+C0874,2021-10-17,North,Consumer,55-64
+C0875,2024-01-27,Central,Consumer,65+
+C0876,2022-12-06,North,Small Business,25-34
+C0877,2021-11-26,North,Corporate,18-24
+C0878,2022-01-07,East,Consumer,55-64
+C0879,2023-08-03,East,Consumer,35-44
+C0880,2021-07-21,North,Consumer,35-44
+C0881,2021-09-20,East,Consumer,18-24
+C0882,2022-02-01,South,Consumer,35-44
+C0883,2024-11-21,East,Consumer,35-44
+C0884,2023-05-28,North,Consumer,65+
+C0885,2024-08-05,South,Corporate,65+
+C0886,2022-11-11,West,Consumer,35-44
+C0887,2023-09-25,East,Consumer,35-44
+C0888,2021-10-14,Central,Consumer,65+
+C0889,2021-06-06,West,Small Business,65+
+C0890,2021-03-05,West,Consumer,25-34
+C0891,2021-03-17,East,Consumer,45-54
+C0892,2024-09-01,West,Consumer,55-64
+C0893,2022-08-19,North,Consumer,35-44
+C0894,2023-10-26,North,Consumer,55-64
+C0895,2024-11-02,North,Consumer,25-34
+C0896,2024-03-05,Central,Corporate,65+
+C0897,2023-09-18,Central,Consumer,25-34
+C0898,2021-05-09,North,Consumer,55-64
+C0899,2023-01-10,South,Small Business,18-24
+C0900,2024-08-21,South,Corporate,35-44
+C0901,2022-06-24,East,Consumer,45-54
+C0902,2023-01-19,East,Small Business,35-44
+C0903,2023-02-10,Central,Consumer,35-44
+C0904,2023-09-25,West,Small Business,
+C0905,2021-10-12,South,Consumer,35-44
+C0906,2022-03-10,North,Consumer,18-24
+C0907,2024-09-15,North,Corporate,45-54
+C0908,2024-10-14,South,Consumer,45-54
+C0909,2021-02-15,North,Consumer,25-34
+C0910,2024-07-13,East,Small Business,25-34
+C0911,2022-06-13,Central,Consumer,55-64
+C0912,2024-07-29,North,Corporate,35-44
+C0913,2021-06-25,North,Corporate,45-54
+C0914,2021-12-16,North,Consumer,55-64
+C0915,2022-01-08,East,Consumer,65+
+C0916,2022-12-03,Central,Consumer,45-54
+C0917,2023-03-01,North,Consumer,55-64
+C0918,2024-11-02,South,Consumer,45-54
+C0919,2024-06-13,East,Small Business,18-24
+C0920,2021-07-10,South,Consumer,18-24
+C0921,2024-10-21,East,Consumer,18-24
+C0922,2024-11-29,East,Consumer,45-54
+C0923,2022-12-19,East,Corporate,65+
+C0924,2024-03-25,North,Consumer,25-34
+C0925,2021-06-21,South,Small Business,25-34
+C0926,2021-01-12,West,Corporate,18-24
+C0927,2023-12-01,North,Corporate,35-44
+C0928,2023-04-18,South,Consumer,35-44
+C0929,2022-06-20,West,Consumer,35-44
+C0930,2024-10-25,South,Consumer,55-64
+C0931,2023-09-16,North,Consumer,35-44
+C0932,2024-03-29,South,Corporate,65+
+C0933,2021-09-01,West,Consumer,25-34
+C0934,2021-07-25,North,Consumer,55-64
+C0935,2024-06-11,East,Corporate,65+
+C0936,2021-01-11,West,Corporate,55-64
+C0937,2023-06-11,North,Consumer,55-64
+C0938,2021-03-19,West,Small Business,65+
+C0939,2023-12-04,South,Small Business,25-34
+C0940,2024-08-04,South,Consumer,55-64
+C0941,2022-08-09,North,Corporate,65+
+C0942,2022-04-20,East,Corporate,65+
+C0943,2021-01-01,Central,Consumer,45-54
+C0944,2022-12-25,East,Consumer,18-24
+C0945,2024-12-12,North,Consumer,55-64
+C0946,2024-04-08,South,Small Business,55-64
+C0947,2022-02-03,South,Consumer,
+C0948,2021-12-25,South,Consumer,35-44
+C0949,2022-11-28,Central,Corporate,55-64
+C0950,2024-03-23,North,Consumer,45-54
+C0951,2022-05-14,West,Small Business,45-54
+C0952,2024-04-16,West,Consumer,45-54
+C0953,2024-07-21,West,Consumer,35-44
+C0954,2023-04-25,Central,Consumer,
+C0955,2022-06-24,North,Consumer,35-44
+C0956,2021-06-05,East,Consumer,25-34
+C0957,2024-03-20,North,Small Business,25-34
+C0958,2023-10-19,West,Consumer,35-44
+C0959,2022-02-28,North,Corporate,35-44
+C0960,2021-11-16,West,Consumer,65+
+C0961,2023-10-06,East,Corporate,18-24
+C0962,2023-09-15,South,Consumer,55-64
+C0963,2022-07-17,South,Small Business,35-44
+C0964,2023-03-26,North,Consumer,45-54
+C0965,2023-09-07,Central,Consumer,65+
+C0966,2021-12-24,South,Consumer,35-44
+C0967,2024-11-12,North,Corporate,18-24
+C0968,2022-10-29,South,Small Business,35-44
+C0969,2022-05-01,North,Small Business,25-34
+C0970,2023-10-19,South,Consumer,35-44
+C0971,2023-04-01,North,Consumer,55-64
+C0972,2024-11-05,North,Consumer,25-34
+C0973,2024-02-12,South,Consumer,65+
+C0974,2021-11-03,South,Consumer,25-34
+C0975,2024-07-15,East,Corporate,35-44
+C0976,2022-05-29,East,Consumer,65+
+C0977,2021-12-01,North,Corporate,65+
+C0978,2021-07-17,South,Consumer,55-64
+C0979,2024-02-16,Central,Consumer,
+C0980,2021-09-06,South,Corporate,55-64
+C0981,2024-03-25,East,Consumer,35-44
+C0982,2022-12-29,South,Consumer,45-54
+C0983,2021-06-10,South,Consumer,25-34
+C0984,2021-12-10,East,Small Business,55-64
+C0985,2024-03-16,South,Small Business,35-44
+C0986,2022-04-13,South,Corporate,55-64
+C0987,2024-08-13,South,Small Business,35-44
+C0988,2024-04-17,East,Consumer,18-24
+C0989,2021-09-14,West,Corporate,65+
+C0990,2021-06-13,North,Consumer,45-54
+C0991,2024-01-29,North,Corporate,18-24
+C0992,2021-08-01,North,Consumer,45-54
+C0993,2022-09-26,North,Corporate,25-34
+C0994,2021-09-26,East,Consumer,35-44
+C0995,2022-10-29,West,Consumer,35-44
+C0996,2024-01-29,South,Small Business,25-34
+C0997,2024-04-25,East,Corporate,55-64
+C0998,2023-06-10,East,Corporate,35-44
+C0999,2023-09-14,East,Corporate,35-44
+C1000,2023-04-25,North,Consumer,

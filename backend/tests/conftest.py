@@ -1,13 +1,14 @@
 """Shared fixtures.
 
-API tests build an isolated app per test via the factory. Tests that need a real
-database use ``test_database_url``, which points at a dedicated ``*_test``
-database and fails loudly (instead of silently skipping) when not configured.
+API tests build an isolated app per test via the factory. Tests that need real
+infrastructure use the dedicated test database (``*_test``) and test bucket
+(``*-test``); both fail loudly (instead of silently skipping) when not configured,
+and refuse any name that does not look like a test resource.
 
 Isolation between database tests is done by truncating all application tables
-before each test. (Wrapping each test in a rolled-back transaction does not work
-here: the TestClient runs sync endpoints in a thread pool with their own
-connections.)
+before each test (wrapping tests in rolled-back transactions does not work here:
+the TestClient runs sync endpoints in a thread pool with their own connections).
+The test bucket is emptied before each storage test.
 """
 
 import os
@@ -25,12 +26,30 @@ from app.core.config import Settings
 from app.db.base import Base
 from app.db.database import Database
 from app.main import create_app
+from app.services.storage.s3 import S3ObjectStorage
 
 # Nothing listens on port 1; connections are refused immediately.
 UNREACHABLE_DATABASE_URL = "postgresql+psycopg://nobody:nothing@127.0.0.1:1/unreachable"
+UNREACHABLE_S3_ENDPOINT = "http://127.0.0.1:1"
 TEST_CORS_ORIGIN = "http://allowed.example"
-# Throwaway value for tests only; real secrets live in .env / SSM.
+# Throwaway values for tests only; real secrets live in .env / SSM.
 TEST_JWT_SECRET = "test-only-jwt-secret-0123456789abcdefghijklmnopqrstuvwxyz"
+
+# Infrastructure coordinates for integration tests, captured once at import time,
+# before the isolation fixture below clears the environment for each test.
+_INFRA_ENV = {
+    name: os.environ.get(name)
+    for name in (
+        "TEST_DATABASE_URL",
+        "TEST_S3_BUCKET",
+        "S3_ENDPOINT_URL",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+    )
+}
+# pydantic-settings reads the environment even in Settings.model_validate(), so every
+# variable that maps to a Settings field is removed for the duration of each test.
+_SETTINGS_ENV_VARS = [name.upper() for name in Settings.model_fields]
 
 
 def make_settings(**overrides: object) -> Settings:
@@ -42,6 +61,13 @@ def make_settings(**overrides: object) -> Settings:
         "db_connect_timeout_seconds": 1,
         "api_cors_origins": [TEST_CORS_ORIGIN],
         "jwt_secret": TEST_JWT_SECRET,
+        "aws_s3_bucket": "unit-test-bucket",
+        "s3_endpoint_url": UNREACHABLE_S3_ENDPOINT,
+        "aws_access_key_id": "unit-test-key",
+        "aws_secret_access_key": "unit-test-secret",
+        "s3_connect_timeout_seconds": 1,
+        "s3_read_timeout_seconds": 5,
+        "s3_max_attempts": 1,
     }
     values.update(overrides)
     return Settings.model_validate(values)
@@ -53,6 +79,24 @@ def make_alembic_config(database_url: str) -> Config:
     config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
     config.attributes["configure_logger"] = False
     return config
+
+
+def _required_env(name: str) -> str:
+    value = _INFRA_ENV.get(name)
+    if not value:
+        pytest.fail(
+            f"{name} is not set. Run the suite inside Docker Compose "
+            "(`make test` / `scripts/dev.ps1 test`) or deselect with -m 'not integration'.",
+            pytrace=False,
+        )
+    return value
+
+
+@pytest.fixture(autouse=True)
+def _isolate_settings_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests see only the settings they pass explicitly (deterministic on any machine)."""
+    for name in _SETTINGS_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture
@@ -78,13 +122,7 @@ def client(app: FastAPI) -> Iterator[TestClient]:
 
 @pytest.fixture(scope="session")
 def test_database_url() -> str:
-    url = os.environ.get("TEST_DATABASE_URL")
-    if not url:
-        pytest.fail(
-            "TEST_DATABASE_URL is not set. Run the suite inside Docker Compose "
-            "(`make test` / `scripts/dev.ps1 test`) or deselect with -m 'not integration'.",
-            pytrace=False,
-        )
+    url = _required_env("TEST_DATABASE_URL")
     database_name = make_url(url).database or ""
     if not database_name.endswith("_test"):
         # Tests truncate tables and downgrade migrations: never point them at real data.
@@ -108,13 +146,53 @@ def database(migrated_database_url: str) -> Iterator[Database]:
     db.dispose()
 
 
+# ---------------------------------------------------------------------------
+# Real object storage (local SeaweedFS)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="session")
+def s3_test_settings() -> dict[str, object]:
+    bucket = _required_env("TEST_S3_BUCKET")
+    if not bucket.endswith("-test"):
+        pytest.fail(f"Refusing to use non-test bucket {bucket!r}", pytrace=False)
+    return {
+        "aws_s3_bucket": bucket,
+        "s3_endpoint_url": _required_env("S3_ENDPOINT_URL"),
+        "aws_access_key_id": _required_env("AWS_ACCESS_KEY_ID"),
+        "aws_secret_access_key": _required_env("AWS_SECRET_ACCESS_KEY"),
+    }
+
+
 @pytest.fixture
-def db_settings(migrated_database_url: str) -> Settings:
-    return make_settings(database_url=migrated_database_url)
+def storage(s3_test_settings: dict[str, object]) -> S3ObjectStorage:
+    object_storage = S3ObjectStorage.from_settings(make_settings(**s3_test_settings))
+    object_storage.ensure_bucket()
+    object_storage.delete_prefix("datasets/")
+    return object_storage
+
+
+# ---------------------------------------------------------------------------
+# App wired to real infrastructure
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def db_settings(migrated_database_url: str, s3_test_settings: dict[str, object]) -> Settings:
+    return make_settings(database_url=migrated_database_url, **s3_test_settings)
 
 
 @pytest.fixture
 def db_client(db_settings: Settings, database: Database) -> Iterator[TestClient]:
     """Client for an app wired to the real (freshly truncated) test database."""
     with TestClient(create_app(db_settings, database)) as test_client:
+        yield test_client
+
+
+@pytest.fixture
+def api_client(
+    db_settings: Settings, database: Database, storage: S3ObjectStorage
+) -> Iterator[TestClient]:
+    """Client for an app wired to the real test database and the real test bucket."""
+    with TestClient(create_app(db_settings, database, storage)) as test_client:
         yield test_client

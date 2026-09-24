@@ -22,9 +22,9 @@
 | 2 | Token forgery / misuse | ✅ JWT HS256, secret ≥ 32 chars from env (`SecretStr`). Algorithm pinned in config and at decode (`none`/HS512 rejected). Required and validated claims: `sub`, `exp`, `iat`, `nbf`, `iss`, `aud`, `jti`, `type`. 30-minute expiry. Deleted or disabled users are rejected even with a valid token | 2 |
 | 3 | User enumeration | ✅ Login: identical `401 INVALID_CREDENTIALS` body for unknown email and wrong password; timing equalised by verifying a dummy hash; disabled status revealed only after a correct password. *Registration does reveal that an email exists (`409`); see Limitations* | 2 |
 | 4 | Brute force | Rate limiting on the login endpoint | 11 |
-| 5 | **Broken object-level authorization (IDOR)** | All repository reads are scoped by `owner_id`. Foreign resources return `404` (existence is not revealed). Tests cover cross-user access for every resource. *Phase 2: `CurrentUser` dependency and the rule are in place (`/me` is proven per-user); the first owned resources and their cross-user tests arrive in Phase 3* | 2+ |
-| 6 | Malicious uploads | Extension allowlist, content sniffing, streamed size limit, parse limits. Excel formulas and macros are never evaluated | 3 |
-| 7 | Path traversal via filename | Filenames never used in paths. Object keys come from server UUIDs | 3 |
+| 5 | **Broken object-level authorization (IDOR)** | All repository reads are scoped by `owner_id`. Foreign resources return `404` (existence is not revealed). Tests cover cross-user access for every resource. ✅ *Phase 3: every dataset repository read takes `owner_id`; cross-user tests cover list, detail, version detail (including pairing one's own dataset id with another user's version id), delete and add-version, and check the owner's data is unchanged afterwards* | 2+ |
+| 6 | Malicious uploads | ✅ Extension allowlist + declared-MIME check + content sniffing (binary signatures, NUL bytes, strict UTF-8; OOXML structure). Size limit enforced in middleware (declared and streamed) and while spooling. XLSX: zip-bomb limits (entries, total size, ratio), macro (`vbaProject.bin`) and encrypted packages rejected, formulas never evaluated (`data_only`), external links not loaded, XML via **defusedxml**. Row/column limits. Parser errors become 422 without echoing content | 3 |
+| 7 | Path traversal via filename | ✅ The client filename is display-only (sanitised: last component, control/format characters removed). Temp files have fixed server names. Object keys come from UUIDs and an enum, and **every storage call re-validates its key** (no `..`, `\`, absolute paths or control characters) | 3 |
 | 8 | CSV/formula injection on export | Values starting with `= + - @` are escaped when exported to CSV | 10–11 |
 | 9 | **SQL injection / LLM-generated SQL** | The LLM never writes executable SQL. It emits a validated DSL plan, our compiler generates the SQL, and values are bound parameters | 4 |
 | 10 | Analytics escaping the sandbox | DuckDB in-memory, `enable_external_access=false`, `lock_configuration=true`, memory/thread/time/row limits. App Postgres unreachable | 4 |
@@ -35,7 +35,7 @@
 | 15 | CORS abuse | Explicit origin allowlist from config. No `*` together with credentials | 1 |
 | 16 | Information disclosure in errors | Central exception handlers return `{error: {code, message}}`. Stack traces only in logs | 1 |
 | 17 | Over-privileged cloud access | IAM roles scoped to a single bucket, repositories and parameters. OIDC for CI. No long-lived keys | 12–14 |
-| 18 | Public data exposure | S3 Block Public Access, SSE encryption, access only via API ownership checks and short-lived presigned URLs | 3, 12 |
+| 18 | Public data exposure | Locally: the emulator requires signed requests (credentials are mandatory in Compose; anonymous access is tested to return 403). API responses never include object keys. AWS: S3 Block Public Access, SSE, IAM role scoped to the bucket, short-lived presigned URLs | 3, 12 |
 | 19 | Vulnerable dependencies / images | Pinned lockfile, slim base images, non-root containers, ECR scan on push, dependency audit in CI | 1, 13 |
 | 20 | Model deserialization | Models are loaded only from our own MLflow store, never from user uploads | 7 |
 
@@ -62,4 +62,16 @@
 | Registration reveals whether an email exists (`409`) | Avoiding it needs an email-verification flow (outbound email) | Documented trade-off; revisit if email is added |
 | No refresh tokens or server-side revocation | Short (30 min) access tokens limit exposure; `jti` is included so a denylist can be added | Revisit in Phase 11 |
 | HS256 (shared secret) rather than asymmetric keys | One service both issues and verifies tokens | RS256/EdDSA only if other services need to verify |
+| Uploaded CSVs must be UTF-8 (Latin-1/Windows-1252 exports are rejected) | Guessing encodings silently corrupts text | Document; revisit with explicit encoding selection if needed |
+| Upload parsing and profiling run inside the API request | No worker yet | Moves to Celery in Phase 9 |
 | Frontend token storage (`sessionStorage`) is XSS-exposed | Bearer tokens keep CSRF out of scope | Phase 10 adds a strict CSP; httpOnly cookies are the hardening path |
+
+### Phase 3 review (2026-09-25)
+
+| Finding | Fix |
+|---|---|
+| A workbook with broken XML raised an `xml` `ParseError`, which the open step did not catch, so it would have returned **500** | any failure while opening or reading an untrusted workbook is now a `422` (regression test added) |
+| Column headers containing tabs/newlines lost their separators (`First\nName` became `FirstName`) | whitespace is collapsed before control characters are dropped |
+| Arrow silently truncated datetimes in `date`/`datetime`-mixed columns (data corruption) | dates are promoted to datetimes first (test added) |
+| pydantic-settings reads the environment even in `model_validate`, so test results could depend on the developer's environment | tests clear every settings variable (autouse fixture); this exposed and fixed 6 tests that relied on an ambient `AWS_S3_BUCKET` |
+| SeaweedFS runs in allow-all mode if no identity is configured | Compose makes the credentials mandatory; an integration test and the smoke test assert anonymous access is refused |

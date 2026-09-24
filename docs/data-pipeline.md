@@ -1,102 +1,138 @@
 # Data Pipeline
 
-> **Status:** Design (Phase 0). Upload and profiling are implemented in Phase 3, analytical
-> execution in Phase 4.
+> **Status:** Upload, validation, storage, Parquet normalisation and profiling are
+> **implemented** (Phase 3). Safe analytical execution (section 5) is the Phase 4 design.
+> Profiling runs synchronously inside the upload request until the Celery worker arrives
+> in Phase 9.
 
 ## 1. Upload flow
+
+The order is chosen so that a failure can never leave a database row pointing at missing
+data. Everything that can fail on bad input happens **before** any side effect. Storage writes
+happen before the database commit, and they are compensated if the commit fails.
 
 ```mermaid
 sequenceDiagram
     autonumber
     actor U as User
-    participant API as FastAPI
-    participant V as Validation
-    participant S3 as S3
+    participant MW as Body-size middleware
+    participant API as FastAPI (DatasetService)
+    participant FS as Temp dir (server-named files)
+    participant S3 as Object storage
     participant PG as PostgreSQL
-    participant P as Profiling
 
-    U->>API: POST /api/v1/datasets/upload (multipart, JWT)
-    API->>V: check extension (.csv, .xlsx), declared MIME, size limit (streamed)
-    V->>V: sniff content (xlsx must be a zip with the OOXML signature, csv must decode as UTF-8)
-    V->>V: parse with pandas (limits on rows and columns), reject empty or malformed
-    alt invalid
-        API-->>U: 400/413/415/422 {error: {code, message}}
+    U->>MW: POST /api/v1/datasets/upload (multipart, JWT)
+    MW->>MW: Content-Length over limit? 413 immediately. Chunked? count bytes and cut off at the limit
+    MW->>API: request
+    API->>API: auth, then dataset_id ownership check (404 before reading the file)
+    API->>API: sanitise filename (display only), extension and declared-MIME allowlists
+    API->>FS: spool to upload.csv / upload.xlsx in 1 MiB chunks, with sha256 and size limit
+    API->>FS: sniff content (CSV UTF-8 with no NUL bytes, XLSX zip-bomb/macro/encryption checks)
+    API->>API: parse to Arrow (pyarrow.csv / openpyxl read-only), normalise columns, enforce row/column limits
+    API->>FS: write data.parquet (zstd)
+    API->>API: profile the Arrow table (pyarrow.compute)
+    API->>S3: put original/source.{ext}, then data.parquet (under a fresh version-id prefix)
+    API->>PG: lock dataset row (new version) and insert dataset_version, then commit
+    alt commit or second write fails
+        API->>S3: delete the version prefix (compensation)
+        API-->>U: 5xx error, nothing persisted
     end
-    API->>S3: put original bytes under datasets/{dataset_id}/versions/{version_id}/original/
-    API->>S3: put normalised Parquet under .../versions/{version_id}/data.parquet
-    API->>PG: insert dataset + dataset_version (sha256, sizes, keys)
-    API->>P: profile (inline for small files, Celery task from Phase 9)
-    P->>PG: store profile_json, row and column counts, profiling_status
-    API-->>U: 201 {dataset, version, profiling_status}
+    API-->>U: 201 {dataset, version incl. schema + profile}
 ```
 
-### Validation rules
+Deletion runs the other way round: the rows are deleted and committed first, then the
+objects under `datasets/{dataset_id}/` are removed. In both directions the worst case after a
+crash is an **orphaned object** (logged as `orphaned_objects`), never a dangling reference.
+
+## 2. Validation rules
 
 | Check | Rule | Error |
 |---|---|---|
-| Extension | `.csv` or `.xlsx` only (case-insensitive) | `415 UNSUPPORTED_FILE_TYPE` |
-| MIME type | declared type must be plausible; content is sniffed since headers can lie | `415 UNSUPPORTED_FILE_TYPE` |
-| Size | `MAX_UPLOAD_SIZE_MB`, enforced while streaming, not after | `413 FILE_TOO_LARGE` |
-| Filename | never used as a path. Object keys are UUID-based; the name is sanitised for display only | n/a |
-| Parse | pandas parse must succeed; encoding UTF-8 (BOM tolerated) | `422 MALFORMED_DATASET` |
-| Empty | at least 1 data row and 1 column | `422 EMPTY_DATASET` |
-| Shape | column count and name length limits; duplicate or blank headers made unique | `422 MALFORMED_DATASET` |
-| Excel | first sheet only; macros are never evaluated (`openpyxl` does not execute them) | n/a |
+| Body size | JSON endpoints: 1 MiB. Upload: `MAX_UPLOAD_SIZE_MB` + 64 KiB multipart overhead. Enforced by middleware on the declared `Content-Length` *and* by counting chunked bytes | `413 FILE_TOO_LARGE` / `413 PAYLOAD_TOO_LARGE` |
+| File size | exact per-file check while spooling (`MAX_UPLOAD_SIZE_MB`, default 50) | `413 FILE_TOO_LARGE` |
+| Filename | never used on disk or in keys; last path component only, NFKC, control and format characters removed, ≤ 255 chars; display only | n/a |
+| Extension | `.csv` or `.xlsx` (case-insensitive). `.xls`, `.xlsm` and anything else are rejected | `415 UNSUPPORTED_FILE_TYPE` |
+| Declared MIME | must be plausible for the extension (for example `application/vnd.ms-excel` is accepted for `.csv`, as Windows browsers send it). **Advisory only**: content sniffing decides | `415` |
+| CSV content | no ZIP/PDF/image/executable signatures, no NUL bytes, strict UTF-8 (a UTF-8 BOM is allowed) | `415` / `422 MALFORMED_DATASET` |
+| XLSX package | ZIP magic; must contain `[Content_Types].xml` and `xl/workbook.xml`; no `vbaProject.bin` (macros); no encrypted entries; ≤ 10,000 parts; ≤ 512 MiB uncompressed; compression ratio ≤ 250 for parts over 1 MiB | `415` / `422` |
+| XLSX parsing | openpyxl `read_only=True`, `data_only=True` (cached values; **formulas are never evaluated**), `keep_links=False`, XML parsed through **defusedxml** (entity-expansion attacks refused) | `422 MALFORMED_DATASET` |
+| Structure | a ragged CSV row gets a message with **counts only** (Arrow's own message quotes the row); no data rows means `EMPTY_DATASET` | `422` |
+| Limits | `DATASET_MAX_ROWS` (1,000,000) and `DATASET_MAX_COLUMNS` (500); XLSX limits are enforced while streaming rows | `422 DATASET_LIMIT_EXCEEDED` |
 
-## 2. Storage layout (S3)
+Error messages never contain file contents, and parser failures are logged by exception
+type only.
+
+## 3. Normalisation to Parquet
+
+| Step | CSV | XLSX |
+|---|---|---|
+| Reader | `pyarrow.csv.read_csv`, delimiter sniffed from the first 64 KiB (`, ; \t \|`), quoted newlines supported | openpyxl streaming rows, first worksheet, first non-blank row is the header |
+| Types | inferred by Arrow over the whole file (a late non-numeric value correctly turns a column into text) | cell types kept (numbers, booleans, datetimes); a column with mixed types becomes text; `date`+`datetime` mixes are promoted to datetime (Arrow would otherwise silently drop the time) |
+| Missing values | `""`, `NA`, `N/A`, `n/a`, `NULL`, `null`, `NaN`, `nan`, `None`, `#N/A` become null | empty or blank cells become null; blank rows are skipped |
+| Columns | names trimmed, whitespace collapsed, control characters removed, max 128 chars; blank names become `column_N`; duplicates (case-insensitive) become `name_2`, `name_3`. The original header is kept as `source_name` | same |
+| All-empty column | stored as `string` (not Arrow `null`) for downstream tools | same |
+
+The Parquet file (zstd) is the single source for DuckDB (Phase 4), profiling and ML (Phase 7).
+The original upload is kept byte-for-byte for audit and reproducibility.
+
+## 4. Storage layout (S3 / SeaweedFS locally)
 
 ```text
 s3://{bucket}/
-├── datasets/{dataset_id}/versions/{version_id}/
-│   ├── original/{uuid}.{csv|xlsx}     # exact bytes uploaded (audit, reproducibility)
-│   └── data.parquet                   # normalised, typed copy used by DuckDB/ML
-├── artifacts/{analysis_id}/           # result tables (parquet/csv), intermediate outputs
-├── visualizations/{analysis_id}/      # chart PNGs
-├── reports/{analysis_id}/             # rendered report (markdown/JSON)
-└── models/{model_id}/                 # exported model artifacts (MLflow also keeps its own copy)
+└── datasets/{dataset_id}/versions/{version_id}/
+    ├── original/source.{csv|xlsx}    # exact uploaded bytes (sha256 stored in PostgreSQL)
+    └── data.parquet                  # normalised, typed copy
+# added in later phases: artifacts/{analysis_id}/, visualizations/{analysis_id}/,
+#                         reports/{analysis_id}/, models/{model_id}/
 ```
 
-- PostgreSQL stores **object keys**, not bytes.
-- Keys are built only from server-generated UUIDs, which rules out path traversal.
-- The bucket is private. Downloads go through the API (ownership check), which returns
-  short-lived presigned URLs or streams the object.
+- Keys are built **only** from server-generated UUIDs and a fixed extension enum
+  (`app/services/storage/keys.py`).
+- Defence in depth: every `ObjectStorage` call re-validates its key (relative path, segments
+  `[A-Za-z0-9][A-Za-z0-9._-]*`, no `..`, no `\`, no control characters, ≤ 512 chars). An unsafe key
+  raises before any network call.
+- `delete_prefix` requires a trailing `/`, so `datasets/abc` can never also match `datasets/abcdef…`.
+- PostgreSQL stores keys, sizes and hashes. The API never returns keys; clients never address storage.
+- **Same code everywhere:** `S3ObjectStorage` (boto3) talks to SeaweedFS locally (custom endpoint,
+  path-style, static emulator keys) and to AWS S3 in production (default endpoint, IAM role). See ADR-005.
+- The local bucket is created by the one-shot `storage-init` Compose service. On AWS, Terraform
+  owns the bucket and the application role has no `CreateBucket` permission.
 
-### Why a Parquet copy?
+## 5. Dataset versions are immutable
 
-CSV has no types and is slow to scan repeatedly. Converting once at upload time gives
-typed columns, compression, and fast columnar reads for DuckDB and pandas, and later
-analyses never have to re-parse the CSV. The original file is kept unchanged for auditability.
+Each upload creates a new `dataset_versions` row (`version_number` 1, 2, …, unique per dataset,
+assigned under a `SELECT … FOR UPDATE` lock on the dataset row). A PostgreSQL `BEFORE UPDATE`
+trigger (migration `0003`) rejects any change to a version's identity, file, keys, shape or
+schema. Only the profiling fields (`profiling_status`, `profile`, `profiling_error`,
+`profiled_at`) may change, so a future worker can re-profile. Analyses and models (later
+phases) therefore always refer to exactly the data they were computed from.
 
-### Local vs AWS
+## 6. Profiling
 
-The same `ObjectStorage` code (boto3) is used everywhere. Locally, `S3_ENDPOINT_URL` points
-to an S3-compatible emulator container. On AWS the variable is empty and credentials come
-from the IAM role. The integration is the same real S3 API in both places, not a mock.
+Computed with `pyarrow.compute` on the Arrow table already in memory (no re-read, no pandas).
 
-## 3. Profiling
+| Metric | Scope | Exact or sampled |
+|---|---|---|
+| rows, columns, in-memory size | dataset | exact |
+| duplicate rows | dataset | sample (exact when not sampled) |
+| missing count / % | column | exact |
+| min, max, mean | numeric, datetime | exact |
+| median, q25, q75, std | numeric | sample |
+| unique count / %, top-10 values, 5 sample values | column | sample |
+| semantic type: `numeric`, `categorical`, `text`, `datetime`, `boolean`, `id`, `other` | column | sample |
+| likely ID | ID-like name with ≥ 95% unique, or text ≥ 99% unique (≥ 20 rows). Unique *integers* without an ID-like name are treated as measurements | sample |
+| likely datetime | native date/timestamp, or ≥ 95% of up to 500 text values parse as ISO 8601 (a separator is required) or `%Y/%m/%d`, `%d/%m/%Y`, `%m/%d/%Y`, `%d.%m.%Y` | sample |
+| potential target | name hint (`churn`, `churned`, `target`, `label`, `outcome`, `fraud`, …) ranked first, then other binary columns (`yes/no`, `true/false`, `0/1`) | sample |
+| warnings | sampled, duplicates, ≥ 50% missing, entirely empty, constant column | n/a |
 
-Computed with pandas (and DuckDB for large files) on the Parquet copy. Datasets above a
-row threshold are profiled on a **uniform random sample** (seeded). The profile records
-`sampled: true` and the sample size, so the UI and the LLM know the numbers are estimates.
-Exact row counts are always computed on the full data.
+"Sample" means a **seeded** uniform random sample of `PROFILE_SAMPLE_ROWS` (200,000) rows,
+used only when the table is larger. It is reproducible, and the profile says `sampled: true`
+with the `sample_size`. Values in the profile are truncated to 100 characters and NaN/∞ are
+stored as null (strict JSON), so the profile stays compact metadata rather than a copy of the
+data. If profiling fails, the version is still stored with `profiling_status = failed` and
+a generic message.
 
-| Metric | Scope |
-|---|---|
-| rows, columns, memory estimate | dataset |
-| duplicate row count | dataset |
-| inferred dtype, semantic type (numeric, categorical, datetime, boolean, text, id) | column |
-| missing count and percentage | column |
-| unique count, uniqueness ratio | column |
-| min, max, mean, median, std, quartiles | numeric columns |
-| top-k values with frequencies | categorical columns |
-| min/max date, inferred granularity | datetime columns (including parseable strings) |
-| **likely ID column** | uniqueness ≈ 1 and name/format heuristics |
-| **potential target column** | binary or low-cardinality categorical, or numeric with name hints (`churn`, `target`, `label`, `price`...) |
-
-The stored profile is compact JSON (top-k lists truncated), and it is the only view of the
-data the LLM ever sees.
-
-## 4. Safe analytical execution (Phase 4)
+## 7. Safe analytical execution (Phase 4 design)
 
 ```mermaid
 flowchart LR
@@ -110,7 +146,7 @@ flowchart LR
 DuckDB hardening per execution:
 
 - A new **in-memory** connection per analysis; no persistent DB file, no state shared between users.
-- The dataset's Parquet file is downloaded to a temp file and exposed as a single view `dataset`.
+- The version's Parquet file is downloaded to a temp file and exposed as a single view `dataset`.
 - Then `SET enable_external_access = false` and `SET lock_configuration = true`, so the
   query cannot read other files, use the network or change settings.
 - `memory_limit` and `threads` are capped. A watchdog calls `connection.interrupt()` when

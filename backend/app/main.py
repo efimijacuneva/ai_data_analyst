@@ -14,14 +14,26 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.router import api_v1_router
 from app.api.routes import health
+from app.api.routes.datasets import UPLOAD_PATH
 from app.core.config import Settings, get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
-from app.core.middleware import REQUEST_ID_HEADER, RequestContextMiddleware
+from app.core.middleware import (
+    REQUEST_ID_HEADER,
+    BodySizeLimitMiddleware,
+    RequestContextMiddleware,
+)
 from app.db.database import Database
 from app.schemas.errors import ErrorResponse
+from app.services.storage.base import ObjectStorage
+from app.services.storage.s3 import S3ObjectStorage
 
 logger = logging.getLogger(__name__)
+
+# JSON bodies are small; only the upload endpoint accepts large bodies. Multipart
+# framing (boundaries, part headers, form fields) needs a little headroom.
+DEFAULT_BODY_LIMIT_BYTES = 1024 * 1024
+MULTIPART_OVERHEAD_BYTES = 64 * 1024
 
 API_DESCRIPTION = """
 Upload tabular datasets, ask questions in natural language, and receive answers
@@ -35,10 +47,15 @@ Every response carries an `X-Request-ID` header; quote it when reporting a probl
 """
 
 
-def create_app(settings: Settings | None = None, database: Database | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    database: Database | None = None,
+    storage: ObjectStorage | None = None,
+) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level, settings.log_format)
     db = database or Database.from_settings(settings)
+    object_storage = storage or S3ObjectStorage.from_settings(settings)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -59,6 +76,7 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
     )
     app.state.settings = settings
     app.state.database = db
+    app.state.storage = object_storage
 
     register_exception_handlers(app)
 
@@ -70,6 +88,12 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", REQUEST_ID_HEADER],
         expose_headers=[REQUEST_ID_HEADER],
+    )
+    app.add_middleware(
+        BodySizeLimitMiddleware,
+        default_limit=DEFAULT_BODY_LIMIT_BYTES,
+        path_limits={UPLOAD_PATH: settings.max_upload_bytes + MULTIPART_OVERHEAD_BYTES},
+        path_error_codes={UPLOAD_PATH: "FILE_TOO_LARGE"},
     )
     app.add_middleware(RequestContextMiddleware)
 

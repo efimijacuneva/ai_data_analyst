@@ -4,6 +4,7 @@ Implemented as a pure ASGI middleware (not BaseHTTPMiddleware) so it does not
 buffer responses and works unchanged for streaming responses such as downloads.
 """
 
+import contextlib
 import logging
 import re
 import time
@@ -75,3 +76,78 @@ class RequestContextMiddleware:
                 extra["user_id"] = user_id
             logger.info("request_completed", extra=extra)
             request_id_var.reset(token)
+
+
+class _BodyTooLargeError(Exception):
+    pass
+
+
+class BodySizeLimitMiddleware:
+    """Reject request bodies above a limit without buffering them.
+
+    A declared Content-Length over the limit is refused before any byte is read.
+    Chunked bodies are counted as they stream and cut off at the limit. FastAPI
+    turns errors raised while parsing a body into a 400, so once the limit is hit
+    this middleware suppresses whatever the app sends and answers 413 itself.
+    """
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        default_limit: int,
+        path_limits: dict[str, int] | None = None,
+        path_error_codes: dict[str, str] | None = None,
+    ) -> None:
+        self.app = app
+        self.default_limit = default_limit
+        self.path_limits = path_limits or {}
+        self.path_error_codes = path_error_codes or {}
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path", "")
+        limit = self.path_limits.get(path, self.default_limit)
+        declared = Headers(scope=scope).get("content-length")
+        if declared is not None and declared.isdigit() and int(declared) > limit:
+            await self._reject(scope, receive, send, path, limit)
+            return
+
+        received = 0
+        exceeded = False
+
+        async def limited_receive() -> Message:
+            nonlocal received, exceeded
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > limit:
+                    exceeded = True
+                    raise _BodyTooLargeError
+            return message
+
+        async def guarded_send(message: Message) -> None:
+            if not exceeded:
+                await send(message)
+
+        with contextlib.suppress(_BodyTooLargeError):
+            await self.app(scope, limited_receive, guarded_send)
+        if exceeded:
+            await self._reject(scope, receive, send, path, limit)
+
+    async def _reject(
+        self, scope: Scope, receive: Receive, send: Send, path: str, limit: int
+    ) -> None:
+        logger.info("request_body_too_large", extra={"path": path, "limit_bytes": limit})
+        code = self.path_error_codes.get(path, "PAYLOAD_TOO_LARGE")
+        response = error_response(
+            413, code, f"The request body exceeds the limit of {_format_bytes(limit)}."
+        )
+        await response(scope, receive, send)
+
+
+def _format_bytes(size: int) -> str:
+    return f"{size / (1024 * 1024):.0f} MB" if size >= 1024 * 1024 else f"{size} bytes"

@@ -13,6 +13,8 @@ from app.core.security import PasswordHasher, get_password_hasher
 from app.db.database import Database
 from app.db.models.user import User
 from app.services.auth import AuthService
+from app.services.datasets import DatasetService
+from app.services.storage.base import ObjectStorage
 
 
 def get_app_settings(request: Request) -> Settings:
@@ -23,6 +25,10 @@ def get_database(request: Request) -> Database:
     return cast(Database, request.app.state.database)
 
 
+def get_storage(request: Request) -> ObjectStorage:
+    return cast(ObjectStorage, request.app.state.storage)
+
+
 def get_db_session(database: Annotated[Database, Depends(get_database)]) -> Iterator[Session]:
     with database.session() as session:
         yield session
@@ -31,6 +37,7 @@ def get_db_session(database: Annotated[Database, Depends(get_database)]) -> Iter
 SettingsDep = Annotated[Settings, Depends(get_app_settings)]
 DatabaseDep = Annotated[Database, Depends(get_database)]
 DbSessionDep = Annotated[Session, Depends(get_db_session)]
+StorageDep = Annotated[ObjectStorage, Depends(get_storage)]
 
 
 def get_auth_service(
@@ -65,3 +72,12 @@ def get_current_user(
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
+def get_dataset_service(
+    session: DbSessionDep, storage: StorageDep, settings: SettingsDep
+) -> DatasetService:
+    return DatasetService(session, storage, settings)
+
+
+DatasetServiceDep = Annotated[DatasetService, Depends(get_dataset_service)]

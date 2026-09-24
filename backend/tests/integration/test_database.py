@@ -7,8 +7,10 @@ from alembic.script import ScriptDirectory
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, text
 
+from app.core.config import Settings
 from app.db.database import Database
 from app.main import create_app
+from app.services.storage.s3 import S3ObjectStorage
 from tests.conftest import make_alembic_config, make_settings
 
 pytestmark = pytest.mark.integration
@@ -32,26 +34,39 @@ def test_session_executes_queries(database: Database) -> None:
         assert session.execute(text("SELECT 1 + 1")).scalar_one() == 2
 
 
-def test_ready_returns_200_with_reachable_database(migrated_database_url: str) -> None:
+def test_ready_returns_200_when_database_and_storage_are_reachable(
+    db_settings: Settings, database: Database, storage: S3ObjectStorage
+) -> None:
+    with TestClient(create_app(db_settings, database, storage)) as client:
+        response = client.get("/ready")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ready", "checks": {"database": "ok", "storage": "ok"}}
+
+
+def test_ready_reports_each_dependency_separately(migrated_database_url: str) -> None:
+    # Real database, unreachable object storage.
     app = create_app(make_settings(database_url=migrated_database_url))
 
     with TestClient(app) as client:
         response = client.get("/ready")
 
-    assert response.status_code == 200
-    assert response.json() == {"status": "ready", "checks": {"database": "ok"}}
+    assert response.status_code == 503
+    assert response.json()["error"]["details"] == {
+        "checks": {"database": "ok", "storage": "unavailable"}
+    }
 
 
 def test_migrations_upgrade_downgrade_roundtrip(alembic_config: Config, database: Database) -> None:
     head = ScriptDirectory.from_config(alembic_config).get_current_head()
 
     command.upgrade(alembic_config, "head")
-    assert "users" in _tables(database)
+    assert {"users", "datasets", "dataset_versions"} <= _tables(database)
     with database.session() as session:
         assert session.execute(text("SELECT version_num FROM alembic_version")).scalar() == head
 
     command.downgrade(alembic_config, "base")
-    assert "users" not in _tables(database)
+    assert not {"users", "datasets", "dataset_versions"} & _tables(database)
     with database.session() as session:
         assert session.execute(text("SELECT count(*) FROM alembic_version")).scalar() == 0
 

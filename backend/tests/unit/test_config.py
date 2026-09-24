@@ -1,8 +1,9 @@
 """Settings validation.
 
-``Settings()`` reads the process environment (tested with monkeypatch);
-``Settings.model_validate`` validates an explicit mapping, the right tool for
-feeding deliberately invalid raw values.
+``Settings()`` reads the process environment (tested with monkeypatch).
+``Settings.model_validate`` is used to feed deliberately invalid raw values; note
+it *also* merges the environment, which is why conftest clears every settings
+variable before each test.
 """
 
 import pytest
@@ -14,6 +15,7 @@ from tests.conftest import TEST_JWT_SECRET, UNREACHABLE_DATABASE_URL
 REQUIRED: dict[str, object] = {
     "database_url": UNREACHABLE_DATABASE_URL,
     "jwt_secret": TEST_JWT_SECRET,
+    "aws_s3_bucket": "some-bucket",
 }
 
 
@@ -25,6 +27,7 @@ def _validate(**values: object) -> Settings:
 def required_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     monkeypatch.setenv("DATABASE_URL", UNREACHABLE_DATABASE_URL)
     monkeypatch.setenv("JWT_SECRET", TEST_JWT_SECRET)
+    monkeypatch.setenv("AWS_S3_BUCKET", "some-bucket")
     return monkeypatch
 
 
@@ -110,3 +113,54 @@ def test_jwt_algorithm_is_pinned_to_hs256(algorithm: str) -> None:
 def test_token_lifetime_is_bounded(minutes: int) -> None:
     with pytest.raises(ValidationError, match="jwt_access_token_expire_minutes"):
         _validate(jwt_access_token_expire_minutes=minutes)
+
+
+REQUIRED_S3: dict[str, object] = REQUIRED
+
+
+def test_s3_keys_must_be_set_together() -> None:
+    with pytest.raises(ValidationError, match="both AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY"):
+        Settings.model_validate({**REQUIRED_S3, "aws_access_key_id": "only-the-id"})
+
+
+def test_static_aws_keys_are_rejected_in_production() -> None:
+    with pytest.raises(ValidationError, match="IAM role"):
+        Settings.model_validate(
+            {
+                **REQUIRED_S3,
+                "app_env": "production",
+                "aws_access_key_id": "AKIAEXAMPLE",
+                "aws_secret_access_key": "example-secret",
+            }
+        )
+
+
+def test_production_without_static_keys_uses_the_role(required_env: pytest.MonkeyPatch) -> None:
+    # An env file line like `AWS_ACCESS_KEY_ID=` means "unset", not an empty key.
+    required_env.setenv("APP_ENV", "production")
+    required_env.setenv("AWS_S3_BUCKET", "prod-bucket")
+    required_env.setenv("AWS_ACCESS_KEY_ID", "")
+    required_env.setenv("AWS_SECRET_ACCESS_KEY", "  ")
+    required_env.setenv("S3_ENDPOINT_URL", "")
+
+    settings = Settings()
+
+    assert settings.aws_access_key_id is None
+    assert settings.aws_secret_access_key is None
+    assert settings.s3_endpoint_url is None
+
+
+def test_s3_secret_is_never_rendered() -> None:
+    settings = Settings.model_validate(
+        {**REQUIRED_S3, "aws_access_key_id": "id", "aws_secret_access_key": "s3-secret-value-xyz"}
+    )
+
+    assert "s3-secret-value-xyz" not in repr(settings)
+    assert "s3-secret-value-xyz" not in str(settings.model_dump())
+
+
+def test_bucket_is_required(required_env: pytest.MonkeyPatch) -> None:
+    required_env.delenv("AWS_S3_BUCKET")
+
+    with pytest.raises(ValidationError, match="aws_s3_bucket"):
+        Settings()

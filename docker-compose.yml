@@ -1,10 +1,10 @@
 # Local development stack.
 #
-#   cp .env.example .env    # fill in POSTGRES_PASSWORD etc.
+#   cp .env.example .env    # fill in POSTGRES_PASSWORD, JWT_SECRET, AWS_* (local S3) etc.
 #   docker compose up --build
 #
-# Services are added phase by phase (Redis: Phase 9, MLflow: Phase 7, object
-# storage: Phase 3, frontend: Phase 10, Langfuse: Phase 8 via a profile).
+# Services are added phase by phase (Redis: Phase 9, MLflow: Phase 7, frontend:
+# Phase 10, Langfuse: Phase 8 via a profile).
 # Published ports bind to 127.0.0.1 only, so they are not reachable from the network.
 
 name: ai-data-analyst
@@ -23,6 +23,17 @@ x-backend-environment: &backend-environment
   TEST_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}_test
   JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env (at least 32 characters)}
   JWT_ACCESS_TOKEN_EXPIRE_MINUTES: ${JWT_ACCESS_TOKEN_EXPIRE_MINUTES:-30}
+  # Object storage: the local SeaweedFS S3 gateway (same code path as AWS S3).
+  AWS_REGION: ${AWS_REGION:-eu-central-1}
+  AWS_S3_BUCKET: ${AWS_S3_BUCKET:?set AWS_S3_BUCKET in .env}
+  TEST_S3_BUCKET: ${AWS_S3_BUCKET}-test
+  S3_ENDPOINT_URL: http://s3:8333
+  AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:?set AWS_ACCESS_KEY_ID in .env (local S3 emulator key)}
+  AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:?set AWS_SECRET_ACCESS_KEY in .env}
+  MAX_UPLOAD_SIZE_MB: ${MAX_UPLOAD_SIZE_MB:-50}
+  DATASET_MAX_ROWS: ${DATASET_MAX_ROWS:-1000000}
+  DATASET_MAX_COLUMNS: ${DATASET_MAX_COLUMNS:-500}
+  PROFILE_SAMPLE_ROWS: ${PROFILE_SAMPLE_ROWS:-200000}
 
 services:
   postgres:
@@ -43,6 +54,26 @@ services:
       retries: 10
     restart: unless-stopped
 
+  # S3-compatible object storage for local development (see ADR-005).
+  # SeaweedFS allows anonymous access when NO identity is configured, so the
+  # credentials below are mandatory: with them set, every request must be signed.
+  s3:
+    image: chrislusf/seaweedfs:4.47
+    command: ["server", "-s3", "-dir=/data", "-s3.port=8333", "-master.volumeSizeLimitMB=1024"]
+    environment:
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:?set AWS_ACCESS_KEY_ID in .env (local S3 emulator key)}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:?set AWS_SECRET_ACCESS_KEY in .env}
+    volumes:
+      - s3-data:/data
+    ports:
+      - "127.0.0.1:${S3_PORT:-8333}:8333"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8333/healthz"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
   # One-shot: applies migrations before the API starts. Kept separate from the API
   # process so multiple API/worker replicas never race to migrate.
   migrate:
@@ -54,6 +85,20 @@ services:
       - ./backend:/app
     depends_on:
       postgres:
+        condition: service_healthy
+    restart: "no"
+
+  # One-shot: creates the local bucket. On AWS, Terraform owns buckets and the app
+  # role has no permission to create them.
+  storage-init:
+    build: *backend-build
+    image: ai-data-analyst-backend:dev
+    command: ["python", "-m", "app.services.storage.init_bucket"]
+    environment: *backend-environment
+    volumes:
+      - ./backend:/app
+    depends_on:
+      s3:
         condition: service_healthy
     restart: "no"
 
@@ -70,6 +115,8 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+      storage-init:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
       interval: 10s
@@ -80,3 +127,4 @@ services:
 
 volumes:
   postgres-data:
+  s3-data:

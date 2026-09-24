@@ -50,6 +50,35 @@ class Settings(BaseSettings):
     jwt_issuer: str = "ai-data-analyst"
     jwt_audience: str = "ai-data-analyst-api"
 
+    # --- Object storage (S3 API) ---------------------------------------------
+    aws_region: str = "eu-central-1"
+    aws_s3_bucket: str = Field(min_length=3, max_length=63)
+    # Set only for S3-compatible emulators (local SeaweedFS). Unset on AWS.
+    s3_endpoint_url: str | None = None
+    # Static keys are for the local emulator only; on AWS the IAM role is used.
+    aws_access_key_id: SecretStr | None = None
+    aws_secret_access_key: SecretStr | None = None
+    s3_connect_timeout_seconds: int = Field(default=5, ge=1, le=60)
+    s3_read_timeout_seconds: int = Field(default=60, ge=1, le=600)
+    s3_max_attempts: int = Field(default=3, ge=1, le=10)
+
+    # --- Dataset ingestion ----------------------------------------------------
+    max_upload_size_mb: int = Field(default=50, ge=1, le=1024)
+    dataset_max_rows: int = Field(default=1_000_000, ge=1)
+    dataset_max_columns: int = Field(default=500, ge=1, le=10_000)
+    # Above this many rows, distribution statistics are computed on a seeded sample.
+    profile_sample_rows: int = Field(default=200_000, ge=1_000)
+
+    @property
+    def max_upload_bytes(self) -> int:
+        return self.max_upload_size_mb * 1024 * 1024
+
+    @field_validator("s3_endpoint_url", "aws_access_key_id", "aws_secret_access_key", mode="before")
+    @classmethod
+    def _empty_as_none(cls, value: object) -> object:
+        # `AWS_ACCESS_KEY_ID=` in an env file means "not set", not "empty key".
+        return None if isinstance(value, str) and not value.strip() else value
+
     @field_validator("api_cors_origins", mode="before")
     @classmethod
     def _split_origins(cls, value: object) -> object:
@@ -73,6 +102,10 @@ class Settings(BaseSettings):
     def _production_safety(self) -> Self:
         if self.app_env == "production" and "*" in self.api_cors_origins:
             raise ValueError("Wildcard CORS origin is not allowed in production")
+        if (self.aws_access_key_id is None) != (self.aws_secret_access_key is None):
+            raise ValueError("Set both AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, or neither")
+        if self.app_env == "production" and self.aws_access_key_id is not None:
+            raise ValueError("Static AWS keys are not allowed in production; use an IAM role")
         return self
 
 

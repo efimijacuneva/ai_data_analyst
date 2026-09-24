@@ -43,6 +43,12 @@ class AppError(Exception):
         super().__init__(self.message)
 
 
+class BadRequestError(AppError):
+    status_code = HTTPStatus.BAD_REQUEST
+    code = "BAD_REQUEST"
+    message = "The request is invalid."
+
+
 class UnauthorizedError(AppError):
     status_code = HTTPStatus.UNAUTHORIZED
     code = "UNAUTHORIZED"

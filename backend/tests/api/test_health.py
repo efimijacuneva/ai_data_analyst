@@ -10,7 +10,7 @@ def test_health_returns_ok_and_version(client: TestClient) -> None:
     assert response.json() == {"status": "ok", "version": "0.1.0"}
 
 
-def test_ready_returns_503_in_error_format_when_database_is_unreachable(
+def test_ready_returns_503_in_error_format_when_dependencies_are_unreachable(
     client: TestClient,
 ) -> None:
     response = client.get("/ready")
@@ -18,7 +18,7 @@ def test_ready_returns_503_in_error_format_when_database_is_unreachable(
     assert response.status_code == 503
     error = response.json()["error"]
     assert error["code"] == "SERVICE_UNAVAILABLE"
-    assert error["details"] == {"checks": {"database": "unavailable"}}
+    assert error["details"] == {"checks": {"database": "unavailable", "storage": "unavailable"}}
     assert error["request_id"] == response.headers["X-Request-ID"]
     # No driver/connection details leak to the client.
     assert "127.0.0.1" not in response.text

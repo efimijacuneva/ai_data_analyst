@@ -7,7 +7,7 @@ Legend: ✅ done and verified · 🟡 in progress · ⬜ not started · ⏸ wait
 | 0. Architecture & project initialization | ✅ | Repo hygiene checks: `.env` ignored, secret scan clean, 36 relative doc links/anchors resolve, 12 Mermaid blocks (rendered with mermaid-cli in Phase 1 after fixing 3 syntax errors) | Structure, docs, ADRs, `.env.example`. Git was already initialized by the owner. No app code yet. |
 | 1. Backend foundation | ✅ | 41 passed (unit 20, API 15, integration 6), 98% branch coverage; ruff + mypy strict clean | FastAPI factory, settings, JSON logging + redaction, request IDs, error contract, SQLAlchemy + Alembic baseline, `/health` `/ready`, dev/runtime Dockerfile, Compose (postgres, migrate, api), Makefile + dev.ps1 |
 | 2. Authentication | ✅ | 108 passed (unit 57, API 45, integration 6), 99% branch coverage; ruff + mypy strict clean | `users` table (migration 0002), Argon2id + rehash, JWT (pinned HS256, 8 required claims), register/login/me, `CurrentUser` dependency, owner-scoping rule. 3 security issues found and fixed during the phase |
-| 3. Dataset management | ⬜ | – | upload, S3 (plus local emulator), versions, validation, profiling, sample data |
+| 3. Dataset management | ✅ | 290 passed (unit 172, API 86, integration 32), 98% branch coverage; ruff + mypy strict clean | SeaweedFS chosen after research (ADR-005); `datasets` + immutable `dataset_versions` (migration 0003 + trigger); upload validation and sniffing; Arrow ingestion to Parquet; profiling; owner-scoped endpoints with cross-user tests; failure compensation; sample data |
 | 4. Analytical engine | ⬜ | – | plan DSL, validator, compiler, sandboxed DuckDB |
 | 5. Agent system | ⬜ | – | LangGraph state, orchestrator, agents, analyses API |
 | 6. LLM integration | ⬜ | – | LLMProvider, Anthropic / OpenAI-compatible / fake, structured outputs, retries |
@@ -29,10 +29,10 @@ Legend: ✅ done and verified · 🟡 in progress · ⬜ not started · ⏸ wait
 - [x] PostgreSQL works
 - [x] Alembic migrations work
 - [x] Authentication works
-- [ ] Authorization works (identity and account-state checks done; cross-user resource tests arrive with datasets in Phase 3)
-- [ ] Dataset upload works
-- [ ] S3 integration works
-- [ ] Dataset profiling works
+- [x] Authorization works (cross-user tests for every dataset endpoint; re-verified as new resources arrive)
+- [x] Dataset upload works
+- [ ] S3 integration works (S3 API verified against SeaweedFS; AWS S3 itself verified in Phase 12)
+- [x] Dataset profiling works
 - [ ] DuckDB analytical execution works
 - [ ] Analysis API works
 - [ ] Background worker works
@@ -109,3 +109,28 @@ Legend: ✅ done and verified · 🟡 in progress · ⬜ not started · ⏸ wait
      scrubbing of PostgreSQL `DETAIL:` lines in log formatters.
 - Test isolation changed to truncate-before-each-test (see testing.md) now that tables exist.
 - Not yet possible: cross-user authorization tests (no owned resources until Phase 3).
+
+### Phase 3: Dataset management, storage, ingestion and profiling (2026-09-24/25)
+
+- **Emulator research before implementation** (ADR-005): MinIO community archived (Apr 2026),
+  LocalStack needs an account token (since 2026.03), RustFS still alpha, Garage AGPL with manual
+  setup. **SeaweedFS 4.47** chosen, and a throwaway spike verified the S3 operations we need,
+  multipart, presigned GET, rejection of wrong secrets, and anonymous 403.
+- New dependencies: boto3 1.43, pyarrow 25.0.1, openpyxl 3.1.5, defusedxml 0.7.1,
+  python-multipart 0.0.32; dev: boto3-stubs[s3], types-openpyxl.
+- Migration `0003`: `datasets`, `dataset_versions` (7 check constraints, unique
+  `(dataset_id, version_number)`, cascading FKs, `(owner_id, created_at)` index) and the
+  immutability trigger. The app DB is at `0003`.
+- Compose: `s3` (SeaweedFS, credentials mandatory, healthcheck `/healthz`) and the one-shot
+  `storage-init`. `.env` got locally generated emulator credentials (not printed).
+- Verified live (smoke test through the API): the 3 sample files uploaded and profiled
+  (duplicates, ID/date/target columns detected); an XLSX version 2 on a CSV dataset; the intruder
+  got 404 on every endpoint (owner data intact); PNG/Latin-1/ragged/header-only/.exe/fake-xlsx
+  uploads rejected with the right codes; the traversal filename stored as `passwd.csv` only;
+  52 MB gave 413; objects under `datasets/{id}/versions/{vid}/original/source.*` and `data.parquet`;
+  anonymous S3 GET 403; delete removed all objects. No cell values, emails, passwords or tokens
+  in the API logs.
+- Found and fixed during the phase: see the Phase 3 review in [security.md](security.md). Also
+  `created` is a reserved `LogRecord` attribute (bucket-init crash), and S3 retries made
+  readiness slow when storage is down (now `S3_MAX_ATTEMPTS`).
+- Also fixed: the Phase 2 curl example in api.md had lost its line continuations.
