@@ -1,0 +1,73 @@
+"""FastAPI application factory.
+
+Run with: ``uvicorn app.main:create_app --factory``. A factory (instead of a
+module-level app) means importing this module has no side effects, and tests can
+build isolated apps with their own settings and database.
+"""
+
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.api.routes import health
+from app.core.config import Settings, get_settings
+from app.core.errors import register_exception_handlers
+from app.core.logging import configure_logging
+from app.core.middleware import REQUEST_ID_HEADER, RequestContextMiddleware
+from app.db.database import Database
+from app.schemas.errors import ErrorResponse
+
+logger = logging.getLogger(__name__)
+
+API_DESCRIPTION = """
+Upload tabular datasets, ask questions in natural language, and receive answers
+computed deterministically from the data.
+
+**Errors** always use the shape `{"error": {"code", "message", "request_id", "details"}}`.
+Every response carries an `X-Request-ID` header; quote it when reporting a problem.
+"""
+
+
+def create_app(settings: Settings | None = None, database: Database | None = None) -> FastAPI:
+    settings = settings or get_settings()
+    configure_logging(settings.log_level, settings.log_format)
+    db = database or Database.from_settings(settings)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        logger.info(
+            "application_startup",
+            extra={"environment": settings.app_env, "version": settings.app_version},
+        )
+        yield
+        db.dispose()
+        logger.info("application_shutdown")
+
+    app = FastAPI(
+        title=settings.app_name,
+        version=settings.app_version,
+        description=API_DESCRIPTION,
+        lifespan=lifespan,
+        responses={500: {"model": ErrorResponse, "description": "Unexpected server error."}},
+    )
+    app.state.settings = settings
+    app.state.database = db
+
+    register_exception_handlers(app)
+
+    # Middleware added last runs first: request context wraps everything, CORS included.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.api_cors_origins,
+        allow_credentials=False,  # auth uses bearer tokens, not cookies
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", REQUEST_ID_HEADER],
+        expose_headers=[REQUEST_ID_HEADER],
+    )
+    app.add_middleware(RequestContextMiddleware)
+
+    app.include_router(health.router)
+    return app

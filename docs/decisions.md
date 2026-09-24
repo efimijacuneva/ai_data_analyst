@@ -209,11 +209,41 @@ S3 with native lockfile locking (`use_lockfile`, Terraform ≥ 1.10), so no Dyna
 No secrets in variables. Secret *values* are set out-of-band in SSM. `terraform validate`
 runs in CI via the official container.
 
-## ADR-018: Python dependency management
-**Status:** **Proposed** · to be confirmed at the start of Phase 1
+## ADR-018: Python dependency management with uv
+**Status:** Accepted (approved by the owner) · Phase 1
 
-`pyproject.toml` (PEP 621) as the single source of dependencies and tool configuration
-(ruff, mypy, pytest), with a lockfile for reproducible builds. The proposal is to use **uv**
-inside Docker: its binary is copied from the official uv image, so nothing is installed on the
-host. It is fast, and `uv.lock` gives exact, hash-pinned builds. Using uv on the host is optional.
+`backend/pyproject.toml` (PEP 621) is the single source of dependencies and tool
+configuration (ruff, mypy, pytest, coverage). **uv** (pinned image `ghcr.io/astral-sh/uv:0.12.18`)
+runs only inside Docker: the Dockerfile copies the binary from the official image, and
+`uv.lock` is generated in a container. Nothing is installed on the host. `uv sync --frozen`
+fails the build if the lockfile is out of date with `pyproject.toml`.
+`[tool.uv] package = false`: the backend is an application run from `/app`, not a library to install.
 *Alternative:* `pip` + `pip-tools`-generated `requirements.lock`.
+
+To change dependencies: edit `pyproject.toml`, then regenerate the lock:
+
+```bash
+docker run --rm -v "$PWD/backend:/work" -w /work ghcr.io/astral-sh/uv:0.12.18-python3.12-trixie-slim uv lock
+```
+
+## ADR-019: Backend foundation conventions
+**Status:** Accepted · Phase 1
+
+- **App factory** (`create_app(settings, database)`, started with `uvicorn --factory`):
+  importing the module has no side effects, and tests build isolated apps with their own settings and database.
+- **Logging:** stdlib `logging` with a custom JSON formatter, `contextvars` for request and
+  analysis context, and key-based redaction. No structlog: the stdlib covers what we need
+  with one dependency less.
+- **Request context** is a **pure ASGI middleware** (not `BaseHTTPMiddleware`), so responses
+  are not buffered and streaming downloads work later. It is also the last-resort handler for
+  unhandled exceptions, which keeps the request id on 500 responses.
+- **Validation errors never echo input** (`input` and `ctx` are stripped), because request bodies can hold passwords.
+- **Migrations run in a one-shot `migrate` Compose service**, not in the API entrypoint, so
+  multiple API/worker replicas never race to migrate.
+- The Alembic folder is `backend/migrations/`. A folder named `alembic/` would shadow the
+  installed `alembic` package for mypy and imports.
+- **Tests fail loudly** if `TEST_DATABASE_URL` is missing instead of skipping, and refuse any
+  database whose name does not end in `_test`.
+- **Warnings are errors** in pytest (`filterwarnings = error`). This already caught two
+  upcoming breakages during Phase 1: Starlette's test client moving from `httpx` to `httpx2`,
+  and Alembic's `path_separator` deprecation.

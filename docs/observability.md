@@ -1,7 +1,7 @@
 # Observability
 
-> **Status:** Design (Phase 0). Structured logging is implemented in Phase 1, MLflow in
-> Phase 7, Langfuse in Phase 8, CloudWatch in Phase 12.
+> **Status:** Structured logging, request IDs and health endpoints are **implemented** (Phase 1).
+> MLflow follows in Phase 7, Langfuse in Phase 8 and CloudWatch in Phase 12.
 
 Three signals, each answering a different question:
 
@@ -79,6 +79,21 @@ S3 as its artifact store.
 |---|---|---|
 | `GET /health` | liveness: the process is up | none (always cheap) |
 | `GET /ready` | readiness: can serve traffic | DB `SELECT 1`; Redis/S3 added as those phases land |
+
+`/ready` returns `503` in the standard error format with `details.checks`, and logs only the
+exception type (driver messages can contain host or user names). When the database is down,
+the probe can take up to `DB_CONNECT_TIMEOUT_SECONDS` plus DNS time; this was measured at
+about 8 s locally with the default of 5 s. Probe timeouts are tuned in Phase 12.
+
+Example log line (`LOG_FORMAT=json`):
+
+```json
+{"timestamp": "2026-09-24T14:46:05.371050+00:00", "level": "WARNING", "logger": "app.api.routes.health",
+ "message": "readiness_check_failed", "request_id": "2005bdddb5204fa1a1e4c1073d84899e",
+ "check": "database", "error_type": "OperationalError"}
+```
+
+Use `LOG_FORMAT=console` for human-readable local output.
 
 ## 5. AWS (Phase 12)
 

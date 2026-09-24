@@ -1,0 +1,80 @@
+# Local development stack.
+#
+#   cp .env.example .env    # fill in POSTGRES_PASSWORD etc.
+#   docker compose up --build
+#
+# Services are added phase by phase (Redis: Phase 9, MLflow: Phase 7, object
+# storage: Phase 3, frontend: Phase 10, Langfuse: Phase 8 via a profile).
+# Published ports bind to 127.0.0.1 only, so they are not reachable from the network.
+
+name: ai-data-analyst
+
+x-backend-build: &backend-build
+  context: ./backend
+  target: dev
+
+x-backend-environment: &backend-environment
+  APP_ENV: ${APP_ENV:-local}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  LOG_FORMAT: ${LOG_FORMAT:-json}
+  API_CORS_ORIGINS: ${API_CORS_ORIGINS:-http://localhost:5173}
+  # Built here so the host part always points at the compose service.
+  DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+  TEST_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}_test
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./infrastructure/docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # One-shot: applies migrations before the API starts. Kept separate from the API
+  # process so multiple API/worker replicas never race to migrate.
+  migrate:
+    build: *backend-build
+    image: ai-data-analyst-backend:dev
+    command: ["alembic", "upgrade", "head"]
+    environment: *backend-environment
+    volumes:
+      - ./backend:/app
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build: *backend-build
+    image: ai-data-analyst-backend:dev
+    environment:
+      <<: *backend-environment
+      WATCHFILES_FORCE_POLLING: "true"  # reliable --reload on Windows/macOS bind mounts
+    volumes:
+      - ./backend:/app
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+volumes:
+  postgres-data:

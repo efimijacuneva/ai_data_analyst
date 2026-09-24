@@ -1,6 +1,6 @@
 # Testing Strategy
 
-> **Status:** Strategy (Phase 0). The test harness starts in Phase 1 and grows every phase.
+> **Status:** Harness in place since Phase 1 and growing every phase.
 > Test counts per phase are recorded in [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md).
 
 ## 1. Principles
@@ -31,12 +31,30 @@ report generation.
 
 ## 3. Tooling
 
-- `pytest`, `pytest-cov`, FastAPI `TestClient` / `httpx`
-- Transactional test isolation: each test runs inside a rolled-back transaction, with Alembic applied once per session
-- `ruff check`, `ruff format --check`, `mypy --strict` on `app/`
+- `pytest` (warnings are errors), `pytest-cov` with branch coverage, FastAPI `TestClient` (backed by `httpx2`)
+- Real PostgreSQL for integration tests: the `${POSTGRES_DB}_test` database, created by
+  `infrastructure/docker/postgres/init/01-create-databases.sh`. The fixture refuses any
+  database whose name does not end in `_test`.
+- Transactional isolation per test, where each test runs in a rolled-back transaction, is
+  added in Phase 2, when the first tables exist.
+- `ruff check`, `ruff format --check`, and `mypy` in strict mode on `app/`, `migrations/` and `tests/`
 - The same commands run locally (in Docker) and in CI
 
-## 4. LLM / agent evaluation framework (Phases 8 and 11)
+## 4. Running the tests
+
+```bash
+make test          # or: .\scripts\dev.ps1 test   (starts Postgres + migrations if needed)
+make test-unit     # no database needed
+make check         # lint + typecheck + tests
+```
+
+These run `docker compose run --rm api pytest --cov` inside the dev image. `TEST_DATABASE_URL`
+is injected by Compose.
+
+Current suite (Phase 1): **41 tests** (unit: config and logging; API: health, errors, request
+IDs, OpenAPI, CORS; integration: DB connectivity, readiness, migration round-trip, `alembic check`).
+
+## 5. LLM / agent evaluation framework (Phases 8 and 11)
 
 Unit tests check the *code*. The evaluation set checks the *system's answers* with a real
 LLM. It is kept separate from the unit suite because it costs money and is non-deterministic.

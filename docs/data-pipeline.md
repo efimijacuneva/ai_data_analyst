@@ -17,7 +17,7 @@ sequenceDiagram
 
     U->>API: POST /api/v1/datasets/upload (multipart, JWT)
     API->>V: check extension (.csv, .xlsx), declared MIME, size limit (streamed)
-    V->>V: sniff content (xlsx is a zip with the OOXML signature; csv decodes as UTF-8)
+    V->>V: sniff content (xlsx must be a zip with the OOXML signature, csv must decode as UTF-8)
     V->>V: parse with pandas (limits on rows and columns), reject empty or malformed
     alt invalid
         API-->>U: 400/413/415/422 {error: {code, message}}

@@ -1,0 +1,143 @@
+"""Structured logging with request/analysis context and secret redaction.
+
+Every log line carries the current context (request_id, user_id, dataset_id,
+analysis_id, step) taken from contextvars, so API and worker logs can be
+correlated. Values under sensitive-looking keys are masked before output.
+"""
+
+import json
+import logging
+import sys
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from datetime import UTC, datetime
+from typing import Any
+
+from app.core.config import LogFormat, LogLevel
+
+request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
+user_id_var: ContextVar[str | None] = ContextVar("user_id", default=None)
+dataset_id_var: ContextVar[str | None] = ContextVar("dataset_id", default=None)
+analysis_id_var: ContextVar[str | None] = ContextVar("analysis_id", default=None)
+step_var: ContextVar[str | None] = ContextVar("step", default=None)
+
+_CONTEXT_VARS: dict[str, ContextVar[str | None]] = {
+    "request_id": request_id_var,
+    "user_id": user_id_var,
+    "dataset_id": dataset_id_var,
+    "analysis_id": analysis_id_var,
+    "step": step_var,
+}
+
+REDACTED = "[REDACTED]"
+_SENSITIVE_KEY_PARTS = (
+    "password",
+    "secret",
+    "token",
+    "api_key",
+    "apikey",
+    "authorization",
+    "cookie",
+    "credential",
+    "access_key",
+    "database_url",
+    "private_key",
+)
+
+# Attributes every LogRecord has; anything else was passed via `extra=`.
+_STANDARD_RECORD_ATTRS = frozenset(
+    logging.LogRecord("", 0, "", 0, "", None, None).__dict__.keys()
+) | {"message", "asctime"}
+
+# Marks handlers installed by configure_logging so reconfiguring replaces only ours.
+_HANDLER_MARKER = "_ai_data_analyst_handler"
+
+
+def is_sensitive_key(key: str) -> bool:
+    normalized = key.lower().replace("-", "_")
+    return any(part in normalized for part in _SENSITIVE_KEY_PARTS)
+
+
+def redact(value: Any) -> Any:
+    """Recursively mask values stored under sensitive-looking keys."""
+    if isinstance(value, Mapping):
+        return {
+            key: REDACTED if is_sensitive_key(str(key)) else redact(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list | tuple):
+        return [redact(item) for item in value]
+    return value
+
+
+@contextmanager
+def bind_context(**values: str | None) -> Iterator[None]:
+    """Temporarily bind log context, e.g. ``with bind_context(analysis_id=...)``."""
+    unknown = set(values) - _CONTEXT_VARS.keys()
+    if unknown:
+        raise ValueError(f"Unknown log context keys: {sorted(unknown)}")
+    tokens = [(_CONTEXT_VARS[key], _CONTEXT_VARS[key].set(val)) for key, val in values.items()]
+    try:
+        yield
+    finally:
+        for var, token in reversed(tokens):
+            var.reset(token)
+
+
+def _record_fields(record: logging.LogRecord) -> dict[str, Any]:
+    fields: dict[str, Any] = {}
+    for key, var in _CONTEXT_VARS.items():
+        value = var.get()
+        if value is not None:
+            fields[key] = value
+    for key, value in record.__dict__.items():
+        if key not in _STANDARD_RECORD_ATTRS and not key.startswith("_"):
+            fields[key] = value
+    return redact(fields)  # type: ignore[no-any-return]
+
+
+class JsonFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        payload: dict[str, Any] = {
+            "timestamp": datetime.fromtimestamp(record.created, tz=UTC).isoformat(),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage(),
+            **_record_fields(record),
+        }
+        if record.exc_info:
+            payload["exception"] = self.formatException(record.exc_info)
+        return json.dumps(payload, default=str, ensure_ascii=False)
+
+
+class ConsoleFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        timestamp = datetime.fromtimestamp(record.created, tz=UTC).strftime("%H:%M:%S")
+        fields = " ".join(f"{key}={value}" for key, value in _record_fields(record).items())
+        line = f"{timestamp} {record.levelname:<8} {record.name}: {record.getMessage()}"
+        if fields:
+            line = f"{line} | {fields}"
+        if record.exc_info:
+            line = f"{line}\n{self.formatException(record.exc_info)}"
+        return line
+
+
+def configure_logging(level: LogLevel, fmt: LogFormat) -> None:
+    """Route all logging (including uvicorn's) to stdout in the chosen format."""
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(JsonFormatter() if fmt == "json" else ConsoleFormatter())
+    setattr(handler, _HANDLER_MARKER, True)
+
+    root = logging.getLogger()
+    for existing in list(root.handlers):
+        if getattr(existing, _HANDLER_MARKER, False):
+            root.removeHandler(existing)
+    root.addHandler(handler)
+    root.setLevel(level)
+
+    # Uvicorn installs its own handlers; send its records through ours instead.
+    for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+        uvicorn_logger = logging.getLogger(name)
+        uvicorn_logger.handlers.clear()
+        uvicorn_logger.propagate = True

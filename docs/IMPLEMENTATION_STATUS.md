@@ -4,8 +4,8 @@ Legend: ✅ done and verified · 🟡 in progress · ⬜ not started · ⏸ wait
 
 | Phase | Status | Tests | Notes |
 | ----- | ------ | ----- | ----- |
-| 0. Architecture & project initialization | ✅ | Repo hygiene checks: `.env` ignored, secret scan clean, 36 relative doc links/anchors resolve, 12 Mermaid blocks with balanced fences (not yet rendered: Docker was not running) | Structure, docs, ADRs, `.env.example`. Git was already initialized by the owner. No app code yet. |
-| 1. Backend foundation | ⬜ | – | FastAPI, config, logging, Postgres, SQLAlchemy, Alembic, `/health`, `/ready`, Docker, Compose, Makefile |
+| 0. Architecture & project initialization | ✅ | Repo hygiene checks: `.env` ignored, secret scan clean, 36 relative doc links/anchors resolve, 12 Mermaid blocks (rendered with mermaid-cli in Phase 1 after fixing 3 syntax errors) | Structure, docs, ADRs, `.env.example`. Git was already initialized by the owner. No app code yet. |
+| 1. Backend foundation | ✅ | 41 passed (unit 20, API 15, integration 6), 98% branch coverage; ruff + mypy strict clean | FastAPI factory, settings, JSON logging + redaction, request IDs, error contract, SQLAlchemy + Alembic baseline, `/health` `/ready`, dev/runtime Dockerfile, Compose (postgres, migrate, api), Makefile + dev.ps1 |
 | 2. Authentication | ⬜ | – | users, Argon2, JWT, ownership scoping |
 | 3. Dataset management | ⬜ | – | upload, S3 (plus local emulator), versions, validation, profiling, sample data |
 | 4. Analytical engine | ⬜ | – | plan DSL, validator, compiler, sandboxed DuckDB |
@@ -25,9 +25,9 @@ Legend: ✅ done and verified · 🟡 in progress · ⬜ not started · ⏸ wait
 
 - [x] Empty-folder initialization works (structure and docs created from an empty repo)
 - [x] Git initialized (by the owner)
-- [ ] Backend starts
-- [ ] PostgreSQL works
-- [ ] Alembic migrations work
+- [x] Backend starts
+- [x] PostgreSQL works
+- [x] Alembic migrations work
 - [ ] Authentication works
 - [ ] Authorization works
 - [ ] Dataset upload works
@@ -45,12 +45,12 @@ Legend: ✅ done and verified · 🟡 in progress · ⬜ not started · ⏸ wait
 - [ ] Reports work
 - [ ] Langfuse traces work
 - [ ] Frontend works
-- [ ] Unit tests pass
+- [ ] Unit tests pass (passing so far; re-verified every phase)
 - [ ] Integration tests pass
 - [ ] API tests pass
-- [ ] Docker Compose works
+- [ ] Docker Compose works (Phase 1 services verified; complete when all services exist)
 - [ ] CI works
-- [ ] Docker image builds
+- [x] Docker image builds
 - [ ] ECR configuration works
 - [ ] AWS deployment is documented
 - [ ] Terraform validates
@@ -70,3 +70,21 @@ Legend: ✅ done and verified · 🟡 in progress · ⬜ not started · ⏸ wait
   `.gitattributes`, `.editorconfig`, `.env.example`, README and all docs with Mermaid diagrams.
 - Open decisions for the owner: ADR-015 (AWS topology, Phase 12), ADR-018 (uv, Phase 1),
   ADR-005 emulator image (Phase 3).
+
+### Phase 1: Backend foundation (2026-09-24)
+
+- ADR-018 (uv) approved by the owner; ADR-019 records the foundation conventions.
+- Dependencies are locked in `backend/uv.lock` (resolved in a container, so no host installs).
+  Notable versions: FastAPI 0.141, SQLAlchemy 2.0.54, Alembic 1.20, psycopg 3.3, pydantic 2.13, pytest 9.1, mypy 2.3, ruff 0.16.
+- Verified on the running stack: `/health` 200; `/ready` 200, then 503 with Postgres stopped
+  (standard error format, `request_id` correlated in logs), then 200 again after restart;
+  `/docs` and `/openapi.json` served; CORS preflight for `http://localhost:5173`; the app DB is
+  at revision `0001`; the `_test` and `mlflow` databases exist.
+- Runtime image verified: 209 MB, runs as non-root `app` (uid 10001), no dev tools or tests
+  inside, starts with `APP_ENV=production`, Docker HEALTHCHECK healthy.
+- Fixed during the phase (root causes, not workarounds): Starlette deprecated `httpx` for its
+  test client, so we switched to `httpx2`; set Alembic `path_separator = os`; renamed
+  `backend/alembic` to `backend/migrations` (it shadowed the installed package); 3 Mermaid
+  syntax errors found by rendering (all 12 diagrams now render with mermaid-cli).
+- Local note: host port 8000 is used by another project on this machine, so the local `.env`
+  sets `API_PORT=8001`.

@@ -11,8 +11,9 @@ For predictive questions ("Predict customer churn"), the platform trains and eva
 scikit-learn/XGBoost models, tracks them in MLflow, and reports the metrics. Every agent step
 and LLM call is traced in Langfuse.
 
-> **Project status:** Phase 0 (architecture and initialization) is complete. There is no
-> runnable application yet. See [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md).
+> **Project status:** Phase 1 (backend foundation) is complete: API skeleton, config,
+> structured logging, PostgreSQL + Alembic, health checks, Docker. Features arrive phase by
+> phase. See [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md).
 
 ## Architecture at a glance
 
@@ -73,28 +74,67 @@ The reasoning behind each choice, and the rejected alternatives, are in
 │   │   ├── llm/             # LLMProvider + implementations
 │   │   ├── observability/   # Langfuse tracing
 │   │   └── workers/         # Celery app and tasks
-│   └── tests/               # unit / integration / api
+│   ├── migrations/          # Alembic migration environment + versions
+│   ├── tests/               # unit / integration / api
+│   ├── Dockerfile           # dev and runtime targets
+│   └── pyproject.toml       # dependencies (uv.lock) + ruff/mypy/pytest config
 ├── frontend/                # React + TypeScript + Vite (Phase 10)
 ├── infrastructure/
 │   ├── docker/              # supporting container config (Postgres init, nginx…)
 │   ├── aws/                 # deployment scripts/config for EC2 (Phase 12)
 │   └── terraform/           # infrastructure as code (Phase 14)
-├── scripts/                 # dev, sample-data and smoke-test scripts
+├── scripts/                 # dev.ps1 (Windows task runner), sample-data and smoke-test scripts
 ├── sample_data/             # demo datasets + example questions
-└── docs/                    # architecture, ADRs, status
+├── docs/                    # architecture, ADRs, status
+├── docker-compose.yml       # local stack
+└── Makefile                 # developer commands (mirrored by scripts/dev.ps1)
 ```
 
 ## Getting started
 
-> Available from Phase 1. This section will contain the exact, tested commands.
+**Prerequisites:** Docker Desktop, running. Everything else, including Python 3.12, uv,
+Node and Terraform, runs in containers. Nothing needs to be installed globally.
 
-**Prerequisites:** Docker Desktop, running. Everything else, including Python 3.12, Node and
-Terraform, runs in containers. Nothing needs to be installed globally.
+**1. Configure the environment**
 
 ```bash
-cp .env.example .env     # then fill in local values, e.g. JWT_SECRET
-# Phase 1+: docker compose up --build
+cp .env.example .env
 ```
+
+Fill in at least `POSTGRES_PASSWORD` (letters and digits only, e.g. the output of
+`python -c "import secrets; print(secrets.token_hex(24))"`). If port 8000 is already used
+on your machine, set `API_PORT` to a free port.
+
+**2. Start the stack**
+
+```bash
+docker compose up -d --build     # postgres -> migrate (alembic upgrade head) -> api
+docker compose ps                # api and postgres should be "healthy"
+```
+
+**3. Check it works** (replace 8000 with your `API_PORT`)
+
+| URL | Expected |
+|---|---|
+| http://localhost:8000/health | `{"status":"ok","version":"0.1.0"}` |
+| http://localhost:8000/ready | `{"status":"ready","checks":{"database":"ok"}}` |
+| http://localhost:8000/docs | Swagger UI |
+
+**Common commands.** `make <target>` on Linux/macOS, or `.\scripts\dev.ps1 <target>` in
+Windows PowerShell:
+
+| Target | What it does |
+|---|---|
+| `up` / `down` / `logs` / `ps` | manage the stack (`down` keeps the database volume) |
+| `test` | full test suite with coverage (unit + API + integration on a real `*_test` database) |
+| `test-unit` | tests that need no database |
+| `lint` / `format` / `typecheck` | ruff check + format check / auto-fix / mypy strict |
+| `check` | lint + typecheck + test (what CI will run) |
+| `migrate` | apply migrations |
+| `revision` | new migration: `make revision m="add users"` or `.\scripts\dev.ps1 revision "add users"` |
+
+The API container mounts `./backend` and reloads on change, so no rebuild is needed while
+coding. Rebuild (`up --build`) only after dependency changes.
 
 ## Documentation
 

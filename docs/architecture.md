@@ -41,7 +41,7 @@ flowchart TB
     subgraph async_layer["Background processing"]
         redis[(Redis<br/>Celery broker)]
         worker[Celery worker]
-        subgraph graph["LangGraph agent workflow"]
+        subgraph agent_graph["LangGraph agent workflow"]
             orch[Orchestrator]
             prof[Profiling agent]
             ana[Analysis agent]
@@ -79,7 +79,7 @@ flowchart TB
     orch & ana & ml & rep -. structured calls .-> llm
     worker --> pg
     worker --> s3
-    graph -. traces .-> langfuse
+    agent_graph -. traces .-> langfuse
     api_layer & async_layer -. logs .-> logs
 ```
 
@@ -132,14 +132,14 @@ Rules that keep the code base clean:
   constructor or function arguments. FastAPI `Depends` and Celery tasks do the wiring, so
   services are unit-testable with fakes.
 - `agents/` orchestrates. It calls `services/` for real work and `llm/` for language work.
-- `core/` has no imports from other app packages, so there are no circular dependencies.
+- `core/` imports only from `schemas/` (plain Pydantic models that import nothing from the app), so there are no circular dependencies.
 
 Planned module map (created in the phase noted, not as empty placeholders):
 
 | Package | Key modules | Phase |
 |---|---|---|
-| `core/` | `config.py`, `logging.py`, `errors.py`, `security.py` | 1–2 |
-| `db/` | `database.py`, `models/*.py`, `repositories/*.py`, Alembic migrations | 1–3 |
+| `core/` | `config.py`, `logging.py`, `middleware.py`, `errors.py`, `security.py` | 1–2 |
+| `db/` | `base.py`, `database.py`, `models/*.py`, `repositories/*.py`; migrations in `backend/migrations/` | 1–3 |
 | `api/` | `routes/health.py`, `auth.py`, `datasets.py`, `analyses.py`, `models.py`, `reports.py`, `dependencies.py` | 1–9 |
 | `services/storage` | `base.py` (ObjectStorage protocol), `s3.py` | 3 |
 | `services/data` | `ingestion.py`, `validation.py`, `profiling.py` | 3 |

@@ -55,7 +55,7 @@ sequenceDiagram
     W->>S3: store chart and report artifacts
     W->>LLM: explain computed results (facts only)
     W->>W: grounding check: numbers in the answer must match the results
-    W->>PG: persist steps, result, report; status = completed
+    W->>PG: persist steps, result, report, then status = completed
     W->>LF: end trace (latency, tokens, cost)
     U->>API: GET /analyses/{id}/status, then /result
     API-->>U: answer, table, chart URLs, steps

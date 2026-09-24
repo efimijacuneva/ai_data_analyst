@@ -1,6 +1,6 @@
 # API
 
-> **Status:** Contract design (Phase 0). Each endpoint lists its implementing phase.
+> **Status:** Contract design (Phase 0). `/health` and `/ready` are implemented (Phase 1). Each endpoint lists its implementing phase.
 > Once the backend runs, the live, authoritative spec is at `/docs` (Swagger UI) and
 > `/openapi.json`.
 
