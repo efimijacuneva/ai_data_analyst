@@ -7,6 +7,7 @@ correlated. Values under sensitive-looking keys are masked before output.
 
 import json
 import logging
+import re
 import sys
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -50,6 +51,11 @@ _STANDARD_RECORD_ATTRS = frozenset(
     logging.LogRecord("", 0, "", 0, "", None, None).__dict__.keys()
 ) | {"message", "asctime"}
 
+# PostgreSQL appends "DETAIL: Failing row contains (...)" / "Key (email)=(...)" to
+# constraint errors. Those are row values (emails, hashes, dataset cells), so they
+# are scrubbed from every formatted traceback.
+_DB_DETAIL_LINE = re.compile(r"^(\s*DETAIL:).*$", flags=re.MULTILINE)
+
 # Marks handlers installed by configure_logging so reconfiguring replaces only ours.
 _HANDLER_MARKER = "_ai_data_analyst_handler"
 
@@ -85,6 +91,10 @@ def bind_context(**values: str | None) -> Iterator[None]:
             var.reset(token)
 
 
+def scrub_exception_text(text: str) -> str:
+    return _DB_DETAIL_LINE.sub(rf"\1 {REDACTED}", text)
+
+
 def _record_fields(record: logging.LogRecord) -> dict[str, Any]:
     fields: dict[str, Any] = {}
     for key, var in _CONTEXT_VARS.items():
@@ -107,7 +117,7 @@ class JsonFormatter(logging.Formatter):
             **_record_fields(record),
         }
         if record.exc_info:
-            payload["exception"] = self.formatException(record.exc_info)
+            payload["exception"] = scrub_exception_text(self.formatException(record.exc_info))
         return json.dumps(payload, default=str, ensure_ascii=False)
 
 
@@ -119,7 +129,8 @@ class ConsoleFormatter(logging.Formatter):
         if fields:
             line = f"{line} | {fields}"
         if record.exc_info:
-            line = f"{line}\n{self.formatException(record.exc_info)}"
+            exception = scrub_exception_text(self.formatException(record.exc_info))
+            line = f"{line}\n{exception}"
         return line
 
 

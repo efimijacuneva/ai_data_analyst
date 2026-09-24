@@ -63,13 +63,15 @@ class RequestContextMiddleware:
             await response(scope, receive, send_with_request_id)
         finally:
             # Path only: query strings may carry tokens or other sensitive values.
-            logger.info(
-                "request_completed",
-                extra={
-                    "method": scope.get("method"),
-                    "path": scope.get("path"),
-                    "status_code": status_code,
-                    "duration_ms": round((time.perf_counter() - started) * 1000, 2),
-                },
-            )
+            extra = {
+                "method": scope.get("method"),
+                "path": scope.get("path"),
+                "status_code": status_code,
+                "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+            }
+            # Set by the auth dependency via request.state (backed by scope["state"]).
+            user_id = scope.get("state", {}).get("user_id")
+            if user_id:
+                extra["user_id"] = user_id
+            logger.info("request_completed", extra=extra)
             request_id_var.reset(token)

@@ -11,9 +11,9 @@ For predictive questions ("Predict customer churn"), the platform trains and eva
 scikit-learn/XGBoost models, tracks them in MLflow, and reports the metrics. Every agent step
 and LLM call is traced in Langfuse.
 
-> **Project status:** Phase 1 (backend foundation) is complete: API skeleton, config,
-> structured logging, PostgreSQL + Alembic, health checks, Docker. Features arrive phase by
-> phase. See [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md).
+> **Project status:** Phases 1–2 are complete: backend foundation (config, structured
+> logging, PostgreSQL + Alembic, health checks, Docker) and authentication (register, login,
+> JWT, Argon2id). Features arrive phase by phase. See [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md).
 
 ## Architecture at a glance
 
@@ -118,7 +118,9 @@ docker compose ps                # api and postgres should be "healthy"
 |---|---|
 | http://localhost:8000/health | `{"status":"ok","version":"0.1.0"}` |
 | http://localhost:8000/ready | `{"status":"ready","checks":{"database":"ok"}}` |
-| http://localhost:8000/docs | Swagger UI |
+| http://localhost:8000/docs | Swagger UI: register and log in under **auth**, then click **Authorize** |
+
+Authentication flow and curl examples: [docs/api.md](docs/api.md#3-authentication-phase-2).
 
 **Common commands.** `make <target>` on Linux/macOS, or `.\scripts\dev.ps1 <target>` in
 Windows PowerShell:

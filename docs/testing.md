@@ -35,8 +35,10 @@ report generation.
 - Real PostgreSQL for integration tests: the `${POSTGRES_DB}_test` database, created by
   `infrastructure/docker/postgres/init/01-create-databases.sh`. The fixture refuses any
   database whose name does not end in `_test`.
-- Transactional isolation per test, where each test runs in a rolled-back transaction, is
-  added in Phase 2, when the first tables exist.
+- Isolation between database tests: migrations are applied once per session, and every
+  application table is `TRUNCATE`d before each test. Wrapping tests in rolled-back
+  transactions does not work here, because the TestClient runs sync endpoints in a thread
+  pool, each with its own connection.
 - `ruff check`, `ruff format --check`, and `mypy` in strict mode on `app/`, `migrations/` and `tests/`
 - The same commands run locally (in Docker) and in CI
 
@@ -51,8 +53,7 @@ make check         # lint + typecheck + tests
 These run `docker compose run --rm api pytest --cov` inside the dev image. `TEST_DATABASE_URL`
 is injected by Compose.
 
-Current suite (Phase 1): **41 tests** (unit: config and logging; API: health, errors, request
-IDs, OpenAPI, CORS; integration: DB connectivity, readiness, migration round-trip, `alembic check`).
+Current suite (Phase 2): **108 tests**. Unit 57: config, logging and redaction, passwords, JWT forgery cases. API 45: health, errors, OpenAPI, CORS, and auth (register, login, `/me`, token and account failure modes, log hygiene). Integration 6: DB, readiness, migrations, `alembic check`.
 
 ## 5. LLM / agent evaluation framework (Phases 8 and 11)
 

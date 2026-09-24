@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.router import api_v1_router
 from app.api.routes import health
 from app.core.config import Settings, get_settings
 from app.core.errors import register_exception_handlers
@@ -25,6 +26,9 @@ logger = logging.getLogger(__name__)
 API_DESCRIPTION = """
 Upload tabular datasets, ask questions in natural language, and receive answers
 computed deterministically from the data.
+
+**Authentication:** register, then log in to obtain a JWT and send it as
+`Authorization: Bearer <token>` (use the *Authorize* button on this page).
 
 **Errors** always use the shape `{"error": {"code", "message", "request_id", "details"}}`.
 Every response carries an `X-Request-ID` header; quote it when reporting a problem.
@@ -70,4 +74,5 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
     app.add_middleware(RequestContextMiddleware)
 
     app.include_router(health.router)
+    app.include_router(api_v1_router)
     return app

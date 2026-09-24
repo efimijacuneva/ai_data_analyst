@@ -3,3 +3,7 @@
 Every model module must be imported here so that ``Base.metadata`` is complete
 when Alembic autogenerates or checks migrations.
 """
+
+from app.db.models.user import User
+
+__all__ = ["User"]

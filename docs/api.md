@@ -1,6 +1,7 @@
 # API
 
-> **Status:** Contract design (Phase 0). `/health` and `/ready` are implemented (Phase 1). Each endpoint lists its implementing phase.
+> **Status:** Contract design (Phase 0). Implemented so far: `/health`, `/ready` (Phase 1) and
+> `/api/v1/auth/*` (Phase 2). Each endpoint lists its implementing phase.
 > Once the backend runs, the live, authoritative spec is at `/docs` (Swagger UI) and
 > `/openapi.json`.
 
@@ -35,8 +36,10 @@ traces are never returned.
 | HTTP | Code | When |
 |---|---|---|
 | 400 | `BAD_REQUEST` | semantically invalid request |
-| 401 | `UNAUTHORIZED` | missing/invalid/expired token, bad credentials |
-| 403 | `FORBIDDEN` | authenticated but not allowed (e.g. inactive user) |
+| 401 | `UNAUTHORIZED` | missing, malformed, forged or expired token, or a token for a deleted user (+ `WWW-Authenticate: Bearer`) |
+| 401 | `INVALID_CREDENTIALS` | login failed; identical for unknown email and wrong password |
+| 403 | `FORBIDDEN` | authenticated but not allowed |
+| 403 | `USER_INACTIVE` | the account is disabled (login only reports this after a correct password) |
 | 404 | `NOT_FOUND`, `DATASET_NOT_FOUND`, `ANALYSIS_NOT_FOUND`, `MODEL_NOT_FOUND`, `REPORT_NOT_FOUND` | missing **or owned by another user** |
 | 409 | `EMAIL_ALREADY_REGISTERED`, `ANALYSIS_NOT_COMPLETED` | conflict with current state |
 | 413 | `FILE_TOO_LARGE` | upload exceeds limit |
@@ -46,7 +49,28 @@ traces are never returned.
 | 500 | `INTERNAL_ERROR` | unexpected. Details only in the logs, by `request_id` |
 | 503 | `SERVICE_UNAVAILABLE` | dependency down (readiness) |
 
-## 3. Endpoints
+## 3. Authentication (Phase 2)
+
+1. `POST /api/v1/auth/register` with `{"email", "password"}`. The password must be 12–128 characters.
+   Unknown fields are rejected (`422`), so a client cannot set `is_active`.
+2. `POST /api/v1/auth/login` with the same body returns
+   `{"access_token": "<jwt>", "token_type": "bearer", "expires_in": 1800}`.
+3. Send `Authorization: Bearer <jwt>` on every other `/api/v1` request. In Swagger UI, use **Authorize**.
+
+Access tokens are HS256 JWTs with the claims `sub` (user id), `type=access`, `iat`, `nbf`, `exp`,
+`iss`, `aud` and `jti`. All claims are required and checked on every request. There is no refresh
+token in v1: the client logs in again after `expires_in` seconds (default 30 min, `JWT_ACCESS_TOKEN_EXPIRE_MINUTES`).
+
+**Authorization rule (all phases):** resources are scoped to their owner in the repository layer.
+Another user's resource returns `404`, exactly as if it did not exist.
+
+```bash
+curl -X POST localhost:8000/api/v1/auth/register -H 'Content-Type: application/json'      -d '{"email":"analyst@example.com","password":"correct-horse-battery-staple"}'
+TOKEN=$(curl -s -X POST localhost:8000/api/v1/auth/login -H 'Content-Type: application/json'      -d '{"email":"analyst@example.com","password":"correct-horse-battery-staple"}' | jq -r .access_token)
+curl localhost:8000/api/v1/auth/me -H "Authorization: Bearer $TOKEN"
+```
+
+## 4. Endpoints
 
 | Method | Path | Success | Description | Phase |
 |---|---|---|---|---|
@@ -72,7 +96,7 @@ traces are never returned.
 The two "supports the frontend" endpoints are small additions to the brief's list. The UI
 needs them to show the current user and to display charts without exposing the bucket.
 
-## 4. Analysis status lifecycle
+## 5. Analysis status lifecycle
 
 ```mermaid
 stateDiagram-v2

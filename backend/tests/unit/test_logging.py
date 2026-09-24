@@ -12,6 +12,7 @@ from app.core.logging import (
     configure_logging,
     redact,
     request_id_var,
+    scrub_exception_text,
 )
 
 
@@ -114,3 +115,20 @@ def test_configure_logging_replaces_only_its_own_handler() -> None:
     finally:
         root.removeHandler(foreign)
         root.setLevel(original_level)
+
+
+def test_database_detail_lines_are_scrubbed_from_tracebacks() -> None:
+    text = (
+        'IntegrityError: duplicate key value violates unique constraint "uq_users_email"\n'
+        "DETAIL:  Key (email)=(alice@example.com) already exists.\n"
+        "    DETAIL: Failing row contains (1, secret-cell-value).\n"
+        "next line"
+    )
+
+    scrubbed = scrub_exception_text(text)
+
+    assert "alice@example.com" not in scrubbed
+    assert "secret-cell-value" not in scrubbed
+    assert "uq_users_email" in scrubbed
+    assert scrubbed.count(f"DETAIL: {REDACTED}") == 2
+    assert scrubbed.endswith("next line")

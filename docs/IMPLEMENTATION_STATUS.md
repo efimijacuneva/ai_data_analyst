@@ -6,7 +6,7 @@ Legend: ✅ done and verified · 🟡 in progress · ⬜ not started · ⏸ wait
 | ----- | ------ | ----- | ----- |
 | 0. Architecture & project initialization | ✅ | Repo hygiene checks: `.env` ignored, secret scan clean, 36 relative doc links/anchors resolve, 12 Mermaid blocks (rendered with mermaid-cli in Phase 1 after fixing 3 syntax errors) | Structure, docs, ADRs, `.env.example`. Git was already initialized by the owner. No app code yet. |
 | 1. Backend foundation | ✅ | 41 passed (unit 20, API 15, integration 6), 98% branch coverage; ruff + mypy strict clean | FastAPI factory, settings, JSON logging + redaction, request IDs, error contract, SQLAlchemy + Alembic baseline, `/health` `/ready`, dev/runtime Dockerfile, Compose (postgres, migrate, api), Makefile + dev.ps1 |
-| 2. Authentication | ⬜ | – | users, Argon2, JWT, ownership scoping |
+| 2. Authentication | ✅ | 108 passed (unit 57, API 45, integration 6), 99% branch coverage; ruff + mypy strict clean | `users` table (migration 0002), Argon2id + rehash, JWT (pinned HS256, 8 required claims), register/login/me, `CurrentUser` dependency, owner-scoping rule. 3 security issues found and fixed during the phase |
 | 3. Dataset management | ⬜ | – | upload, S3 (plus local emulator), versions, validation, profiling, sample data |
 | 4. Analytical engine | ⬜ | – | plan DSL, validator, compiler, sandboxed DuckDB |
 | 5. Agent system | ⬜ | – | LangGraph state, orchestrator, agents, analyses API |
@@ -28,8 +28,8 @@ Legend: ✅ done and verified · 🟡 in progress · ⬜ not started · ⏸ wait
 - [x] Backend starts
 - [x] PostgreSQL works
 - [x] Alembic migrations work
-- [ ] Authentication works
-- [ ] Authorization works
+- [x] Authentication works
+- [ ] Authorization works (identity and account-state checks done; cross-user resource tests arrive with datasets in Phase 3)
 - [ ] Dataset upload works
 - [ ] S3 integration works
 - [ ] Dataset profiling works
@@ -88,3 +88,24 @@ Legend: ✅ done and verified · 🟡 in progress · ⬜ not started · ⏸ wait
   syntax errors found by rendering (all 12 diagrams now render with mermaid-cli).
 - Local note: host port 8000 is used by another project on this machine, so the local `.env`
   sets `API_PORT=8001`.
+
+### Phase 2: Authentication and authorization (2026-09-24)
+
+- New dependencies: `pwdlib[argon2]` 0.3.1, `pyjwt` 2.15, `email-validator` 2.3.
+- Migration `0002` creates `users` (UUID PK, unique lower-case email enforced by CHECK,
+  Argon2id hash, `is_active`, timestamps). Applied to the app DB and checked with `\d users`.
+- Endpoints: `POST /api/v1/auth/register` (201), `POST /api/v1/auth/login` (200),
+  `GET /api/v1/auth/me` (200). All documented in OpenAPI with the bearer security scheme.
+- Verified live: register 201, duplicate (different case) 409, weak password 422, wrong
+  password 401 with `WWW-Authenticate: Bearer`, login returns a token with all 8 claims, `/me`
+  200 with the token and 401 without or with a tampered one, stored hash `$argon2id$v=19$m=65536,t=3,p=4$`.
+  No email, password, token or hash in the API logs.
+- Found and fixed during the phase (all covered by regression tests):
+  1. Settings validation errors echoed the offending value (for example a too-short JWT
+     secret), so `hide_input_in_errors=True` was added.
+  2. A concurrent duplicate registration hit the unique constraint during *flush* (outside the
+     handler) and would have returned 500. It now returns 409.
+  3. Database error text carried row values (email, hash): `hide_parameters=True`, plus
+     scrubbing of PostgreSQL `DETAIL:` lines in log formatters.
+- Test isolation changed to truncate-before-each-test (see testing.md) now that tables exist.
+- Not yet possible: cross-user authorization tests (no owned resources until Phase 3).

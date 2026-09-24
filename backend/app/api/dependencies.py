@@ -4,10 +4,15 @@ from collections.abc import Iterator
 from typing import Annotated, cast
 
 from fastapi import Depends, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
+from app.core.errors import UnauthorizedError
+from app.core.security import PasswordHasher, get_password_hasher
 from app.db.database import Database
+from app.db.models.user import User
+from app.services.auth import AuthService
 
 
 def get_app_settings(request: Request) -> Settings:
@@ -26,3 +31,37 @@ def get_db_session(database: Annotated[Database, Depends(get_database)]) -> Iter
 SettingsDep = Annotated[Settings, Depends(get_app_settings)]
 DatabaseDep = Annotated[Database, Depends(get_database)]
 DbSessionDep = Annotated[Session, Depends(get_db_session)]
+
+
+def get_auth_service(
+    session: DbSessionDep,
+    settings: SettingsDep,
+    hasher: Annotated[PasswordHasher, Depends(get_password_hasher)],
+) -> AuthService:
+    return AuthService(session, settings, hasher)
+
+
+AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
+
+# auto_error=False: missing credentials produce our standard 401 error body.
+bearer_scheme = HTTPBearer(
+    auto_error=False,
+    description="Access token from `POST /api/v1/auth/login`.",
+)
+
+
+def get_current_user(
+    request: Request,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
+    auth: AuthServiceDep,
+) -> User:
+    """Authenticated, active user for this request; 401/403 otherwise."""
+    if credentials is None:
+        raise UnauthorizedError()
+    user = auth.get_user_for_token(credentials.credentials)
+    # Picked up by RequestContextMiddleware for the access log line.
+    request.state.user_id = str(user.id)
+    return user
+
+
+CurrentUser = Annotated[User, Depends(get_current_user)]

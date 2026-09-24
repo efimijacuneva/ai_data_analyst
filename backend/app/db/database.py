@@ -27,6 +27,9 @@ class Database:
         self.engine: Engine = create_engine(
             url,
             pool_pre_ping=True,
+            # Keep bound values (emails, password hashes, dataset values) out of
+            # exception messages, which end up in logs.
+            hide_parameters=True,
             pool_size=pool_size,
             max_overflow=max_overflow,
             connect_args={"connect_timeout": connect_timeout_seconds},

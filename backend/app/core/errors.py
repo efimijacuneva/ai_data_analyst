@@ -7,7 +7,8 @@ Internal details (stack traces, SQL, connection strings) only go to the logs.
 import logging
 from collections.abc import Mapping
 from http import HTTPStatus
-from typing import Any
+from types import MappingProxyType
+from typing import Any, ClassVar
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -27,6 +28,8 @@ class AppError(Exception):
     code: str = "INTERNAL_ERROR"
     message: str = "An unexpected error occurred."
 
+    headers: ClassVar[Mapping[str, str] | None] = None
+
     def __init__(
         self,
         message: str | None = None,
@@ -40,10 +43,29 @@ class AppError(Exception):
         super().__init__(self.message)
 
 
+class UnauthorizedError(AppError):
+    status_code = HTTPStatus.UNAUTHORIZED
+    code = "UNAUTHORIZED"
+    message = "Not authenticated."
+    headers = MappingProxyType({"WWW-Authenticate": "Bearer"})  # RFC 6750
+
+
+class ForbiddenError(AppError):
+    status_code = HTTPStatus.FORBIDDEN
+    code = "FORBIDDEN"
+    message = "You are not allowed to perform this action."
+
+
 class NotFoundError(AppError):
     status_code = HTTPStatus.NOT_FOUND
     code = "NOT_FOUND"
     message = "Resource not found."
+
+
+class ConflictError(AppError):
+    status_code = HTTPStatus.CONFLICT
+    code = "CONFLICT"
+    message = "The request conflicts with the current state."
 
 
 class ServiceUnavailableError(AppError):
@@ -95,7 +117,7 @@ async def _app_error_handler(_: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, AppError)  # noqa: S101 - registered for AppError only
     level = logging.ERROR if exc.status_code >= 500 else logging.INFO
     logger.log(level, "app_error", extra={"error_code": exc.code, "status_code": exc.status_code})
-    return error_response(exc.status_code, exc.code, exc.message, exc.details)
+    return error_response(exc.status_code, exc.code, exc.message, exc.details, exc.headers)
 
 
 async def _http_exception_handler(_: Request, exc: Exception) -> JSONResponse:

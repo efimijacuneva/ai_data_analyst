@@ -170,15 +170,27 @@ app's tracing wrapper does nothing when `LANGFUSE_ENABLED=false`. Langfuse Cloud
 alternative, but only with the owner's approval, since it sends data to a third party.
 
 ## ADR-013: Authentication and authorization
-**Status:** Accepted · Phase 2
+**Status:** Accepted · implemented in Phase 2
 
-- Passwords: Argon2id via `pwdlib`. (`passlib` is unmaintained.)
-- Tokens: short-lived JWT access tokens (PyJWT, HS256, algorithm pinned). No refresh tokens in
-  v1; the user logs in again when a token expires. This is documented as a simplification.
-- Authorization: resource ownership enforced in the repository layer (`owner_id` scoping), with
-  `404` for foreign resources.
-- The frontend stores the token in memory plus `sessionStorage`. This trade-off is documented;
-  httpOnly cookies with CSRF protection are the hardening path.
+- **Passwords:** Argon2id via `pwdlib`, because `passlib` is unmaintained. argon2-cffi defaults
+  follow the RFC 9106 low-memory profile. `verify_and_update` rehashes on login when parameters
+  change. Policy: 12–128 characters, no composition rules (NIST SP 800-63B).
+- **Tokens:** short-lived JWT access tokens (PyJWT, HS256). The algorithm is pinned in config
+  *and* passed explicitly at decode, and all of `sub`, `exp`, `iat`, `nbf`, `iss`, `aud`, `jti`
+  and `type` are required. JSON login plus `HTTPBearer`, not OAuth2 password-form, so the API
+  stays JSON-only and Swagger's *Authorize* still works. No refresh tokens in v1: the user logs
+  in again when a token expires. `jti` makes a later denylist possible.
+- **Per-request user check:** every authenticated request loads the user, so a token for a
+  deleted or disabled account stops working immediately. That costs one primary-key lookup.
+- **Enumeration:** login responses and timing are identical for unknown email and wrong
+  password (a dummy hash is verified). Registration returns `409` for an existing email: an
+  accepted trade-off, since hiding it requires an email-verification flow.
+- **Emails** are normalised to lower case by the service and enforced by a `CHECK` constraint,
+  which makes the unique constraint effectively case-insensitive without the `citext` extension.
+- **Authorization:** resource ownership is enforced in the repository layer (`owner_id` scoping),
+  and foreign resources return `404`. The `CurrentUser` dependency is the only way routes get the caller.
+- **Frontend** (Phase 10): the token is kept in memory plus `sessionStorage`. This trade-off is
+  documented; httpOnly cookies with CSRF protection are the hardening path.
 
 ## ADR-014: React + TypeScript + Vite frontend, built in Docker, served by nginx
 **Status:** Accepted · Phase 10

@@ -21,6 +21,11 @@ Three signals, each answering a different question:
 - **Redaction:** a logging filter drops or masks keys such as `password`, `token`,
   `authorization`, `secret`, `api_key` and `aws_secret_access_key`. Request bodies and dataset
   contents are never logged.
+- `user_id` is added to the access-log line of every authenticated request. It is set by the
+  auth dependency through `request.state`. Auth events (`user_registered`, `login_failed` with a
+  `reason`, `login_succeeded`, `token_rejected`) identify users by id only, never by email.
+- Database errors: SQLAlchemy runs with `hide_parameters=True`, and PostgreSQL `DETAIL:` lines
+  (which contain row values) are replaced with `[REDACTED]` in every formatted traceback.
 - Errors: full stack traces go to the logs (internal). Clients get only
   `{error: {code, message}}` and the `request_id` (see [api.md](api.md)).
 
