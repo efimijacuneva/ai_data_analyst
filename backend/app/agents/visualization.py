@@ -1,0 +1,158 @@
+"""VisualizationSpec: a validated, declarative description of a chart. Data, not code.
+
+A spec only *names* result columns and picks an allowlisted chart type; it has no
+field that could carry JavaScript, a template or a formula, and every field
+reference is checked against the actual result columns. Rendering is a later phase.
+
+``plan_visualization`` chooses a spec deterministically from the plan and result.
+In Phase 6+ an LLM may *suggest* a spec, which must pass ``validate_spec`` too.
+"""
+
+from typing import Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from app.services.analysis.plan import AnalysisPlan
+from app.services.analysis.results import AnalysisResult
+from app.services.analysis.types import NUMERIC, TEMPORAL, LogicalType
+
+ChartType = Literal["table", "bar", "line", "scatter", "histogram"]
+MAX_Y_FIELDS = 5
+MAX_TITLE_LENGTH = 200
+
+
+class VisualizationError(ValueError):
+    """The spec does not fit the result it is meant to display."""
+
+
+class SortSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    field: str
+    direction: Literal["asc", "desc"]
+
+
+class VisualizationSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    chart_type: ChartType
+    title: str = Field(max_length=MAX_TITLE_LENGTH)
+    x: str | None = None
+    y: list[str] = Field(default_factory=list, max_length=MAX_Y_FIELDS)
+    series: str | None = None
+    sort: SortSpec | None = None
+    limit: int | None = Field(default=None, ge=1, le=1000)
+    rationale: str = Field(max_length=200, description="Why this chart type was chosen.")
+
+    @model_validator(mode="after")
+    def _shape(self) -> Self:
+        if self.chart_type in ("bar", "line") and (self.x is None or not self.y):
+            raise ValueError(f"a {self.chart_type} chart needs x and at least one y field")
+        if self.chart_type == "scatter" and (self.x is None or len(self.y) != 1):
+            raise ValueError("a scatter chart needs x and exactly one y field")
+        if self.chart_type == "histogram" and (self.x is None or self.y):
+            raise ValueError("a histogram needs x and no y fields")
+        return self
+
+
+def validate_spec(spec: VisualizationSpec, result: AnalysisResult) -> VisualizationSpec:
+    """Check every field reference and type against the result the spec will display."""
+    types = {column.name: column.type for column in result.columns}
+    referenced = [f for f in (spec.x, spec.series, *spec.y) if f is not None]
+    if spec.sort is not None:
+        referenced.append(spec.sort.field)
+    unknown = [f for f in referenced if f not in types]
+    if unknown:
+        raise VisualizationError(f"unknown result field(s): {', '.join(map(repr, unknown))}")
+    numeric_needed = list(spec.y) + (
+        [spec.x] if spec.chart_type in ("scatter", "histogram") else []
+    )
+    not_numeric = [f for f in numeric_needed if f is not None and types[f] not in NUMERIC]
+    if not_numeric:
+        raise VisualizationError(f"non-numeric field(s) on a numeric axis: {not_numeric}")
+    if spec.chart_type == "line" and spec.x is not None and types[spec.x] not in TEMPORAL | NUMERIC:
+        raise VisualizationError("a line chart needs a temporal or numeric x axis")
+    return spec
+
+
+def plan_visualization(plan: AnalysisPlan, result: AnalysisResult) -> VisualizationSpec:
+    """Deterministic chart choice from the result's shape and types."""
+    types: dict[str, LogicalType] = {c.name: c.type for c in result.columns}
+    rows = result.row_count
+
+    if rows == 0:
+        return _table("No rows matched the analysis.", "empty result")
+
+    if plan.is_aggregate:
+        aliases = {a.alias for a in plan.aggregations}
+        keys = [c.name for c in result.columns if c.name not in aliases]
+        measures = [a.alias for a in plan.aggregations if types.get(a.alias) in NUMERIC]
+        if not keys:
+            return _table(_title(plan), "single summary row (key figures)")
+        if not measures:
+            return _table(_title(plan), "no numeric measure to plot")
+        x, series = keys[0], keys[1] if len(keys) > 1 else None
+        y = measures[:MAX_Y_FIELDS]
+        if types[x] in TEMPORAL:
+            spec = VisualizationSpec(
+                chart_type="line",
+                title=_title(plan),
+                x=x,
+                y=y,
+                series=series,
+                sort=SortSpec(field=x, direction="asc"),
+                limit=rows,
+                rationale="measure over a time bucket",
+            )
+        else:
+            spec = VisualizationSpec(
+                chart_type="bar",
+                title=_title(plan),
+                x=x,
+                y=y,
+                series=series,
+                # Keep the plan's explicit ordering; otherwise show the largest first.
+                sort=None if plan.order_by else SortSpec(field=y[0], direction="desc"),
+                limit=rows,
+                rationale="measure compared across categories",
+            )
+        return validate_spec(spec, result)
+
+    numeric = [c.name for c in result.columns if c.type in NUMERIC]
+    if len(numeric) >= 2:
+        spec = VisualizationSpec(
+            chart_type="scatter",
+            title=_clip(f"{numeric[1]} vs {numeric[0]}"),
+            x=numeric[0],
+            y=[numeric[1]],
+            limit=rows,
+            rationale="relationship between two numeric columns",
+        )
+        return validate_spec(spec, result)
+    if len(numeric) == 1 and rows >= 10:
+        spec = VisualizationSpec(
+            chart_type="histogram",
+            title=_clip(f"Distribution of {numeric[0]}"),
+            x=numeric[0],
+            limit=rows,
+            rationale="distribution of one numeric column",
+        )
+        return validate_spec(spec, result)
+    return _table(_clip(f"{rows} row(s)"), "row listing")
+
+
+def _table(title: str, rationale: str) -> VisualizationSpec:
+    return VisualizationSpec(chart_type="table", title=_clip(title), rationale=rationale)
+
+
+def _title(plan: AnalysisPlan) -> str:
+    measures = ", ".join(
+        f"{a.function.replace('_', ' ')} of {a.column}" if a.column else "row count"
+        for a in plan.aggregations
+    )
+    keys = [f"{g.column} ({g.granularity})" if g.granularity else g.column for g in plan.group_by]
+    return _clip(f"{measures} by {', '.join(keys)}" if keys else measures)
+
+
+def _clip(text: str) -> str:
+    return text if len(text) <= MAX_TITLE_LENGTH else text[: MAX_TITLE_LENGTH - 1] + "…"

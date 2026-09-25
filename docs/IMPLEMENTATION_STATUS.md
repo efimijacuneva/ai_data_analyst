@@ -8,8 +8,8 @@ Legend: ✅ done and verified · 🟡 in progress · ⬜ not started · ⏸ wait
 | 1. Backend foundation | ✅ | 41 passed (unit 20, API 15, integration 6), 98% branch coverage; ruff + mypy strict clean | FastAPI factory, settings, JSON logging + redaction, request IDs, error contract, SQLAlchemy + Alembic baseline, `/health` `/ready`, dev/runtime Dockerfile, Compose (postgres, migrate, api), Makefile + dev.ps1 |
 | 2. Authentication | ✅ | 108 passed (unit 57, API 45, integration 6), 99% branch coverage; ruff + mypy strict clean | `users` table (migration 0002), Argon2id + rehash, JWT (pinned HS256, 8 required claims), register/login/me, `CurrentUser` dependency, owner-scoping rule. 3 security issues found and fixed during the phase |
 | 3. Dataset management | ✅ | 290 passed (unit 172, API 86, integration 32), 98% branch coverage; ruff + mypy strict clean | SeaweedFS chosen after research (ADR-005); `datasets` + immutable `dataset_versions` (migration 0003 + trigger); upload validation and sniffing; Arrow ingestion to Parquet; profiling; owner-scoped endpoints with cross-user tests; failure compensation; sample data |
-| 4. Analytical engine | ⬜ | – | plan DSL, validator, compiler, sandboxed DuckDB |
-| 5. Agent system | ⬜ | – | LangGraph state, orchestrator, agents, analyses API |
+| 4. Analytical engine | ✅ | 460 passed (unit 319, API 109, integration 32; +170 in Phase 4 incl. 300 property-generated cases), 98% branch coverage; ruff + mypy strict clean | AnalysisPlan DSL, schema-aware compiler (quoted identifiers, named params), sandboxed DuckDB over Arrow, result/time/memory limits, JSON-safe results, `POST /datasets/{id}/query`, smoke script. No migration needed |
+| 5. Agent system | ✅ | 578 passed (unit 416, API 130, integration 32; +118 in Phase 5), 98% branch coverage; ruff + mypy strict clean | LangGraph workflow (9 nodes, pure routing, bounded repair loop), typed state, Planner protocol + deterministic planner, owner-bound typed tools, layered validation, AnalysisEngine-only execution, VisualizationSpec, ReportData, `POST /datasets/{id}/workflow`, architecture tests, smoke script. No migration |
 | 6. LLM integration | ⬜ | – | LLMProvider, Anthropic / OpenAI-compatible / fake, structured outputs, retries |
 | 7. ML | ⬜ | – | pipelines, training, evaluation, MLflow tracking and registry, inference |
 | 8. Langfuse | ⬜ | – | traces, spans, generations, scores, eval set |
@@ -33,10 +33,10 @@ Legend: ✅ done and verified · 🟡 in progress · ⬜ not started · ⏸ wait
 - [x] Dataset upload works
 - [ ] S3 integration works (S3 API verified against SeaweedFS; AWS S3 itself verified in Phase 12)
 - [x] Dataset profiling works
-- [ ] DuckDB analytical execution works
+- [x] DuckDB analytical execution works
 - [ ] Analysis API works
 - [ ] Background worker works
-- [ ] LangGraph workflow works
+- [x] LangGraph workflow works (deterministic planner; LLM planner in Phase 6)
 - [ ] LLM provider abstraction works
 - [ ] ML pipeline works
 - [ ] MLflow tracking works
@@ -134,3 +134,41 @@ Legend: ✅ done and verified · 🟡 in progress · ⬜ not started · ⏸ wait
   `created` is a reserved `LogRecord` attribute (bucket-init crash), and S3 retries made
   readiness slow when storage is down (now `S3_MAX_ATTEMPTS`).
 - Also fixed: the Phase 2 curl example in api.md had lost its line continuations.
+
+### Phase 4: Analytical engine (2026-09-25)
+
+- New dependencies: `duckdb` 1.5.5 (runtime) and `hypothesis` 6.168.1 (dev, property tests).
+  No new migration; the engine runs over the immutable Phase 3 versions.
+- The sandbox behaviour was verified empirically before design (ADR-023): Arrow registration
+  with external access disabled; file, network, extension, `COPY` and `ATTACH` refusal;
+  configuration lock; interrupt. It showed that multi-statement strings run every statement and
+  that `CREATE TABLE` is allowed in memory, which led to the single-SELECT check.
+- Found during testing and fixed: DuckDB parses `PRAGMA version` as a SELECT (added a prefix
+  check); memory-cap failure took ~28 s due to spilling (now `temp_directory=''`, ~0.2 s);
+  dead code (`CompiledQuery.fetch_limit`, `DatasetSchema.contains_folded`) removed after the
+  coverage review.
+- Verified live with `scripts/smoke_analysis_engine.py` (run from the host with the system
+  Python 3.10): revenue by category (Electronics first, 6 rows, SQL shown), 12 monthly rows for
+  2024, 6 rejected plans with correct codes, the injected value matched 0 rows, and the intruder
+  got 404. The API logs held no values, tokens or passwords; `columns_loaded: 1` confirms
+  column pruning.
+- `sample_data/` is mounted read-only into the `api` container for the engine tests; the
+  `ANALYSIS_*` settings are passed through Compose.
+
+### Phase 5: LangGraph agent orchestration (2026-09-25)
+
+- New dependency: `langgraph` 1.2.12. Its transitive dependencies include `langchain-core`
+  1.6 and the `langsmith` client (tracing pinned off). The resolver also moved `websockets`
+  17.1 → 16.1.1 (a uvicorn extra) to satisfy LangGraph. No LLM provider packages.
+- LangGraph was probed before design: Pydantic state and typed runtime context work; a raw
+  dict input with unknown keys is accepted silently (so the workflow always validates state
+  itself); checkpoint deserialization needs a type allowlist (added `checkpoint_serializer()`).
+- Planner seam and tools as in ADR-024; `validate_plan` added to the analysis service so the
+  validator reuses the engine's rules (no duplication).
+- Verified live with `scripts/smoke_agent_workflow.py` from the host (no LLM key): revenue by
+  category (plan, result, bar spec, key metrics, SQL provenance), a 24-month line chart, an
+  unsupported question (422), a validator rejection that never reached the executor, and the
+  intruder's 404. The API logs held no question text, values, tokens or passwords.
+- Small Phase 4 message fix found by the smoke test: an aggregate sort error could end with
+  "Available: ." when every output was invalid; it now says so explicitly.
+- Reminder: Phase 4 had not been committed when Phase 5 started (last commit = Phase 3).

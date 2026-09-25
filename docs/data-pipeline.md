@@ -1,7 +1,7 @@
 # Data Pipeline
 
 > **Status:** Upload, validation, storage, Parquet normalisation and profiling are
-> **implemented** (Phase 3). Safe analytical execution (section 5) is the Phase 4 design.
+> **implemented** (Phase 3). Safe analytical execution (section 7) is implemented in Phase 4.
 > Profiling runs synchronously inside the upload request until the Celery worker arrives
 > in Phase 9.
 
@@ -132,25 +132,11 @@ stored as null (strict JSON), so the profile stays compact metadata rather than 
 data. If profiling fails, the version is still stored with `profiling_status = failed` and
 a generic message.
 
-## 7. Safe analytical execution (Phase 4 design)
+## 7. Safe analytical execution
 
-```mermaid
-flowchart LR
-    plan["AnalysisPlan (JSON from LLM)"] --> val{Validator}
-    val -- "unknown column / bad op / type mismatch" --> err[ValidationError, fed back to the LLM]
-    val -- ok --> comp["Compiler<br/>quoted identifiers from the schema<br/>values as bound parameters"]
-    comp --> exec["DuckDB executor<br/>in-memory, one connection per query"]
-    exec --> res[Result table, capped rows]
-```
-
-DuckDB hardening per execution:
-
-- A new **in-memory** connection per analysis; no persistent DB file, no state shared between users.
-- The version's Parquet file is downloaded to a temp file and exposed as a single view `dataset`.
-- Then `SET enable_external_access = false` and `SET lock_configuration = true`, so the
-  query cannot read other files, use the network or change settings.
-- `memory_limit` and `threads` are capped. A watchdog calls `connection.interrupt()` when
-  the timeout is exceeded. Results are capped to a maximum row count.
-- Only SQL produced by our compiler is run. That SQL is always a single `SELECT` over `dataset`.
-
-The application's PostgreSQL database is **never** reachable from this layer.
+Implemented in Phase 4: see [analytics-engine.md](analytics-engine.md). In short, a plan is
+compiled against `column_schema` into one parameterised `SELECT`. Only the referenced columns of
+the version's Parquet copy are loaded into a registered Arrow table, and the query runs in a fresh
+in-memory DuckDB with no file, network or extension access, locked configuration, and memory,
+thread, time and row limits. The application's PostgreSQL database is **never** reachable
+from this layer.

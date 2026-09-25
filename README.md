@@ -11,10 +11,12 @@ For predictive questions ("Predict customer churn"), the platform trains and eva
 scikit-learn/XGBoost models, tracks them in MLflow, and reports the metrics. Every agent step
 and LLM call is traced in Langfuse.
 
-> **Project status:** Phases 1–3 are complete: backend foundation, authentication (JWT,
-> Argon2id) and dataset management (CSV/XLSX upload with security validation, S3 storage via
-> SeaweedFS locally, immutable versions, Parquet normalisation, profiling). Features arrive
-> phase by phase. See [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md).
+> **Project status:** Phases 1–4 are complete: backend foundation, authentication, dataset
+> management (validated CSV/XLSX upload, S3 via SeaweedFS locally, immutable versions, Parquet,
+> profiling) and the **deterministic analytical engine** (AnalysisPlan DSL → compiler →
+> sandboxed DuckDB) and the **LangGraph agent workflow** (orchestrator → context → planner →
+> validator → engine → visualization spec → report data), currently with a deterministic
+> planner. The LLM planner arrives in Phase 6. See [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md).
 
 ## Architecture at a glance
 
@@ -126,7 +128,10 @@ docker compose ps                # api and postgres should be "healthy"
 
 Authentication flow and curl examples: [docs/api.md](docs/api.md#3-authentication-phase-2).
 Upload a demo dataset (after logging in): see [docs/api.md](docs/api.md#4-datasets-phase-3) and
-the files in [sample_data/](sample_data/).
+the files in [sample_data/](sample_data/). Query it with an AnalysisPlan:
+[docs/analytics-engine.md](docs/analytics-engine.md). An end-to-end check using only the
+standard library: `python scripts/smoke_analysis_engine.py --base-url http://localhost:8000`.
+The agent workflow (no LLM key needed): `python scripts/smoke_agent_workflow.py --base-url http://localhost:8000`.
 
 **Common commands.** `make <target>` on Linux/macOS, or `.\scripts\dev.ps1 <target>` in
 Windows PowerShell:
@@ -149,8 +154,9 @@ coding. Rebuild (`up --build`) only after dependency changes.
 | Document | Contents |
 |---|---|
 | [architecture.md](docs/architecture.md) | system overview, layering, data model, CI/CD |
-| [agents.md](docs/agents.md) | agent graph, analysis workflow, prompt-injection posture |
-| [data-pipeline.md](docs/data-pipeline.md) | upload, validation, S3 layout, profiling, safe execution |
+| [agents.md](docs/agents.md) | LangGraph topology, state, nodes, planner/tool boundaries, error semantics |
+| [data-pipeline.md](docs/data-pipeline.md) | upload, validation, S3 layout, profiling |
+| [analytics-engine.md](docs/analytics-engine.md) | AnalysisPlan DSL, compiler, DuckDB sandbox, null semantics, limits |
 | [ml-pipeline.md](docs/ml-pipeline.md) | ML workflow, leakage prevention, MLflow |
 | [observability.md](docs/observability.md) | logging, Langfuse, MLflow, health checks |
 | [api.md](docs/api.md) | endpoints, error format, status codes |

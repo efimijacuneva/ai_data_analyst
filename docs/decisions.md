@@ -11,10 +11,10 @@ consequences. **Accepted** means the decision is final unless new information ap
 | FastAPI | Typed HTTP API with validation and OpenAPI docs generated from code | 003 |
 | PostgreSQL | Relational application state with integrity constraints | 004 |
 | S3 (SeaweedFS locally) | Durable, cheap storage for large files (datasets, charts, models, reports) | 005 |
-| DuckDB | Fast, embeddable, sandboxable SQL over Parquet for analysis | 007 |
+| DuckDB | Fast, embeddable, sandboxable SQL over Parquet for analysis | 007, 023 |
 | Redis | Celery message broker / result backend | 010 |
 | Celery | Background jobs with retries and time limits for long analyses | 010 |
-| LangGraph | Explicit, stateful, testable multi-step agent workflow | 008 |
+| LangGraph | Explicit, stateful, testable multi-step agent workflow | 008, 024 |
 | MLflow | Experiment tracking, model artifacts and model registry | 011 |
 | Langfuse | LLM/agent traces, token usage, cost, latency, evaluation scores | 012 |
 | Docker | Same runtime everywhere: laptop, CI, AWS | 002 |
@@ -136,7 +136,7 @@ the version's own prefix (`datasets/{dataset_id}/versions/{version_id}/original/
 `…/data.parquet`). Dataset versions are immutable (ADR-021).
 
 ## ADR-007: The LLM emits a validated plan DSL; our code compiles it to DuckDB SQL
-**Status:** Accepted · Phase 4 (the **core safety decision**)
+**Status:** Accepted · **implemented in Phase 4** (the **core safety decision**). Details: [analytics-engine.md](analytics-engine.md)
 
 **Context.** The brief requires "generate SQL or analytical operations" while forbidding
 arbitrary LLM SQL and code execution.
@@ -155,20 +155,33 @@ values. DuckDB runs it in-memory with external access disabled and time, memory 
 
 **Consequences.** Questions outside the DSL cannot be answered. The system says so rather than
 improvising. The DSL grows deliberately, one reviewed operation at a time. The compiled SQL is
-stored with each result for auditability.
+returned with each result for auditability.
+
+**As implemented (Phase 4).** Values are *named* parameters (`$p1…`), so clause order never
+matters for correctness. Derived arithmetic supports nested expression trees (bounded depth and
+size) rather than only two columns. Schema-aware validation reports every problem at once with
+stable codes and JSON paths, which is designed for the Phase 5 planner's repair loop.
 
 ## ADR-008: LangGraph with mostly-deterministic nodes
-**Status:** Accepted · Phase 5
+**Status:** Accepted · **implemented in Phase 5** (LangGraph 1.2). Details: [agents.md](agents.md)
 
-LangGraph gives an explicit state machine (typed state, conditional edges, bounded retry
-loops) that is easy to unit-test node by node and to trace. Only the orchestrator, the
-analysis planner and the report writer call the LLM. Profiling, validation, execution,
-charting and ML are plain Python.
-*Alternatives:* a hand-rolled loop (loses checkpointing and graph visualisation), autonomous
-tool-calling agents (non-deterministic control flow, harder to secure and test).
+LangGraph gives an explicit state machine: typed state, conditional edges and bounded loops,
+which is easy to unit-test node by node and to trace. Only the planner (and, in Phase 6, the
+intent classifier and report writer) will call an LLM. Context loading, validation, execution,
+charting and report assembly are plain Python.
+*Alternatives:* a hand-rolled loop (loses the explicit graph, checkpointing and visualisation),
+autonomous tool-calling agents (non-deterministic control flow, harder to secure and test).
+
+**As implemented.** A Pydantic `WorkflowState` (validated before invoke, append-only reducers
+for errors, warnings and steps); nine nodes with all routing in pure functions; one failure
+exit (`handle_failure`) with a precise status; the graph compiled once, with per-request,
+owner-bound tools passed via LangGraph's typed runtime context; no checkpointer in the request
+path (ADR-024). Dependencies it brings: `langchain-core` (which LangGraph builds on, and which
+ships the LangSmith client, whose tracing is pinned off) and small helpers. No LLM provider
+packages.
 
 ## ADR-009: `LLMProvider` abstraction with a deterministic fake
-**Status:** Accepted · Phase 6
+**Status:** Accepted · Phase 6 (the agent-side seam, the `Planner` protocol, exists since Phase 5; an LLM planner will use `LLMProvider` behind it)
 
 A small interface: `generate_structured(messages, schema: type[BaseModel]) -> (BaseModel, Usage)`
 and `generate_text(...)`. It is implemented for Anthropic and for OpenAI-compatible APIs, and
@@ -348,3 +361,74 @@ a "pending upload" status (needs a sweeper for abandoned rows); S3 object versio
   the app's response and answers `413` itself.
 - **Readiness** checks the database and the bucket (`HeadBucket`) independently and reports each.
   The number of S3 retries is configurable (`S3_MAX_ATTEMPTS`), which keeps probes fast.
+
+## ADR-023: DuckDB sandbox and result-size policy
+**Status:** Accepted · Phase 4
+
+**Decision.**
+- One fresh **in-memory** DuckDB connection per query. The dataset is **registered as an Arrow
+  table**, loaded with only the referenced columns, so DuckDB needs no file access at all.
+  External access, extension autoload/autoinstall and community/unsigned extensions are
+  disabled, and the configuration is locked before the query runs.
+- `temp_directory=''`: no spilling, so exceeding `ANALYSIS_MEMORY_LIMIT_MB` fails fast (0.2 s
+  measured) instead of thrashing (about 28 s measured before this setting).
+- Two independent statement checks: DuckDB's parser must see exactly one `SELECT`, **and** the
+  text must start with `SELECT`/`WITH`. Found during testing: DuckDB reports a rewritten
+  `PRAGMA version` as a SELECT, so either check alone is insufficient. The compiler never emits
+  anything else. These checks are defence in depth.
+- A watchdog thread calls `interrupt()` at `ANALYSIS_QUERY_TIMEOUT_SECONDS`.
+- **Results are never silently cut:** without an explicit `limit`, more than
+  `ANALYSIS_MAX_RESULT_ROWS` rows is `422 RESULT_TOO_LARGE`; with an explicit `limit` (top-N),
+  the response says `truncated: true`. Only `row_limit + 1` rows are fetched in either case.
+
+*Alternatives:* a view over `read_parquet(path)` with external access enabled only for that
+path. Rejected, because the lazy view would need file access at query time, exactly what the
+sandbox forbids. Materialising into PostgreSQL was rejected too (it would put large data in the
+application DB, against ADR-005). A long-lived shared DuckDB process would give cross-user state
+and a larger blast radius.
+
+**Verified empirically (DuckDB 1.5.5)** before being relied on: Arrow registration works with
+external access disabled; `COPY`, `ATTACH`, `INSTALL`, `LOAD`, `read_csv`, `read_text`, `glob`
+and HTTP reads are all refused; re-enabling external access is refused; `lock_configuration`
+blocks `SET memory_limit`/`threads`; `interrupt()` stops a runaway scan in 0.3 s. `CREATE TABLE`
+*is* allowed in memory, which the statement checks block. Multi-statement strings execute
+every statement, which the statement checks also block.
+
+**Testing dependency.** Hypothesis (dev only) generates hostile column names and values for
+property tests of the compiler/sandbox boundary.
+
+## ADR-024: Agent-layer boundaries: planner seam, owner-bound tools, layered validation
+**Status:** Accepted · Phase 5
+
+**Decisions.**
+1. **Planner protocol returns an `AnalysisPlan`.** The graph depends only on
+   `Planner.create_plan(PlanningRequest) -> AnalysisPlan`. Phase 5 ships a catalog-based
+   `DeterministicPlanner` that deliberately does not understand language (unknown questions
+   are `UNSUPPORTED_REQUEST`). Phase 6 plugs an LLM in via `build_planner(settings)`, and no
+   other code changes.
+2. **Tools are owner-bound and typed.** Tools are built per request with the authenticated
+   user's id; their input models carry no identity, SQL, code, path or key fields. The
+   execution tool accepts only an `AnalysisPlan` and delegates to `AnalysisEngine.run`. Static
+   tests forbid the agent layer from importing DuckDB, pyarrow, storage, the compiler/executor
+   or the DB layer.
+3. **Validation at every boundary.** Planner output must be an `AnalysisPlan` instance
+   (`PLAN_NOT_STRUCTURED` otherwise). The validator re-validates by round trip (defeating
+   `model_construct` and mutation) and applies the engine's schema rules through
+   `validate_plan`. The engine validates again independently, and DuckDB's sandbox is the last
+   line. The executor refuses to run without a valid validation result, even if routing were broken.
+4. **Bounded context.** `DatasetContext` is metadata plus at most 5 frequent values (≤ 50
+   chars) per categorical column: enough for a planner to write filters, never rows.
+5. **Failure semantics.** Each failure maps to one status: `planning_failed`,
+   `validation_failed`, `execution_failed` or `failed` (not found, request, internal). A
+   visualization failure is **non-fatal**, because the computed answer is still correct.
+6. **No persistence yet.** The graph runs in-process without a checkpointer.
+   `checkpoint_serializer()` derives an explicit deserialization allowlist from the state model
+   tree for when Phase 9 adds persistent, resumable runs (LangGraph warns that unregistered
+   types will be blocked; the allowlist makes that explicit now).
+7. **Repair loop off by default.** `AGENT_MAX_PLANNING_ATTEMPTS=1` (maximum 3). A deterministic
+   planner cannot repair a plan; Phase 6 raises it for the LLM, which receives the validator's
+   issues as `feedback`.
+
+*Alternatives:* letting the LLM call the engine with SQL (rejected, ADR-007); passing the user
+id through tool inputs (rejected: a model could change it); persisting state in PostgreSQL now
+(deferred: it belongs with the worker and the analyses tables in Phase 9).

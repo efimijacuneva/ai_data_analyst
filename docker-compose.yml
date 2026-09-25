@@ -34,6 +34,17 @@ x-backend-environment: &backend-environment
   DATASET_MAX_ROWS: ${DATASET_MAX_ROWS:-1000000}
   DATASET_MAX_COLUMNS: ${DATASET_MAX_COLUMNS:-500}
   PROFILE_SAMPLE_ROWS: ${PROFILE_SAMPLE_ROWS:-200000}
+  ANALYSIS_MAX_RESULT_ROWS: ${ANALYSIS_MAX_RESULT_ROWS:-1000}
+  ANALYSIS_MAX_RESULT_COLUMNS: ${ANALYSIS_MAX_RESULT_COLUMNS:-50}
+  ANALYSIS_MAX_PLAN_OPERATIONS: ${ANALYSIS_MAX_PLAN_OPERATIONS:-50}
+  ANALYSIS_QUERY_TIMEOUT_SECONDS: ${ANALYSIS_QUERY_TIMEOUT_SECONDS:-10}
+  ANALYSIS_MEMORY_LIMIT_MB: ${ANALYSIS_MEMORY_LIMIT_MB:-512}
+  ANALYSIS_THREADS: ${ANALYSIS_THREADS:-2}
+  AGENT_PLANNER: ${AGENT_PLANNER:-deterministic}
+  AGENT_MAX_PLANNING_ATTEMPTS: ${AGENT_MAX_PLANNING_ATTEMPTS:-1}
+  # langchain-core (a LangGraph dependency) ships the LangSmith client; keep its
+  # third-party tracing off. LLM/agent observability is Langfuse (Phase 8).
+  LANGSMITH_TRACING: "false"
 
 services:
   postgres:
@@ -108,8 +119,10 @@ services:
     environment:
       <<: *backend-environment
       WATCHFILES_FORCE_POLLING: "true"  # reliable --reload on Windows/macOS bind mounts
+      SAMPLE_DATA_DIR: /sample_data  # read by the test suite only
     volumes:
       - ./backend:/app
+      - ./sample_data:/sample_data:ro
     ports:
       - "127.0.0.1:${API_PORT:-8000}:8000"
     depends_on:

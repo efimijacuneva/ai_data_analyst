@@ -1,0 +1,68 @@
+"""Typed workflow state shared by every node of the analysis graph.
+
+The state holds identifiers, bounded metadata and structured results, never raw
+datasets, credentials or tokens. Nodes return partial updates; list fields with an
+``operator.add`` reducer accumulate across nodes (errors, warnings, step records).
+"""
+
+import operator
+import uuid
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.agents.models import (
+    DatasetContext,
+    StepRecord,
+    ValidationResult,
+    WorkflowError,
+)
+from app.agents.report import ReportData
+from app.agents.visualization import VisualizationSpec
+from app.services.analysis.plan import AnalysisPlan
+from app.services.analysis.results import AnalysisResult
+
+MAX_QUESTION_LENGTH = 2000
+
+Route = Literal["analysis"]  # Phase 7 adds "ml"
+WorkflowStatus = Literal[
+    "running", "succeeded", "planning_failed", "validation_failed", "execution_failed", "failed"
+]
+
+
+# --- the state ---------------------------------------------------------------------------
+
+
+class WorkflowState(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # identity (references only; the authenticated user object never enters the state)
+    workflow_id: uuid.UUID
+    request_id: str | None = None
+    user_id: uuid.UUID
+    dataset_id: uuid.UUID
+    dataset_version_id: uuid.UUID | None = None  # requested; the resolved one is in context
+    user_question: str = Field(min_length=1, max_length=MAX_QUESTION_LENGTH)
+
+    # produced by the nodes, in order
+    route: Route | None = None
+    dataset_context: DatasetContext | None = None
+    planner_name: str | None = None
+    planning_attempts: int = 0
+    analysis_plan: AnalysisPlan | None = None
+    validation_result: ValidationResult | None = None
+    analysis_result: AnalysisResult | None = None
+    visualization_spec: VisualizationSpec | None = None
+    report_data: ReportData | None = None
+
+    # control
+    current_step: str = "start"
+    status: WorkflowStatus = "running"
+    fatal_error: WorkflowError | None = None
+    errors: Annotated[list[WorkflowError], operator.add] = Field(default_factory=list)
+    warnings: Annotated[list[str], operator.add] = Field(default_factory=list)
+    steps: Annotated[list[StepRecord], operator.add] = Field(default_factory=list)
+
+    @property
+    def visited_nodes(self) -> list[str]:
+        return [step.node for step in self.steps]

@@ -3,5 +3,12 @@
 Developer scripts. Each one is added in the phase that needs it:
 
 - `generate_sample_data.py`: deterministic (seeded, stdlib-only) generator for `sample_data/*.csv`. Run: `python scripts/generate_sample_data.py`
+- `smoke_analysis_engine.py`: Phase 4 check against a running stack (stdlib only): upload
+  `sales.csv`, run valid plans, show rejected/malicious plans and cross-user denial.
+  Run: `python scripts/smoke_analysis_engine.py --base-url http://localhost:8000`
+- `smoke_agent_workflow.py`: Phase 5 check (stdlib only, no LLM key): runs the LangGraph
+  workflow with registered example questions and prints the plan, result, VisualizationSpec and
+  ReportData, then shows an unsupported question, a validator rejection and cross-user denial.
+  Run: `python scripts/smoke_agent_workflow.py --base-url http://localhost:8000`
 - `smoke_test.py`: end-to-end Scenarios A/B/C against a running stack (Phases 9 and 15)
 - `dev.ps1`: Windows helper mirroring the Makefile targets, since `make` isn't available by default on Windows (Phase 1)

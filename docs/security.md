@@ -26,10 +26,10 @@
 | 6 | Malicious uploads | ✅ Extension allowlist + declared-MIME check + content sniffing (binary signatures, NUL bytes, strict UTF-8; OOXML structure). Size limit enforced in middleware (declared and streamed) and while spooling. XLSX: zip-bomb limits (entries, total size, ratio), macro (`vbaProject.bin`) and encrypted packages rejected, formulas never evaluated (`data_only`), external links not loaded, XML via **defusedxml**. Row/column limits. Parser errors become 422 without echoing content | 3 |
 | 7 | Path traversal via filename | ✅ The client filename is display-only (sanitised: last component, control/format characters removed). Temp files have fixed server names. Object keys come from UUIDs and an enum, and **every storage call re-validates its key** (no `..`, `\`, absolute paths or control characters) | 3 |
 | 8 | CSV/formula injection on export | Values starting with `= + - @` are escaped when exported to CSV | 10–11 |
-| 9 | **SQL injection / LLM-generated SQL** | The LLM never writes executable SQL. It emits a validated DSL plan, our compiler generates the SQL, and values are bound parameters | 4 |
-| 10 | Analytics escaping the sandbox | DuckDB in-memory, `enable_external_access=false`, `lock_configuration=true`, memory/thread/time/row limits. App Postgres unreachable | 4 |
+| 9 | **SQL injection / LLM-generated SQL** | ✅ No SQL is accepted from anyone: plans are a typed DSL (enums, `extra=forbid`, strict types); the compiler is the only SQL author, with identifiers from the schema via `quote_identifier` and values as named parameters. Golden-SQL tests plus property tests over generated hostile names and values | 4 |
+| 10 | Analytics escaping the sandbox | ✅ Fresh in-memory DuckDB per query over a registered Arrow table; `enable_external_access=false`, extensions off, configuration locked, no disk spill; single-SELECT check (parser + prefix); memory, thread, time, row, column and plan-size limits. App Postgres unreachable. Tests attack it with `COPY`, `ATTACH`, `INSTALL`, `LOAD`, file readers, `glob`, the metadata URL, multi-statements, runaway and memory-hungry queries | 4 |
 | 11 | **Arbitrary code execution** | No `eval`/`exec`, no shell, no pickle from untrusted sources. The LLM can only return data, never code that runs | 4–7 |
-| 12 | **Prompt injection** | No side-effecting tools, schema validation of every LLM output, delimited and truncated data in prompts, grounding check on answers, injection cases in the eval set | 5–6, 8 |
+| 12 | **Prompt injection** | ✅ *(architecture, Phase 5)* Planners can only return an `AnalysisPlan`; every other output (e.g. SQL text) is `PLAN_NOT_STRUCTURED`. Tools are owner-bound with no identity/SQL/code inputs. Plans are validated three times (structure round-trip, schema rules, the engine). The planner's context is bounded metadata. *Phase 6:* delimited prompts, a grounding check, injection eval cases | 5–6, 8 |
 | 13 | Resource exhaustion | Upload size limit, query timeout, row caps, Celery time limits, bounded LLM retries and `max_tokens` | 3–9 |
 | 14 | Secret leakage | Secrets only via env / SSM. `.env` git-ignored. Log redaction filter. Settings errors never echo input (`hide_input_in_errors`). SQL errors hide bound parameters (`hide_parameters`), and PostgreSQL `DETAIL:` lines (row values) are scrubbed from logged tracebacks. Secret scan before each phase is reported | 0+ |
 | 15 | CORS abuse | Explicit origin allowlist from config. No `*` together with credentials | 1 |
@@ -75,3 +75,25 @@
 | Arrow silently truncated datetimes in `date`/`datetime`-mixed columns (data corruption) | dates are promoted to datetimes first (test added) |
 | pydantic-settings reads the environment even in `model_validate`, so test results could depend on the developer's environment | tests clear every settings variable (autouse fixture); this exposed and fixed 6 tests that relied on an ambient `AWS_S3_BUCKET` |
 | SeaweedFS runs in allow-all mode if no identity is configured | Compose makes the credentials mandatory; an integration test and the smoke test assert anonymous access is refused |
+
+### Phase 4 review (2026-09-25)
+
+| Finding | Fix |
+|---|---|
+| DuckDB executes **every** statement in a `;`-separated string | the executor requires exactly one statement (DuckDB's parser) in addition to the compiler never emitting `;` |
+| DuckDB's parser reports a rewritten `PRAGMA version` as `SELECT` | the text must also start with `SELECT`/`WITH`; regression test |
+| `CREATE TABLE` is permitted in an in-memory sandbox | blocked by the single-SELECT check (test) |
+| With a memory cap, DuckDB tried to spill and took ~28 s to fail | `temp_directory=''` disables spilling; fails in ~0.2 s (test) |
+| Query errors from DuckDB can quote data | logged by exception type only; clients get a generic `QUERY_EXECUTION_FAILED` |
+| `analysis_executed` logs | carry mode, counts, rows and duration only; the live scan found no filter values, dataset values, tokens or passwords |
+
+### Phase 5 review (2026-09-25)
+
+| Finding | Fix |
+|---|---|
+| `graph.invoke` silently **accepts unknown keys in a dict input** (probed on LangGraph 1.2) | `AnalysisWorkflow.run` always builds a validated `WorkflowState` (`extra="forbid"`); the graph never receives a raw dict |
+| Checkpointers **deserialize** state; LangGraph warns that unregistered types will only be blocked in future | `checkpoint_serializer()` builds an explicit allowlist from the state model tree (tested; no "unregistered type" warnings) for Phase 9 persistence |
+| `langchain-core` pulls in the LangSmith client (third-party tracing when enabled by env) | `LANGSMITH_TRACING=false` pinned in Compose; no LangSmith keys anywhere |
+| A planner could return SQL text or an object built with `model_construct` (skipping validation) | the planner node requires an `AnalysisPlan` instance; the validator re-validates by round trip (tests for both) |
+| Tool inputs could let a model choose whose data to read | tools are bound to the authenticated owner at construction; input schemas have no identity fields (tested) |
+| Workflow logs | ids, node, status, durations, counts and error codes only; question text, plan values and results are never logged (tested and verified live) |

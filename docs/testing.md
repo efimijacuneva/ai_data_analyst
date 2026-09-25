@@ -41,6 +41,10 @@ report generation.
   pool, each with its own connection.
 - Real object storage for integration tests: the `${AWS_S3_BUCKET}-test` bucket on the local
   SeaweedFS, emptied before each storage test. The fixture refuses names not ending in `-test`.
+- Sample datasets for engine tests: `sample_data/` is mounted read-only into the `api`
+  container (`SAMPLE_DATA_DIR`); the fixture fails loudly if it is missing.
+- **Property-based tests** (Hypothesis, dev dependency) cover the compiler/sandbox boundary;
+  the example database (`.hypothesis/`) is git-ignored.
 - **Environment isolation:** an autouse fixture removes every settings variable before each test
   (pydantic-settings reads the environment even in `model_validate`), so results never depend
   on the machine. Infrastructure coordinates are captured once at import time.
@@ -58,7 +62,24 @@ make check         # lint + typecheck + tests
 These run `docker compose run --rm api pytest --cov` inside the dev image. `TEST_DATABASE_URL`
 is injected by Compose.
 
-Current suite (Phase 3): **290 tests**. Unit 172: config, logging, security, filenames, content sniffing (zip bomb, macros, encryption, encodings), CSV/XLSX ingestion, profiling against `statistics`-module reference values, object keys. API 86: auth, datasets (upload, versions, list, delete), **cross-user authorization**, body limits, and failure compensation (storage outage, partial write, DB failure, profiler crash). Integration 32: migrations and `alembic check`, the immutability trigger, and S3 against SeaweedFS (multipart, prefix delete, wrong credentials, anonymous refusal, outages).
+Current suite (Phase 5): **578 tests** (unit 416, API 130, integration 32), 98% branch coverage.
+Phase 5 added 118: 30 graph tests with fake tools (happy path; planner, validation,
+not-found, execution and unexpected failures; the bounded repair loop; routing tables; the
+compiled topology; the executor's own guard; checkpointer compatibility), 39 component tests
+(state bounds and no-secret fields, deterministic planner, VisualizationSpec rules and code-free
+schema, ReportData key metrics), 28 architecture tests (static import, SQL-text and dynamic-code
+bans across the agent layer; planner returns `AnalysisPlan`; the executor tool delegates to
+`AnalysisEngine` with the bound owner), and 21 end-to-end tests over sales/customers/churn with
+values recomputed from the CSVs.
+
+Phase 4 added 170: 98 compiler tests (exact SQL and parameters, every rejection
+path, malicious identifiers and values), 45 executor tests against real DuckDB (null
+semantics, date buckets, limits, JSON safety, and **sandbox attacks**: `COPY`, `ATTACH`,
+`INSTALL`, `LOAD`, file readers, multi-statements, timeouts, memory), 4 **Hypothesis property
+tests** (300 generated cases: hostile column names through the real Phase 3 normaliser,
+hostile values, random plans; each is executed and compared with a pure-Python answer), and
+23 end-to-end tests over the real sample datasets, with expected values computed independently
+from the CSVs with the `csv` module.
 
 ## 5. LLM / agent evaluation framework (Phases 8 and 11)
 

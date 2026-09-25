@@ -143,8 +143,8 @@ Planned module map (created in the phase noted, not as empty placeholders):
 | `api/` | `routes/health.py`, `auth.py`, `datasets.py`, `analyses.py`, `models.py`, `reports.py`, `dependencies.py` | 1–9 |
 | `services/storage` | `base.py` (ObjectStorage protocol, key validation), `keys.py`, `s3.py`, `init_bucket.py` | 3 |
 | `services/data` | `formats.py`, `errors.py`, `uploads.py` (receive and sniff), `ingestion.py`, `profiling.py`; use cases in `services/datasets.py` | 3 |
-| `services/analysis` | `plan.py` (DSL), `compiler.py`, `executor.py` | 4 |
-| `agents/` | `state.py`, `orchestrator.py`, `profiling_agent.py`, `analysis_agent.py`, `ml_agent.py`, `visualization_agent.py`, `report_agent.py` | 5–7 |
+| `services/analysis` | `plan.py` (DSL), `types.py`, `compiler.py`, `executor.py` (DuckDB sandbox), `results.py`, `service.py` (`AnalysisEngine`), `errors.py` | 4 |
+| `agents/` | `state.py`, `models.py`, `planner.py` (Planner protocol + deterministic planner), `tools.py` (owner-bound tools), `nodes.py`, `graph.py` (topology + routing), `visualization.py`, `report.py`, `workflow.py`. ML route in Phase 7 | 5–7 |
 | `llm/` | `base.py` (LLMProvider), `anthropic.py`, `openai_compat.py`, `fake.py`, `prompts/` | 6 |
 | `services/ml` | `task_detection.py`, `pipeline.py`, `training.py`, `evaluation.py`, `tracking.py`, `inference.py` | 7 |
 | `observability/` | `tracing.py` (Langfuse wrapper, no-op when disabled) | 8 |
@@ -324,8 +324,9 @@ SHA, so every deploy can be traced back to an exact commit and rolled back.
 
 ## 7. Related documents
 
-- [agents.md](agents.md): agent graph and analysis workflow
+- [agents.md](agents.md): LangGraph topology, state, nodes, planner and tool boundaries
 - [data-pipeline.md](data-pipeline.md): upload, storage layout, profiling
+- [analytics-engine.md](analytics-engine.md): AnalysisPlan DSL, compiler, DuckDB sandbox, limits
 - [ml-pipeline.md](ml-pipeline.md): ML workflow and MLflow
 - [observability.md](observability.md): logging, Langfuse, metrics
 - [security.md](security.md): threat model and controls

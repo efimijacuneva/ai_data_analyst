@@ -1,8 +1,9 @@
 # API
 
 > **Status:** Contract design (Phase 0). Implemented so far: `/health`, `/ready` (Phase 1),
-> `/api/v1/auth/*` (Phase 2) and `/api/v1/datasets/*` (Phase 3). Each endpoint lists its
-> implementing phase.
+> `/api/v1/auth/*` (Phase 2), `/api/v1/datasets/*` (Phase 3), the analytical engine's
+> `/api/v1/datasets/{id}/query` (Phase 4) and the agent workflow's
+> `/api/v1/datasets/{id}/workflow` (Phase 5). Each endpoint lists its implementing phase.
 > Once the backend runs, the live, authoritative spec is at `/docs` (Swagger UI) and
 > `/openapi.json`.
 
@@ -47,8 +48,10 @@ traces are never returned.
 | 413 | `FILE_TOO_LARGE`, `PAYLOAD_TOO_LARGE` | upload over `MAX_UPLOAD_SIZE_MB`; any other body over 1 MiB |
 | 415 | `UNSUPPORTED_FILE_TYPE` | not CSV/XLSX |
 | 422 | `VALIDATION_ERROR`, `EMPTY_DATASET`, `MALFORMED_DATASET`, `DATASET_LIMIT_EXCEEDED` | body/file failed validation; too many rows/columns |
+| 422 | `INVALID_ANALYSIS_PLAN` | plan invalid for the dataset's schema; `details` = `[{path, code, message}]` |
+| 422 | `RESULT_TOO_LARGE`, `QUERY_TIMEOUT`, `QUERY_RESOURCE_LIMIT`, `QUERY_EXECUTION_FAILED` | analysis limits exceeded, or a runtime failure such as overflow |
 | 429 | `RATE_LIMITED` | too many requests |
-| 500 | `INTERNAL_ERROR` | unexpected. Details only in the logs, by `request_id` |
+| 500 | `INTERNAL_ERROR`, `DATASET_DATA_UNAVAILABLE` | unexpected; a version's stored Parquet is missing or unreadable. Details only in the logs, by `request_id` |
 | 503 | `SERVICE_UNAVAILABLE`, `STORAGE_UNAVAILABLE` | dependency down (readiness); object storage unreachable |
 
 ## 3. Authentication (Phase 2)
@@ -95,7 +98,26 @@ curl -X POST localhost:8000/api/v1/datasets/upload -H "Authorization: Bearer $TO
 curl localhost:8000/api/v1/datasets -H "Authorization: Bearer $TOKEN"
 ```
 
-## 5. Endpoints
+## 5. Analytical engine (Phase 4)
+
+`POST /api/v1/datasets/{dataset_id}/query` with body `{"version_id"?: "<uuid>", "plan": {...}}`
+runs a structured **AnalysisPlan** (no SQL is accepted) and returns
+`{columns, rows, row_count, truncated, row_limit, query: {sql, parameters}, execution}`.
+DSL reference, semantics, limits and examples: [analytics-engine.md](analytics-engine.md).
+
+## 6. Agent workflow (Phase 5)
+
+`POST /api/v1/datasets/{dataset_id}/workflow` with `{"question": "...", "version_id"?: "<uuid>"}`
+runs the LangGraph workflow synchronously and returns
+`{workflow_id, status, planner, planning_attempts, analysis_plan, validation, analysis_result,
+visualization_spec, report_data, warnings, steps}`. Until Phase 6 only registered example
+questions are understood (see [agents.md](agents.md#5-planner-boundary-plannerpy-the-phase-6-seam)).
+Failures: `422` `UNSUPPORTED_REQUEST` / `INVALID_ANALYSIS_PLAN` / `PLAN_NOT_STRUCTURED` /
+`INVALID_REQUEST` / engine codes, with `details` = `{workflow_id, status, node, issues,
+analysis_plan, steps}`; `404` for missing or foreign datasets (no details); `500` exposes only
+the workflow id.
+
+## 7. Endpoints
 
 | Method | Path | Success | Description | Phase |
 |---|---|---|---|---|
@@ -109,6 +131,8 @@ curl localhost:8000/api/v1/datasets -H "Authorization: Bearer $TOKEN"
 | GET | `/api/v1/datasets/{dataset_id}` | 200 | dataset + versions (newest first) + latest version detail | 3 |
 | GET | `/api/v1/datasets/{dataset_id}/versions/{version_id}` | 200 | one version: schema + profile | 3 |
 | DELETE | `/api/v1/datasets/{dataset_id}` | 204 | delete metadata and stored objects | 3 |
+| POST | `/api/v1/datasets/{dataset_id}/query` | 200 | run an AnalysisPlan on the latest (or given) version (engine only) | 4 |
+| POST | `/api/v1/datasets/{dataset_id}/workflow` | 200 | run the LangGraph workflow for a question (deterministic planner until Phase 6) | 5 |
 | POST | `/api/v1/analyses` | **202** | `{dataset_id, dataset_version_id?, question}` → `{analysis_id, status: "queued"}` | 5 / 9 |
 | GET | `/api/v1/analyses` | 200 | history (filter by dataset, status) | 5 |
 | GET | `/api/v1/analyses/{analysis_id}` | 200 | analysis details + steps | 5 |
@@ -122,7 +146,7 @@ curl localhost:8000/api/v1/datasets -H "Authorization: Bearer $TOKEN"
 The two "supports the frontend" endpoints are small additions to the brief's list. The UI
 needs them to show the current user and to display charts without exposing the bucket.
 
-## 6. Analysis status lifecycle
+## 8. Analysis status lifecycle
 
 ```mermaid
 stateDiagram-v2

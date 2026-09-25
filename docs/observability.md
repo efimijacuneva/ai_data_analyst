@@ -28,6 +28,13 @@ Three signals, each answering a different question:
 - Dataset events (`dataset_version_created`, `dataset_deleted`, `profiling_failed`,
   `storage_error`, `orphaned_objects`, `request_body_too_large`) carry ids, shape and sizes,
   **never cell values or file names**. Parser and profiler failures are logged by exception type only.
+- `analysis_executed` (Phase 4) logs dataset/version ids, mode, operation count, columns
+  loaded, rows returned, truncation and duration: **never the plan's values, the SQL or
+  result data**. DuckDB errors are logged by exception type only.
+- Agent workflow (Phase 5): `workflow_node_completed` (workflow id, dataset id, node, status,
+  duration), `workflow_node_failed` (exception type only) and `workflow_completed` (status,
+  planner, attempts, node count, error code, duration). **Never the question text**, plan values
+  or results. Each workflow response also carries `steps` with per-node timings.
 - Database errors: SQLAlchemy runs with `hide_parameters=True`, and PostgreSQL `DETAIL:` lines
   (which contain row values) are replaced with `[REDACTED]` in every formatted traceback.
 - Errors: full stack traces go to the logs (internal). Clients get only

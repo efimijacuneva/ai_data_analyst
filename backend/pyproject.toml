@@ -7,8 +7,10 @@ dependencies = [
     "alembic>=1.14",
     "boto3>=1.35",
     "defusedxml>=0.7",
+    "duckdb>=1.1",
     "email-validator>=2.2",
     "fastapi>=0.115",
+    "langgraph>=1.0",
     "openpyxl>=3.1",
     "psycopg[binary]>=3.2",
     "pwdlib[argon2]>=0.2",
@@ -25,6 +27,7 @@ dependencies = [
 dev = [
     "boto3-stubs[s3]>=1.35",
     "httpx2>=2.13",
+    "hypothesis>=6.100",
     "mypy>=1.13",
     "pytest>=8.3",
     "pytest-cov>=6.0",
@@ -64,7 +67,8 @@ select = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "S105", "S106"]
+# S608: tests assert on expected SQL strings, which look like SQL construction.
+"tests/**" = ["S101", "S105", "S106", "S608"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["app"]

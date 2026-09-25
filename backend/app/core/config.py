@@ -69,6 +69,23 @@ class Settings(BaseSettings):
     # Above this many rows, distribution statistics are computed on a seeded sample.
     profile_sample_rows: int = Field(default=200_000, ge=1_000)
 
+    # --- Analytical engine (Phase 4; rationale in docs/analytics-engine.md) -----
+    # Rows an API response / planner can receive. Larger results must be aggregated,
+    # filtered or explicitly limited (top-N); they are never silently cut off.
+    analysis_max_result_rows: int = Field(default=1000, ge=1, le=100_000)
+    analysis_max_result_columns: int = Field(default=50, ge=1, le=500)
+    analysis_max_plan_operations: int = Field(default=50, ge=1, le=500)
+    analysis_query_timeout_seconds: float = Field(default=10.0, gt=0, le=300)
+    analysis_memory_limit_mb: int = Field(default=512, ge=64, le=16_384)
+    analysis_threads: int = Field(default=2, ge=1, le=32)
+
+    # --- Agent workflow (Phase 5) ---------------------------------------------------
+    # "deterministic": the catalog planner (no LLM). Phase 6 adds LLM-backed planners.
+    agent_planner: Literal["deterministic"] = "deterministic"
+    # Plan -> validate rounds. 1 = no repair loop (a deterministic planner cannot repair);
+    # Phase 6 raises it so an LLM can fix a rejected plan using the validator's feedback.
+    agent_max_planning_attempts: int = Field(default=1, ge=1, le=3)
+
     @property
     def max_upload_bytes(self) -> int:
         return self.max_upload_size_mb * 1024 * 1024

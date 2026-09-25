@@ -2,8 +2,10 @@
 
 from fastapi import APIRouter
 
-from app.api.routes import auth, datasets
+from app.api.routes import analysis, auth, datasets, workflow
 
 api_v1_router = APIRouter(prefix="/api/v1")
 api_v1_router.include_router(auth.router)
 api_v1_router.include_router(datasets.router)
+api_v1_router.include_router(analysis.router)
+api_v1_router.include_router(workflow.router)

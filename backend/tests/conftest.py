@@ -13,6 +13,7 @@ The test bucket is emptied before each storage test.
 
 import os
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 from alembic import command
@@ -45,6 +46,7 @@ _INFRA_ENV = {
         "S3_ENDPOINT_URL",
         "AWS_ACCESS_KEY_ID",
         "AWS_SECRET_ACCESS_KEY",
+        "SAMPLE_DATA_DIR",
     )
 }
 # pydantic-settings reads the environment even in Settings.model_validate(), so every
@@ -196,3 +198,12 @@ def api_client(
     """Client for an app wired to the real test database and the real test bucket."""
     with TestClient(create_app(db_settings, database, storage)) as test_client:
         yield test_client
+
+
+@pytest.fixture(scope="session")
+def sample_data_dir() -> Path:
+    """The deterministic Phase 3 sample datasets (mounted read-only by Compose)."""
+    path = Path(_required_env("SAMPLE_DATA_DIR"))
+    if not (path / "sales.csv").is_file():
+        pytest.fail(f"Sample data not found in {path}", pytrace=False)
+    return path

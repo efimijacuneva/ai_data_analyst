@@ -1,0 +1,369 @@
+"""The LangGraph workflow end to end over HTTP: sample data -> graph -> AnalysisEngine.
+
+Expected values are recomputed from the original CSVs with the csv module.
+"""
+
+import csv
+import logging
+import uuid
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.core.config import Settings
+from app.db.database import Database
+from app.main import create_app
+from app.services.analysis.service import AnalysisEngine
+from app.services.storage.s3 import S3ObjectStorage
+from tests.factories import DATASETS, PASSWORD, register_and_login, upload
+
+pytestmark = pytest.mark.integration
+
+
+def _rows(path: Path) -> list[dict[str, str]]:
+    with path.open(encoding="utf-8", newline="") as handle:
+        return list(csv.DictReader(handle))
+
+
+@pytest.fixture
+def owner(api_client: TestClient) -> dict[str, str]:
+    return register_and_login(api_client, "analyst@example.com")
+
+
+@pytest.fixture
+def uploaded(api_client: TestClient, owner: dict[str, str], sample_data_dir: Path) -> Any:
+    cache: dict[str, str] = {}
+
+    def _get(name: str) -> str:
+        if name not in cache:
+            response = upload(
+                api_client, owner, (sample_data_dir / name).read_bytes(), filename=name
+            )
+            assert response.status_code == 201, response.text
+            cache[name] = response.json()["dataset"]["id"]
+        return cache[name]
+
+    return _get
+
+
+def ask(
+    client: TestClient, headers: dict[str, str], dataset_id: str, question: str, **extra: Any
+) -> Any:
+    return client.post(
+        f"{DATASETS}/{dataset_id}/workflow", headers=headers, json={"question": question, **extra}
+    )
+
+
+def ok(response: Any) -> dict[str, Any]:
+    assert response.status_code == 200, response.text
+    body: dict[str, Any] = response.json()
+    assert body["status"] == "succeeded"
+    return body
+
+
+# --- sales --------------------------------------------------------------------------------------
+
+
+def test_total_revenue_by_category(
+    api_client: TestClient, owner: dict[str, str], uploaded: Any, sample_data_dir: Path
+) -> None:
+    expected: dict[str, float] = defaultdict(float)
+    for row in _rows(sample_data_dir / "sales.csv"):
+        expected[row["product_category"]] += float(row["revenue"])
+    top = max(expected, key=lambda k: expected[k])
+    bottom = min(expected, key=lambda k: expected[k])
+
+    body = ok(ask(api_client, owner, uploaded("sales.csv"), "Total revenue by category?"))
+
+    # 1. the plan the (deterministic) planner produced
+    assert body["planner"] == "deterministic"
+    assert body["analysis_plan"]["group_by"] == [
+        {"column": "product_category", "granularity": None, "alias": None}
+    ]
+    assert body["validation"] == {"valid": True, "issues": [], "attempt": 1}
+    # 2. the engine's result, checked against the CSV
+    result = body["analysis_result"]
+    assert {r[0]: r[1] for r in result["rows"]} == pytest.approx(dict(expected))
+    assert result["rows"][0][0] == top
+    # 3. the visualization spec
+    spec = body["visualization_spec"]
+    assert (spec["chart_type"], spec["x"], spec["y"]) == ("bar", "product_category", ["revenue"])
+    # 4. the report data
+    report = body["report_data"]
+    metrics = {m["label"]: m for m in report["key_metrics"]}
+    assert metrics["Highest sum of revenue"]["group"] == {"product_category": top}
+    assert metrics["Highest sum of revenue"]["value"] == pytest.approx(expected[top])
+    assert metrics["Lowest sum of revenue"]["group"] == {"product_category": bottom}
+    assert report["dataset"]["dataset_name"] == "sales"
+    assert report["provenance"]["sql"].startswith('SELECT "product_category"')
+    assert [s["node"] for s in body["steps"]] == [
+        "orchestrator", "dataset_context", "analysis_planner", "analysis_validator",
+        "analysis_executor", "visualization_planner", "report_preparation", "complete",
+    ]  # fmt: skip
+
+
+def test_monthly_revenue_trend_is_a_line_chart(
+    api_client: TestClient, owner: dict[str, str], uploaded: Any, sample_data_dir: Path
+) -> None:
+    months = {r["order_date"][:7] for r in _rows(sample_data_dir / "sales.csv")}
+
+    body = ok(ask(api_client, owner, uploaded("sales.csv"), "monthly revenue trend"))
+
+    assert body["analysis_result"]["row_count"] == len(months) == 24
+    assert body["visualization_spec"]["chart_type"] == "line"
+    assert body["visualization_spec"]["x"] == "month"
+
+
+def test_average_order_value_key_figures(
+    api_client: TestClient, owner: dict[str, str], uploaded: Any, sample_data_dir: Path
+) -> None:
+    revenues = [float(r["revenue"]) for r in _rows(sample_data_dir / "sales.csv")]
+
+    body = ok(ask(api_client, owner, uploaded("sales.csv"), "average order value"))
+
+    metrics = {m["field"]: m["value"] for m in body["report_data"]["key_metrics"]}
+    assert metrics["average_order_value"] == pytest.approx(sum(revenues) / len(revenues))
+    assert metrics["orders"] == len(revenues)
+    assert body["visualization_spec"]["chart_type"] == "table"
+
+
+# --- customers / churn ------------------------------------------------------------------------
+
+
+def test_customers_by_region(
+    api_client: TestClient, owner: dict[str, str], uploaded: Any, sample_data_dir: Path
+) -> None:
+    expected = Counter(r["region"] for r in _rows(sample_data_dir / "customers.csv"))
+
+    body = ok(ask(api_client, owner, uploaded("customers.csv"), "customers by region"))
+
+    assert dict(map(tuple, body["analysis_result"]["rows"])) == dict(expected)
+    assert body["analysis_result"]["rows"][0][0] == expected.most_common(1)[0][0]
+
+
+def test_churned_customers_by_contract(
+    api_client: TestClient, owner: dict[str, str], uploaded: Any, sample_data_dir: Path
+) -> None:
+    expected = Counter(
+        r["contract"] for r in _rows(sample_data_dir / "churn.csv") if r["churned"] == "Yes"
+    )
+
+    body = ok(ask(api_client, owner, uploaded("churn.csv"), "churned customers by contract"))
+
+    assert dict(map(tuple, body["analysis_result"]["rows"])) == dict(expected)
+    assert body["analysis_result"]["rows"][0][0] == "Month-to-month"
+
+
+def test_average_monthly_charges_by_plan(
+    api_client: TestClient, owner: dict[str, str], uploaded: Any, sample_data_dir: Path
+) -> None:
+    by_plan: dict[str, list[float]] = defaultdict(list)
+    for row in _rows(sample_data_dir / "churn.csv"):
+        by_plan[row["plan"]].append(float(row["monthly_charges"]))
+
+    body = ok(ask(api_client, owner, uploaded("churn.csv"), "average monthly charges by plan"))
+
+    assert {r[0]: r[1] for r in body["analysis_result"]["rows"]} == pytest.approx(
+        {plan: sum(v) / len(v) for plan, v in by_plan.items()}
+    )
+
+
+def test_row_query_becomes_a_scatter_and_reports_truncation(
+    api_client: TestClient, owner: dict[str, str], uploaded: Any
+) -> None:
+    body = ok(ask(api_client, owner, uploaded("churn.csv"), "tenure vs monthly charges"))
+
+    assert body["analysis_result"]["row_count"] == 500
+    assert body["analysis_result"]["truncated"] is True
+    assert body["visualization_spec"]["chart_type"] == "scatter"
+    assert "The result was cut to the plan's limit (top-N)." in body["warnings"]
+
+
+# --- failures ---------------------------------------------------------------------------------
+
+
+def test_unsupported_question_is_rejected_before_any_query(
+    api_client: TestClient, owner: dict[str, str], uploaded: Any
+) -> None:
+    response = ask(api_client, owner, uploaded("sales.csv"), "which region should we expand into")
+
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert error["code"] == "UNSUPPORTED_REQUEST"
+    assert error["details"]["status"] == "planning_failed"
+    assert "analysis_executor" not in [s["node"] for s in error["details"]["steps"]]
+
+
+def test_plan_invalid_for_this_dataset_is_rejected_by_the_validator(
+    api_client: TestClient, owner: dict[str, str], uploaded: Any
+) -> None:
+    # A sales question against the customers dataset: no revenue/product_category columns.
+    response = ask(api_client, owner, uploaded("customers.csv"), "total revenue by category")
+
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert error["code"] == "INVALID_ANALYSIS_PLAN"
+    details = error["details"]
+    assert details["status"] == "validation_failed"
+    assert details["node"] == "analysis_validator"
+    assert {(i["path"], i["code"]) for i in details["issues"]} >= {
+        ("group_by[0].column", "unknown_column"),
+        ("aggregations[0].column", "unknown_column"),
+    }
+    assert details["analysis_plan"]["aggregations"][0]["column"] == "revenue"
+    assert [s["node"] for s in details["steps"]][-2:] == ["analysis_validator", "handle_failure"]
+
+
+def test_other_users_dataset_is_404_without_details(api_client: TestClient, uploaded: Any) -> None:
+    sales = uploaded("sales.csv")
+    intruder = register_and_login(api_client, "intruder@example.com")
+
+    response = ask(api_client, intruder, sales, "total revenue by category")
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "DATASET_NOT_FOUND"
+    assert response.json()["error"]["details"] is None
+
+
+def test_missing_version_is_404(
+    api_client: TestClient, owner: dict[str, str], uploaded: Any
+) -> None:
+    response = ask(
+        api_client,
+        owner,
+        uploaded("sales.csv"),
+        "total revenue by category",
+        version_id=str(uuid.uuid4()),
+    )
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "DATASET_VERSION_NOT_FOUND"
+
+
+def test_engine_result_limit_surfaces_as_execution_failure(
+    db_settings: Settings, database: Database, storage: S3ObjectStorage, sample_data_dir: Path
+) -> None:
+    settings = db_settings.model_copy(update={"analysis_max_result_rows": 3})
+    with TestClient(create_app(settings, database, storage)) as client:
+        headers = register_and_login(client, "limits@example.com")
+        dataset = upload(
+            client,
+            headers,
+            (sample_data_dir / "customers.csv").read_bytes(),
+            filename="customers.csv",
+        )
+        response = ask(client, headers, dataset.json()["dataset"]["id"], "customers by region")
+
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert (error["code"], error["details"]["status"]) == ("RESULT_TOO_LARGE", "execution_failed")
+
+
+def test_workflow_requires_authentication(api_client: TestClient, uploaded: Any) -> None:
+    response = api_client.post(
+        f"{DATASETS}/{uploaded('sales.csv')}/workflow", json={"question": "x"}
+    )
+
+    assert response.status_code == 401
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"question": ""},
+        {"question": "x" * 2001},
+        {"question": "q", "sql": "SELECT 1"},
+        {"question": "q", "plan": {"select": ["revenue"]}},  # plans come from the planner only
+        {"question": "q", "user_id": str(uuid.uuid4())},
+    ],
+)
+def test_request_body_is_strict(
+    api_client: TestClient, owner: dict[str, str], uploaded: Any, body: dict[str, Any]
+) -> None:
+    response = api_client.post(
+        f"{DATASETS}/{uploaded('sales.csv')}/workflow", headers=owner, json=body
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+# --- boundaries & hygiene ------------------------------------------------------------------------
+
+
+def test_the_workflow_executes_through_analysis_engine_exactly_once(
+    api_client: TestClient,
+    owner: dict[str, str],
+    uploaded: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, Any]] = []
+    original = AnalysisEngine.run
+
+    def spy(self: AnalysisEngine, **kwargs: Any) -> Any:
+        calls.append(kwargs)
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(AnalysisEngine, "run", spy)
+    sales = uploaded("sales.csv")
+
+    body = ok(ask(api_client, owner, sales, "top customers"))
+
+    assert len(calls) == 1
+    assert str(calls[0]["dataset_id"]) == sales
+    assert str(calls[0]["version_id"]) == body["report_data"]["dataset"]["version_id"]
+
+
+def test_response_and_logs_hold_no_secrets(
+    api_client: TestClient,
+    owner: dict[str, str],
+    uploaded: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    sales = uploaded("sales.csv")
+    token = owner["Authorization"].removeprefix("Bearer ")
+    private_question = "confidential question about Acme merger plans"
+
+    with caplog.at_level(logging.INFO):
+        body = ok(ask(api_client, owner, sales, "total revenue by category"))
+        ask(api_client, owner, sales, private_question)
+
+    rendered = str(body)
+    for secret in (token, PASSWORD, "hashed_password", "Bearer"):
+        assert secret not in rendered
+    server_logs = "\n".join(
+        f"{r.getMessage()} {r.__dict__}" for r in caplog.records if r.name.startswith("app.")
+    )
+    assert private_question not in server_logs
+    assert "Electronics" not in server_logs  # no result values
+    assert token not in server_logs
+    completed = [r for r in caplog.records if r.getMessage() == "workflow_completed"]
+    assert [r.__dict__["status"] for r in completed] == ["succeeded", "planning_failed"]
+    assert all("question" not in r.__dict__ for r in completed)
+
+
+def test_unexpected_node_failure_is_a_generic_500(
+    api_client: TestClient,
+    owner: dict[str, str],
+    uploaded: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.agents import nodes
+
+    def broken(**kwargs: Any) -> None:
+        raise RuntimeError("stack detail: /app/app/agents/report.py line 42")
+
+    monkeypatch.setattr(nodes, "build_report_data", broken)
+
+    response = ask(api_client, owner, uploaded("sales.csv"), "total revenue by category")
+
+    assert response.status_code == 500
+    error = response.json()["error"]
+    assert error["code"] == "INTERNAL_ERROR"
+    assert error["message"] == "An unexpected error occurred."
+    assert set(error["details"]) == {"workflow_id"}  # for support; nothing internal
+    assert "stack detail" not in response.text
+    assert "Traceback" not in response.text

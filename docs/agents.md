@@ -1,159 +1,229 @@
-# Agent System
+# Agent Orchestration (LangGraph)
 
-> **Status:** Design (Phase 0). Implemented in Phase 5 (graph and agents), Phase 6 (LLM
-> integration) and Phase 8 (tracing).
+> **Status:** Implemented in Phase 5 with a **deterministic planner** (no LLM, no API key).
+> Phase 6 replaces the planner with an LLM behind the same `Planner` protocol. Phase 7 adds
+> the ML route. Code lives in `backend/app/agents/`.
 
-## 1. Principle: the LLM plans, code computes
+## 1. Principle: the agent layer decides *what*, deterministic services decide *how*
 
-LLMs are good at understanding language and bad at arithmetic, and they cannot be trusted
-to run code. The agents therefore split work strictly:
-
-| Work | Done by | Never done by |
+| Work | Who does it | Never |
 |---|---|---|
-| Understanding the question, intent classification | LLM (structured output) | n/a |
-| Choosing columns, aggregations, filters | LLM proposes a **plan**, code validates it | LLM executing anything |
-| Aggregations, filtering, time series | DuckDB, via SQL **compiled by our code** | LLM-written SQL |
-| Dataset statistics and profiling | Pandas / DuckDB | LLM |
-| Target detection and task type | Deterministic heuristics; LLM only to disambiguate | n/a |
-| Model training and evaluation | scikit-learn / XGBoost | LLM |
-| Charts | Python (matplotlib), from computed result tables | LLM |
-| Final answer wording | LLM, **constrained to computed facts** and grounding-checked | n/a |
+| Choosing the workflow path | `orchestrator` node (deterministic now, LLM intent classifier in Phase 6) | n/a |
+| Turning a question into an analysis | `Planner` → **`AnalysisPlan`** (typed DSL, ADR-007) | SQL, Python or shell text |
+| Checking the plan | Pydantic structure + the analysis service's schema-aware rules | trusting planner output |
+| Computing the answer | Phase 4 **`AnalysisEngine`** (compiler + sandboxed DuckDB) | graph nodes touching DuckDB, Parquet, storage or the DB |
+| Chart choice | deterministic `VisualizationSpec` (allowlisted chart types) | chart code or JavaScript |
+| Final facts | deterministic `ReportData` (key metrics + provenance) | invented numbers; prose comes in Phase 6 |
 
-A consequence: every agent node can run with the `fake` LLM provider in tests, and the
-numbers in an answer can be traced back to a query result.
+A planner (today a lookup table, tomorrow an LLM) can at worst produce a wrong or rejected
+plan. It has no way to run code or reach data except through the typed, owner-bound tools.
 
-## 2. Analysis workflow (end to end)
-
-```mermaid
-sequenceDiagram
-    autonumber
-    actor U as User
-    participant API as FastAPI
-    participant PG as PostgreSQL
-    participant Q as Redis / Celery
-    participant W as Worker (LangGraph)
-    participant LLM as LLMProvider
-    participant DB as DuckDB
-    participant S3 as S3
-    participant LF as Langfuse
-
-    U->>API: POST /api/v1/analyses {dataset_id, question}
-    API->>PG: check ownership, insert analysis (queued)
-    API->>Q: enqueue run_analysis(analysis_id)
-    API-->>U: 202 {analysis_id, status: queued}
-    Q->>W: deliver task
-    W->>PG: status = running
-    W->>LF: start trace (analysis_id, user_id)
-    W->>PG: load dataset version + profile
-    W->>LLM: classify intent + draft plan (structured JSON)
-    LLM-->>W: IntentPlan
-    W->>W: validate plan against the dataset schema
-    W->>S3: fetch Parquet copy of the dataset version
-    W->>DB: execute compiled, parameterised SELECT (read-only, time and row limits)
-    DB-->>W: result table
-    W->>W: build chart from the result (if useful)
-    W->>S3: store chart and report artifacts
-    W->>LLM: explain computed results (facts only)
-    W->>W: grounding check: numbers in the answer must match the results
-    W->>PG: persist steps, result, report, then status = completed
-    W->>LF: end trace (latency, tokens, cost)
-    U->>API: GET /analyses/{id}/status, then /result
-    API-->>U: answer, table, chart URLs, steps
-```
-
-## 3. Agent graph (LangGraph)
+## 2. Graph topology
 
 ```mermaid
 flowchart TD
-    start([START]) --> ctx["load_context<br/>(deterministic)<br/>schema, profile, sample"]
-    ctx --> orch{"orchestrator<br/>(LLM: intent + plan)"}
+    start([START]) --> orch[orchestrator<br/>validate request, choose route]
+    orch -->|ok| ctx[dataset_context<br/>owner-scoped schema + profile summary]
+    ctx -->|ok| plan["analysis_planner<br/>Planner.create_plan → AnalysisPlan<br/>(LLM here in Phase 6)"]
+    plan -->|plan| val[analysis_validator<br/>re-validate structure + schema-aware rules]
+    val -->|valid| exe[analysis_executor<br/>AnalysisEngine.run, pinned version]
+    val -->|"invalid, attempts left<br/>(feedback = issues)"| plan
+    exe -->|result| viz[visualization_planner<br/>allowlisted VisualizationSpec]
+    viz --> rep[report_preparation<br/>ReportData: key metrics, provenance]
+    rep -->|ok| done[complete<br/>status = succeeded]
+    done --> finish([END])
 
-    orch -->|descriptive or aggregate question| ana["analysis_agent<br/>plan, validate, compile, DuckDB"]
-    orch -->|prediction question| mla["ml_agent<br/>target, task, train, evaluate, MLflow"]
-    orch -->|question about the data itself| prof["profiling_agent<br/>answer from profile metadata"]
-    orch -->|ambiguous| clar["needs_clarification<br/>explain what is missing"]
-    orch -->|impossible or unsafe| refuse["unsupported<br/>explain why"]
-
-    ana -->|plan invalid, retries left| ana
-    ana -->|result ready| vizq{chart useful?}
-    mla --> vizq
-    vizq -->|yes| viz["visualization_agent<br/>deterministic chart spec + render"]
-    vizq -->|no| rep
-    viz --> rep["report_agent<br/>LLM narrative + grounding check"]
-    prof --> rep
-    clar --> rep
-    refuse --> rep
-    rep --> finish([END: persist result])
-
-    ana -.->|retries exhausted| fail([END: failed with error code])
-    mla -.->|unrecoverable| fail
+    orch -.->|fatal| fail[handle_failure<br/>status from error kind]
+    ctx -.->|"not found / foreign dataset"| fail
+    plan -.->|"unsupported / not a plan"| fail
+    val -.->|"invalid, no attempts left"| fail
+    exe -.->|"engine error / limit"| fail
+    rep -.->|unexpected| fail
+    fail --> finish
 ```
 
-### Shared state (`AnalysisState`)
+- **The only path into `analysis_executor` is from `analysis_validator` with a valid plan.**
+  This is asserted on the compiled graph in tests. The executor also refuses on its own if it
+  is ever called without a valid plan (defence in depth).
+- All routing lives in pure functions in `graph.py` (`after_validator` and friends), each
+  unit-tested as a routing table.
+- **Termination is guaranteed:** the graph is acyclic except for the plan↔validate repair edge.
+  That edge is bounded by `AGENT_MAX_PLANNING_ATTEMPTS` (default **1**, i.e. no repair, since a
+  deterministic planner cannot improve; maximum 3), and LangGraph's `recursion_limit` (20) is
+  a second hard stop.
 
-A typed state object flows through the graph. Each node reads only what it needs and
-returns a partial update:
+## 3. State (`state.py`, `models.py`)
+
+One Pydantic `WorkflowState` (`extra="forbid"`), built and validated by `AnalysisWorkflow.run`
+**before** the graph sees it. LangGraph itself would accept an unknown key in a raw dict input,
+so the workflow never passes one.
 
 | Field | Written by | Contents |
 |---|---|---|
-| `analysis_id`, `user_id`, `question` | entry | identifiers and raw question (untrusted) |
-| `dataset_schema`, `profile` | load_context | column names/types, profile summary |
-| `intent` | orchestrator | `analysis`, `ml`, `profile`, `clarify`, `unsupported` |
-| `analysis_plan` | analysis_agent | validated DSL plan |
-| `query_result` | analysis_agent | capped result table + row count + SQL (for audit) |
-| `ml_result` | ml_agent | task type, target, metrics per candidate, selected model, MLflow run ids |
-| `charts` | visualization_agent | artifact ids + chart specs |
-| `report` | report_agent | final answer, key figures, caveats |
-| `steps`, `errors`, `attempts` | all | audit trail (persisted to `analysis_steps`) |
+| `workflow_id`, `request_id`, `user_id`, `dataset_id`, `dataset_version_id`, `user_question` (≤ 2,000 chars) | entry | identifiers only; no user object, no token |
+| `route` | orchestrator | `"analysis"` (Phase 7 adds `"ml"`) |
+| `dataset_context` | dataset_context | `DatasetContext`: ids, version number, row/column counts, per column name/type/semantic type/missing %/unique count/min/max, and ≤ 5 frequent values of ≤ 50 chars for categorical columns; id/date/target candidates |
+| `planner_name`, `planning_attempts`, `analysis_plan` | analysis_planner | the plan: an `AnalysisPlan`, never text |
+| `validation_result` | analysis_validator | `{valid, issues[{path, code, message}], attempt}` |
+| `analysis_result` | analysis_executor | the engine's `AnalysisResult` (already capped at 1,000 rows × 50 columns) |
+| `visualization_spec`, `report_data` | visualization / report nodes | see sections 6–7 |
+| `status`, `current_step`, `fatal_error` | nodes / terminal nodes | control |
+| `errors`, `warnings`, `steps` | every node (append-only reducers) | structured errors, messages, `{node, status, duration_ms}` |
 
-## 4. Agent responsibilities
+**Never in state:** passwords, JWTs, API keys, secrets, raw rows or files. The bounded frequent
+values are the only cell-derived metadata; the Phase 6 planner needs them to write filters such
+as `region = "North"`. Worst case (500 columns, maximum-length names and values) is under
+400 KB, independent of dataset size, and this is tested. No state type even has a field named
+like a secret (tested over the whole model tree).
 
-### Orchestrator
-- Classifies intent and drafts the high-level plan using **one** structured LLM call.
-- Routes to the correct agent. Decides whether ML or a visualization is warranted.
-- Owns failure handling: bounded retries with validation feedback, then a clean failure
-  with an error code instead of a guessed answer.
+## 4. Node responsibilities
 
-### Profiling agent (mostly deterministic)
-- Loads the stored profile and exposes a **compact schema summary** to the LLM (column
-  names, types, a few distinct values). The full dataset is never sent to the LLM.
-- Finds candidate columns for the question (name/value matching) to narrow the LLM's choices.
-- Answers "about the data" questions (row counts, missing values, column types) directly
-  from the profile.
+| Node | Responsibility | LLM later? |
+|---|---|---|
+| `orchestrator` | rejects blank questions (`INVALID_REQUEST`); picks the route | Phase 6: intent classification |
+| `dataset_context` | calls the owner-bound context tool; a missing or foreign dataset/version is `not_found` (404) | no |
+| `analysis_planner` | builds a `PlanningRequest` (question, context, attempt, previous issues) and calls `Planner.create_plan`; classifies failures: `UNSUPPORTED_REQUEST` and `PLANNING_FAILED` (planning), a structurally invalid plan (validation), a non-`AnalysisPlan` return such as SQL text (`PLAN_NOT_STRUCTURED`) | **Phase 6: the LLM call** |
+| `analysis_validator` | re-validates the plan by round trip (catches `model_construct` or mutated plans), then applies `validate_plan` from the analysis service (the same rules as the engine's compiler, no I/O); grants a repair attempt or fails | no |
+| `analysis_executor` | calls the execution tool, which wraps `AnalysisEngine.run`, **pinned to the version that was validated**; maps engine errors (`RESULT_TOO_LARGE`, `QUERY_TIMEOUT`, `QUERY_RESOURCE_LIMIT`, `QUERY_EXECUTION_FAILED`, `DATASET_DATA_UNAVAILABLE`, `STORAGE_UNAVAILABLE`) and the engine's own independent validation | no |
+| `visualization_planner` | `plan_visualization` → validated spec; a failure is **non-fatal** (the answer stands, recorded as a warning plus a non-fatal error) | Phase 6+: may *suggest* a spec, which must still pass `validate_spec` |
+| `report_preparation` | `build_report_data`: facts only | Phase 6: narrative written from these facts |
+| `complete` / `handle_failure` | terminal nodes that set a precise status | no |
 
-### Analysis agent
-- Gets an `AnalysisPlan` from the LLM: a JSON object in a small allowlisted DSL
-  (filters, group-by, time bucket, metrics, order, limit, comparisons).
-- **Validates** every column against the schema, and every operator and aggregation against
-  its allowlist and against the column types.
-- **Compiles** the plan to SQL itself: identifiers come from the schema and are quoted, values
-  are bound parameters.
-- Executes on DuckDB with read-only, time-limited, row-limited settings.
-- On a validation error, sends the error message back to the LLM for a bounded retry.
+Every node runs inside one wrapper that records a `StepRecord` and logs safe metadata
+(`workflow_id`, `dataset_id`, node, status, duration). It also turns *any* unexpected exception
+into `UNEXPECTED_NODE_FAILURE` (internal), so the graph always reaches a terminal node, and no
+exception text is kept.
 
-### ML agent
-- Detects the target (explicit mention, or profile heuristics such as a binary column named
-  `churn`/`target`/`label`) and the task type. Asks for clarification when unsure.
-- Runs the deterministic ML pipeline (see [ml-pipeline.md](ml-pipeline.md)) and logs it to MLflow.
+## 5. Planner boundary (`planner.py`): the Phase 6 seam
 
-### Visualization agent (deterministic)
-- Maps result shape to a chart: time bucket to a line chart, category and metric to a
-  bar chart, two metrics to a scatter plot, classification to a confusion matrix and feature importance.
-- Renders PNG with matplotlib and stores it in S3 as an artifact.
+```python
+class Planner(Protocol):
+    name: str
+    def create_plan(self, request: PlanningRequest) -> AnalysisPlan: ...
+```
 
-### Report agent
-- Asks the LLM to write the answer **only from the provided result table and metrics**.
-- **Grounding check:** numeric values cited in the answer must match values in the computed
-  results (after rounding). If the check fails, it retries once, then falls back to a
-  deterministic template answer.
+`PlanningRequest` holds the question, the bounded `DatasetContext`, the attempt number and
+the previous attempt's validation issues (`feedback`, for an LLM's repair loop).
 
-## 5. Prompt-injection posture
+**`DeterministicPlanner` (Phase 5 only)** maps a small catalog of registered questions,
+normalised for case, whitespace and trailing punctuation only, to plan templates stored as
+JSON-like dicts. Those templates are validated exactly as an LLM's JSON will be. It does **not**
+understand language: a paraphrase is `UNSUPPORTED_REQUEST`. The demo catalog covers the sample
+datasets:
 
-Dataset content (cell values, column names) and the question are **untrusted**. Mitigations:
+| Question | Dataset |
+|---|---|
+| total revenue by category · monthly revenue trend · top customers · average order value | sales |
+| customers by region | customers |
+| churned customers by contract · average monthly charges by plan · tenure vs monthly charges | churn |
 
-1. The LLM has **no tools that can cause side effects**. It only returns structured data
-   that our code validates, so an injected instruction can at worst produce an invalid or
-   irrelevant plan.
-2. Dataset content is placed in clearly delimited data sections of the prompt and truncated.
-3. Plans that reference non-existent columns or disallowed operations are rejected by the validator.
-4. The evaluation set includes injection cases (see [testing.md](testing.md)).
+Planner selection happens in one place, `build_planner(settings)` (`AGENT_PLANNER`). Phase 6
+adds an LLM-backed implementation there; no node, route or tool changes.
+
+## 6. Tools (`tools.py`)
+
+The operations the agent layer may use, with typed inputs and outputs (`AGENT_TOOLS` lists
+their JSON schemas for Phase 6 tool calling):
+
+| Tool | Input → output | Backed by |
+|---|---|---|
+| `get_dataset_context` | `DatasetContextInput{dataset_id, version_id?}` → `DatasetContext` | `DatasetService` (owner-scoped) |
+| `execute_analysis_plan` | `AnalysisExecutionInput{dataset_id, version_id, plan: AnalysisPlan}` → `AnalysisResult` | **`AnalysisEngine.run`** |
+| `build_visualization_spec` | `VisualizationInput{plan, result}` → `VisualizationSpec` | `plan_visualization` |
+| `build_report_data` | `ReportInput{question, context, plan, result, visualization}` → `ReportData` | `build_report_data` |
+
+- **Owner-bound:** tools are constructed per request with the authenticated user's id. No input
+  model has a user, owner, SQL, code, path or key field (tested), so a planner cannot choose
+  whose data to read or pass SQL.
+- **No second data-access layer:** static tests fail if any agent module imports DuckDB,
+  pyarrow, boto3, storage, the compiler or executor, the database layer, `os` or `subprocess`,
+  or contains SQL-like text or `eval`/`exec`. Only the two wiring modules (`tools.py`,
+  `workflow.py`) may name the services, and only `analysis_executor` uses the execution tool.
+
+The dependency chain is visible in the code:
+`analysis_executor` → `AnalysisExecutionTool` → `AnalysisEngine.run` → compiler → sandboxed DuckDB.
+
+## 7. VisualizationSpec (`visualization.py`)
+
+`{chart_type, title, x, y[≤5], series, sort{field, direction}, limit, rationale}` with
+`chart_type ∈ {table, bar, line, scatter, histogram}`. It is data, not code: there is no field
+for scripts, templates or formulas (the schema's property set is tested), and `extra="forbid"`.
+Shape rules are checked per chart type, and `validate_spec` checks every referenced field against
+the actual result columns and types.
+
+| Result shape | Chart |
+|---|---|
+| 0 rows | table |
+| aggregate, no group keys (key figures) | table |
+| aggregate, first group key is a date/timestamp | line (x = time key, y = numeric measures, series = second key), sorted by x |
+| aggregate, categorical group key | bar (x = key, y = measures), sorted by the first measure descending unless the plan specified an order |
+| rows, ≥ 2 numeric columns | scatter |
+| rows, one numeric column, ≥ 10 rows | histogram |
+| otherwise | table |
+
+## 8. ReportData (`report.py`)
+
+`{question, dataset, plan, result: {columns, row_count, truncated, row_limit, preview_rows[≤20]},
+key_metrics[≤20], visualization, warnings, provenance}`. Provenance holds the workflow and request
+ids, the planner, the engine, the exact SQL and parameters, the engine duration and every step
+with its timing.
+
+Key metrics are deterministic and each is traceable to a result cell:
+- overall aggregates: one metric per aggregation;
+- grouped aggregates: the group count, plus the **highest and lowest** value of the first
+  numeric measure *with the group they belong to* (for example "Highest sum of revenue = 234,820.04
+  for product_category = Electronics");
+- row queries: the row count.
+
+There is **no prose**. The Phase 6 report writer turns these facts into narrative, and a grounding
+check can require every number it cites to appear here.
+
+## 9. Error handling and final status
+
+| `status` | Cause (`fatal_error.kind`) | HTTP (test endpoint) |
+|---|---|---|
+| `succeeded` | complete; visualization failures only add a warning | 200 |
+| `planning_failed` | `planning`: `UNSUPPORTED_REQUEST`, `PLANNING_FAILED` | 422 |
+| `validation_failed` | `validation`: `INVALID_ANALYSIS_PLAN`, `PLAN_NOT_STRUCTURED` (planner, validator or the engine's own check) | 422 |
+| `execution_failed` | `execution`: engine limits and failures | 422 (500 for `DATASET_DATA_UNAVAILABLE`, 503 for storage) |
+| `failed` | `not_found`, a blank `request`, or `internal` (`UNEXPECTED_NODE_FAILURE`) | 404 / 422 / 500 |
+
+Failure responses use the standard error envelope. For 422s, `details` holds the workflow id,
+status, failing node, issues, the plan (if any) and the executed steps. A 404 has no details,
+so it reveals nothing about another user's data. A 500 exposes only the workflow id, and never
+exception text.
+
+**Retries:** none for transient failures in Phase 5, since there is no provider to retry.
+Provider-specific retry and backoff belong to the Phase 6 LLM provider. The only loop is the
+bounded plan-repair edge.
+
+## 10. Execution model and persistence
+
+`AnalysisWorkflow.run` invokes the graph compiled **once per process**, with per-request tools
+passed through LangGraph's typed runtime context. It runs synchronously in the request, **without
+a checkpointer**: state lives for one invocation. Persistent, resumable runs arrive with Celery
+and Redis in Phase 9. For that, `checkpoint_serializer()` already exists: it derives an explicit
+deserialization allowlist from the `WorkflowState` model tree, so a (tampered) checkpoint cannot
+revive arbitrary types. A test runs the graph with `InMemorySaver` and this serializer.
+
+The test endpoint `POST /api/v1/datasets/{id}/workflow` (`{question, version_id?}`) demonstrates
+the graph. The product resource (`/api/v1/analyses`, 202 + polling, persisted analyses and
+steps) is Phase 9.
+
+## 11. Observability (Phase 5)
+
+Structured logs only (Langfuse is Phase 8): `workflow_node_completed` (workflow id, dataset id,
+node, status, duration), `workflow_node_failed` (exception type only) and `workflow_completed`
+(status, planner, attempts, node count, error code, duration). **The question text, plan values
+and result values are never logged** (tested and verified live). `LANGSMITH_TRACING=false` is
+pinned in Compose, because `langchain-core` ships the LangSmith client.
+
+## 12. Deferred to Phase 6 (by design)
+
+- An LLM-backed `Planner` (Anthropic / OpenAI-compatible through the `LLMProvider` abstraction),
+  its prompts, structured-output parsing and provider retries/backoff.
+- Raising `AGENT_MAX_PLANNING_ATTEMPTS` so the LLM can repair plans from validator feedback.
+- LLM intent classification in the orchestrator.
+- The LLM-written narrative, with a grounding check against `ReportData.key_metrics`.
+- Prompt-injection evaluation cases (the architecture already confines an injected instruction
+  to "a wrong or rejected plan").

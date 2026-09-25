@@ -7,11 +7,13 @@ from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
+from app.agents.workflow import AnalysisWorkflow, create_workflow_context
 from app.core.config import Settings
 from app.core.errors import UnauthorizedError
 from app.core.security import PasswordHasher, get_password_hasher
 from app.db.database import Database
 from app.db.models.user import User
+from app.services.analysis.service import AnalysisEngine
 from app.services.auth import AuthService
 from app.services.datasets import DatasetService
 from app.services.storage.base import ObjectStorage
@@ -81,3 +83,26 @@ def get_dataset_service(
 
 
 DatasetServiceDep = Annotated[DatasetService, Depends(get_dataset_service)]
+
+
+def get_analysis_engine(
+    session: DbSessionDep, storage: StorageDep, settings: SettingsDep
+) -> AnalysisEngine:
+    return AnalysisEngine(session, storage, settings)
+
+
+AnalysisEngineDep = Annotated[AnalysisEngine, Depends(get_analysis_engine)]
+
+
+def get_analysis_workflow(
+    session: DbSessionDep, storage: StorageDep, settings: SettingsDep, user: CurrentUser
+) -> AnalysisWorkflow:
+    # Tools are bound to the authenticated user here; nothing downstream can change it.
+    return AnalysisWorkflow(
+        create_workflow_context(
+            session=session, storage=storage, settings=settings, owner_id=user.id
+        )
+    )
+
+
+AnalysisWorkflowDep = Annotated[AnalysisWorkflow, Depends(get_analysis_workflow)]
