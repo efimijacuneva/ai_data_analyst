@@ -58,7 +58,7 @@ flowchart TB
     end
 
     subgraph obs["Observability"]
-        mlflow[MLflow<br/>experiments and registry]
+        mlflow[MLflow<br/>runs, metrics, model artifacts]
         langfuse[Langfuse<br/>traces, generations, cost]
         logs[Structured JSON logs<br/>CloudWatch in AWS]
     end
@@ -107,8 +107,8 @@ flowchart TB
 | DuckDB | Analytical execution over one dataset version | Fast columnar SQL over Parquet, embedded, isolated from app DB | 4 |
 | LangGraph | Stateful multi-step agent workflow with branching and retries | Explicit, testable control flow instead of free-running agents | 5 |
 | LLMProvider | Provider-agnostic structured LLM calls (Anthropic, OpenAI-compatible, offline fake): intent routing, `AnalysisPlan` planning, grounded narrative | Swap providers by configuration; deterministic fake provider for tests and key-less demos; model output always validated before use (ADR-009, ADR-025) | 6 |
-| scikit-learn / XGBoost | Model training and evaluation | Standard, well-understood tabular ML | 7 |
-| MLflow | Experiment tracking, model artifacts, model registry | ML lifecycle and reproducibility | 7 |
+| scikit-learn (+ skops) | Allowlisted classification/regression pipelines, evaluation, pickle-free model files | Standard, explainable tabular ML; deterministic and bounded (ADR-026) | 7 |
+| MLflow | Experiment tracking (runs, params, metrics, lineage tags) and model artifacts | ML lifecycle and reproducibility; separate from LLM observability (ADR-011) | 7 |
 | Langfuse | LLM/agent traces, token usage, cost, latency, evals | LLM-specific observability that APM tools lack | 8 |
 | Redis + Celery | Background job queue with retries | Analyses/training take longer than an HTTP request should | 9 |
 | React frontend | Upload, ask, track, inspect results | Usable demo for non-API users | 10 |
@@ -148,7 +148,7 @@ Planned module map (created in the phase noted, not as empty placeholders):
 | `services/analysis` | `plan.py` (DSL), `types.py`, `compiler.py`, `executor.py` (DuckDB sandbox), `results.py`, `service.py` (`AnalysisEngine`), `errors.py` | 4 |
 | `agents/` | `state.py`, `models.py`, `planner.py` (Planner protocol, LLM and deterministic planners), `routing.py` (intent routing), `outputs.py` (the only model-produced structures), `prompts.py` (versioned prompts), `narrative.py` + `grounding.py` (grounded report), `demo.py` (offline demo model), `tools.py` (owner-bound tools), `nodes.py`, `graph.py` (topology + routing), `visualization.py`, `report.py`, `workflow.py` (wiring). ML route in Phase 7 | 5–7 |
 | `llm/` | `base.py` (LLMProvider protocol), `factory.py` (the only provider switch), `providers/anthropic.py`, `providers/openai_compatible.py`, `providers/fake.py`, `structured.py` (parsing, call records), `schema.py` (constrained-decoding schema derivation), `prompting.py` (data blocks), `errors.py` | 6 |
-| `services/ml` | `task_detection.py`, `pipeline.py`, `training.py`, `evaluation.py`, `tracking.py`, `inference.py` | 7 |
+| `services/ml` | `plan.py` (MLPlan DSL), `validation.py`, `preparation.py`, `estimators.py` (allowlist + pipelines), `metrics.py`, `training.py`, `isolation.py` (killable training process), `artifacts.py` (skops + hash), `tracking.py` (MLflow), `results.py`, `service.py` (`MLService`: train, predict) | 7 |
 | `observability/` | `tracing.py` (Langfuse wrapper, no-op when disabled) | 8 |
 | `workers/` | `celery_app.py`, `tasks.py` | 9 |
 
@@ -166,9 +166,9 @@ erDiagram
     analyses ||--o{ analysis_steps : "consists of"
     analyses ||--o{ artifacts : produces
     analyses ||--o| reports : "summarised by"
-    analyses ||--o{ ml_experiments : "may train"
-    dataset_versions ||--o{ ml_experiments : "trained on"
-    ml_experiments ||--o{ ml_models : "candidate models"
+    users ||--o{ ml_models : owns
+    datasets ||--o{ ml_models : "models of"
+    dataset_versions ||--o{ ml_models : "trained on"
 
     users {
         uuid id PK
@@ -252,29 +252,28 @@ erDiagram
         jsonb content
         string object_key
     }
-    ml_experiments {
-        uuid id PK
-        uuid analysis_id FK
-        uuid dataset_version_id FK
-        uuid owner_id FK
-        string mlflow_experiment_id
-        string task_type "classification, regression"
-        string target_column
-        jsonb feature_columns
-        string selection_metric
-        string status
-    }
     ml_models {
         uuid id PK
-        uuid experiment_id FK
         uuid owner_id FK
-        string algorithm
-        string mlflow_run_id
-        string mlflow_model_uri
-        string registered_model_name
-        int registered_model_version
-        jsonb metrics
-        bool is_selected
+        uuid dataset_id FK
+        uuid dataset_version_id FK
+        uuid workflow_id "nullable"
+        string plan_version "ml-plan-v1"
+        string task_type "classification, regression"
+        string target_column
+        string model_family "allowlisted"
+        string selection_metric
+        jsonb plan
+        jsonb feature_schema "checked at inference"
+        jsonb class_labels
+        jsonb test_metrics
+        jsonb evaluation
+        string mlflow_experiment_id
+        string mlflow_run_id UK
+        string artifact_sha256 "verified before loading"
+        bigint artifact_size_bytes
+        string app_version
+        timestamptz created_at
     }
 ```
 
@@ -290,6 +289,11 @@ Design notes:
   their dataset's `owner_id`.
 - **Large content lives in S3.** PostgreSQL stores object keys, hashes and compact JSON
   summaries (profile, plan, result tables capped in size).
+- **ML (Phase 7):** MLflow owns experiments, runs and model files (in S3 via the MLflow
+  server); `ml_models` keeps only ownership, the exact dataset version, the feature schema,
+  metrics and the run id plus artifact hash. Rows are immutable (trigger, migration 0004).
+  The planned `ml_experiments` table was not needed: MLflow's parent/child runs record the
+  candidates.
 - Indexes: `(owner_id, created_at DESC)` on list endpoints, `analyses.status`,
   `analysis_steps(analysis_id, step_order)` unique, `dataset_versions(dataset_id, version_number)` unique.
 

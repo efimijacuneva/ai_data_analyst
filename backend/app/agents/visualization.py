@@ -5,18 +5,21 @@ field that could carry JavaScript, a template or a formula, and every field
 reference is checked against the actual result columns. Rendering is a later phase.
 
 ``plan_visualization`` chooses a spec deterministically from the plan and result.
-In Phase 6+ an LLM may *suggest* a spec, which must pass ``validate_spec`` too.
+``plan_ml_visualizations`` (Phase 7) maps each chart the ML engine produced (by its
+fixed name) to a spec. An LLM never writes a spec; any spec must pass ``validate_spec``.
 """
 
+from collections.abc import Sequence
 from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.services.analysis.plan import AnalysisPlan
-from app.services.analysis.results import AnalysisResult
+from app.services.analysis.results import AnalysisResult, JsonScalar, ResultColumn
 from app.services.analysis.types import NUMERIC, TEMPORAL, LogicalType
+from app.services.ml.results import ChartName, MLTrainingResult
 
-ChartType = Literal["table", "bar", "line", "scatter", "histogram"]
+ChartType = Literal["table", "bar", "line", "scatter", "histogram", "heatmap"]
 MAX_Y_FIELDS = 5
 MAX_TITLE_LENGTH = 200
 
@@ -52,12 +55,22 @@ class VisualizationSpec(BaseModel):
             raise ValueError("a scatter chart needs x and exactly one y field")
         if self.chart_type == "histogram" and (self.x is None or self.y):
             raise ValueError("a histogram needs x and no y fields")
+        if self.chart_type == "heatmap" and (
+            self.x is None or self.series is None or len(self.y) != 1
+        ):
+            raise ValueError("a heatmap needs x, series (rows) and exactly one y (the value)")
         return self
 
 
 def validate_spec(spec: VisualizationSpec, result: AnalysisResult) -> VisualizationSpec:
     """Check every field reference and type against the result the spec will display."""
-    types = {column.name: column.type for column in result.columns}
+    return validate_spec_columns(spec, result.columns)
+
+
+def validate_spec_columns(
+    spec: VisualizationSpec, columns: Sequence[ResultColumn]
+) -> VisualizationSpec:
+    types = {column.name: column.type for column in columns}
     referenced = [f for f in (spec.x, spec.series, *spec.y) if f is not None]
     if spec.sort is not None:
         referenced.append(spec.sort.field)
@@ -156,3 +169,77 @@ def _title(plan: AnalysisPlan) -> str:
 
 def _clip(text: str) -> str:
     return text if len(text) <= MAX_TITLE_LENGTH else text[: MAX_TITLE_LENGTH - 1] + "…"
+
+
+# --- ML charts (Phase 7) -------------------------------------------------------------------
+
+
+class MLVisualization(BaseModel):
+    """A validated spec plus the (bounded) chart data it displays."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: ChartName
+    spec: VisualizationSpec
+    columns: list[ResultColumn]
+    rows: list[list[JsonScalar]]
+
+
+def _ml_spec(name: ChartName, title: str, columns: list[ResultColumn]) -> VisualizationSpec:
+    fields = [c.name for c in columns]
+    if name == "confusion_matrix":
+        return VisualizationSpec(
+            chart_type="heatmap",
+            title=_clip(title),
+            x="predicted",
+            series="actual",
+            y=["count"],
+            rationale="actual vs predicted class counts",
+        )
+    if name == "predicted_vs_actual":
+        return VisualizationSpec(
+            chart_type="scatter",
+            title=_clip(title),
+            x="actual",
+            y=["predicted"],
+            rationale="predictions against true values",
+        )
+    if name == "residual_distribution":
+        return VisualizationSpec(
+            chart_type="histogram",
+            title=_clip(title),
+            x="residual",
+            rationale="distribution of prediction errors",
+        )
+    # metric_comparison, feature_importance: one category axis, one numeric measure.
+    return VisualizationSpec(
+        chart_type="bar",
+        title=_clip(title),
+        x=fields[0],
+        y=[fields[1]],
+        sort=SortSpec(field=fields[1], direction="desc") if name == "feature_importance" else None,
+        rationale="measure compared across categories",
+    )
+
+
+def plan_ml_visualizations(result: MLTrainingResult) -> list[MLVisualization]:
+    """Every chart the ML engine produced, each with a validated spec (primary first)."""
+    order = {
+        "confusion_matrix": 0,
+        "predicted_vs_actual": 0,
+        "metric_comparison": 1,
+        "feature_importance": 2,
+        "residual_distribution": 3,
+    }
+    charts = sorted(result.charts, key=lambda c: order[c.name])
+    return [
+        MLVisualization(
+            name=chart.name,
+            spec=validate_spec_columns(
+                _ml_spec(chart.name, chart.title, chart.columns), chart.columns
+            ),
+            columns=chart.columns,
+            rows=chart.rows,
+        )
+        for chart in charts
+    ]

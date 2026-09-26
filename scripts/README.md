@@ -16,5 +16,12 @@ Developer scripts. Each one is added in the phase that needs it:
   AnalysisResult, VisualizationSpec, grounded narrative and per-call provider/model/token usage;
   exits 1 if validation or grounding fails, 2 if the server still uses the fake provider.
   Run: `python scripts/smoke_llm_workflow.py --base-url http://localhost:8000 [--question "..."]`
+- `smoke_ml_workflow.py`: Phase 7 check (stdlib only, no LLM key; needs the `mlflow` service):
+  trains a classifier and a regressor from explicit MLPlans on `churn.csv`, prints candidates,
+  the selection rule, test metrics, warnings and the MLflow run, predicts (deterministic), runs
+  the workflow's ML route ("predict churn"), and shows rejections (unknown column, a class name
+  instead of a model family, a wrong prediction schema, another user's model). Also checks the
+  analysis route still works.
+  Run: `python scripts/smoke_ml_workflow.py --base-url http://localhost:8000`
 - `smoke_test.py`: end-to-end Scenarios A/B/C against a running stack (Phases 9 and 15)
 - `dev.ps1`: Windows helper mirroring the Makefile targets, since `make` isn't available by default on Windows (Phase 1)

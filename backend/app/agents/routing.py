@@ -2,7 +2,7 @@
 
 It runs in the orchestrator, before any dataset access, on the question alone
 (whether the dataset has the needed columns is the planner's decision). The router
-returns a validated ``RouteDecision`` whose ``intent`` comes from a two-value
+returns a validated ``RouteDecision`` whose ``intent`` comes from a small
 allowlist. It never names a graph node: the orchestrator maps intents to routes
 through a fixed table, and anything that is not a valid decision fails closed.
 """

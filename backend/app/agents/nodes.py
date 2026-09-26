@@ -1,10 +1,11 @@
 """Graph nodes. Each has one responsibility and returns a partial state update.
 
-Three nodes use a language model, always through a protocol from ``WorkflowContext``
-(never a concrete provider): the orchestrator (``IntentRouter``), the analysis
-planner (``Planner``) and the report narrative (``ReportWriter``). Everything else is
-deterministic. Nodes never touch SQL, DuckDB, Parquet or storage: they use the typed
-tools in ``WorkflowContext`` (see tools.py).
+Four nodes use a language model, always through a protocol from ``WorkflowContext``
+(never a concrete provider): the orchestrator (``IntentRouter``), the analysis planner
+(``Planner``), the ML planner (``MLPlanner``, Phase 7) and the report narrative
+(``ReportWriter``). Everything else is deterministic. Nodes never touch SQL, DuckDB,
+Parquet, scikit-learn, MLflow or storage: they use the typed, owner-bound tools in
+``WorkflowContext`` (see tools.py).
 
 Every node runs inside ``_node`` which records a StepRecord and the node's LLM call
 records, logs safe metadata only, and turns unexpected exceptions into a structured
@@ -21,7 +22,15 @@ from typing import Any, Literal, Protocol
 from langgraph.runtime import Runtime
 from pydantic import ValidationError
 
-from app.agents.models import ErrorKind, PlanIssueModel, StepRecord, ValidationResult, WorkflowError
+from app.agents.ml_planner import MLPlanner, MLPlanningRequest
+from app.agents.models import (
+    DatasetContext,
+    ErrorKind,
+    PlanIssueModel,
+    StepRecord,
+    ValidationResult,
+    WorkflowError,
+)
 from app.agents.narrative import (
     FactOnlyReportWriter,
     NarrativeGroundingError,
@@ -29,7 +38,12 @@ from app.agents.narrative import (
     fact_only_narrative,
 )
 from app.agents.planner import Planner, PlanningError, PlanningRequest, UnsupportedRequestError
-from app.agents.report import GroundingIssue, ReportData, build_report_data
+from app.agents.report import (
+    GroundingIssue,
+    ReportData,
+    build_ml_report_data,
+    build_report_data,
+)
 from app.agents.routing import IntentRouter, StaticIntentRouter
 from app.agents.state import Route, WorkflowState
 from app.agents.tools import (
@@ -37,18 +51,29 @@ from app.agents.tools import (
     AnalysisExecutionTool,
     DatasetContextInput,
     DatasetContextTool,
+    MLTrainingInput,
+    MLTrainingTool,
 )
-from app.agents.visualization import VisualizationError, plan_visualization
+from app.agents.visualization import (
+    VisualizationError,
+    plan_ml_visualizations,
+    plan_visualization,
+)
 from app.core.errors import AppError, NotFoundError
 from app.llm.errors import LLMError, LLMOutputError, LLMProviderError
 from app.llm.structured import LLMCallRecorder
 from app.services.analysis.errors import InvalidPlanError, PlanIssue
 from app.services.analysis.plan import AnalysisPlan
+from app.services.ml.errors import InvalidMLPlanError, MLDataError
+from app.services.ml.plan import MLPlan
+from app.services.ml.validation import MLColumn, MLLimits, validate_ml_plan
 
 logger = logging.getLogger(__name__)
 
 Update = dict[str, Any]
 PlanValidator = Callable[[AnalysisPlan, list[dict[str, str]]], list[PlanIssue]]
+# Defaults = the ML_* settings defaults; the workflow wiring passes the configured ones.
+DEFAULT_ML_LIMITS = MLLimits(max_features=50, max_candidates=3, max_categories=50, max_classes=20)
 
 
 @dataclass(frozen=True)
@@ -61,6 +86,10 @@ class WorkflowContext:
     validate_plan: PlanValidator
     max_planning_attempts: int = 1
     router: IntentRouter = field(default_factory=StaticIntentRouter)
+    # ML route (Phase 7). Without them the route fails with ML_UNAVAILABLE.
+    ml_planner: MLPlanner | None = None
+    ml_training_tool: MLTrainingTool | None = None
+    ml_limits: MLLimits = DEFAULT_ML_LIMITS
     report_writer: ReportWriter = field(default_factory=FactOnlyReportWriter)
     # Shared with the LLM components above; drained into the state after every node.
     llm_calls: LLMCallRecorder = field(default_factory=LLMCallRecorder)
@@ -174,7 +203,7 @@ def _issue_models(issues: Iterable[dict[str, str]]) -> list[PlanIssueModel]:
 
 # Intent -> route. The graph owns this table: a model can only pick an intent from the
 # RouteDecision allowlist, and an intent without a route here fails closed.
-ROUTES: dict[str, Route] = {"analysis": "analysis"}  # Phase 7 adds "ml"
+ROUTES: dict[str, Route] = {"analysis": "analysis", "ml": "ml"}
 
 
 @_node("orchestrator")
@@ -253,65 +282,77 @@ def analysis_planner(state: WorkflowState, context: WorkflowContext) -> Update:
         feedback=tuple(state.validation_result.issues) if state.validation_result else (),
         previous_plan=state.analysis_plan if rejected else None,
     )
-    base: Update = {"planning_attempts": attempt, "planner_name": context.planner.name}
+    planner = context.planner
+    return _plan(
+        "analysis_planner",
+        context,
+        attempt,
+        {"planning_attempts": attempt, "planner_name": planner.name},
+        lambda: planner.create_plan(request),
+        AnalysisPlan,
+        "analysis_plan",
+        "INVALID_ANALYSIS_PLAN",
+    )
+
+
+def _plan(
+    node: str,
+    context: WorkflowContext,
+    attempt: int,
+    base: Update,
+    produce: Callable[[], object],
+    expected: type,
+    plan_field: str,
+    invalid_code: str,
+) -> Update:
+    """One planning attempt, shared by the analysis and ML planners."""
     try:
-        produced: object = context.planner.create_plan(request)
+        produced = produce()
     except UnsupportedRequestError as exc:
         reason = (
             [PlanIssueModel(path="question", code="cannot_plan", message=exc.reason)]
             if exc.reason
             else []
         )
-        return {
-            **base,
-            **_fail("analysis_planner", "planning", exc.code, str(exc), 422, reason),
-        }
+        return {**base, **_fail(node, "planning", exc.code, str(exc), 422, reason)}
     except PlanningError as exc:
-        return {
-            **base,
-            **_fail("analysis_planner", "planning", exc.code, str(exc) or exc.message, 422),
-        }
+        return {**base, **_fail(node, "planning", exc.code, str(exc) or exc.message, 422)}
     except LLMOutputError as exc:  # the model answered, but not with a usable plan
         return {
             **base,
-            "analysis_plan": None,
+            plan_field: None,
             **_rejected_attempt(
-                "analysis_planner",
-                context,
-                attempt,
-                exc.code,
-                exc.message,
-                _issue_models(exc.issues),
+                node, context, attempt, exc.code, exc.message, _issue_models(exc.issues)
             ),
         }
     except LLMError as exc:  # provider failure or refusal: not repairable by re-asking
-        return {**base, **_from_llm_error("analysis_planner", exc)}
+        return {**base, **_from_llm_error(node, exc)}
     except ValidationError as exc:  # structurally invalid plan (non-LLM planners)
         return {
             **base,
-            "analysis_plan": None,
+            plan_field: None,
             **_rejected_attempt(
-                "analysis_planner",
+                node,
                 context,
                 attempt,
-                "INVALID_ANALYSIS_PLAN",
+                invalid_code,
                 "The planner produced a structurally invalid plan.",
                 _pydantic_issues(exc),
             ),
         }
-    if not isinstance(produced, AnalysisPlan):
-        # e.g. a planner (or a manipulated model) returning SQL text or a dict.
+    if not isinstance(produced, expected):
+        # e.g. a planner (or a manipulated model) returning SQL text, code or a dict.
         return {
             **base,
             **_fail(
-                "analysis_planner",
+                node,
                 "validation",
                 "PLAN_NOT_STRUCTURED",
-                "The planner must return an AnalysisPlan.",
+                f"The planner must return an {expected.__name__}.",
                 422,
             ),
         }
-    return {**base, "analysis_plan": produced, "validation_result": None}
+    return {**base, plan_field: produced, "validation_result": None}
 
 
 def _rejected_attempt(
@@ -400,15 +441,131 @@ def analysis_executor(state: WorkflowState, context: WorkflowContext) -> Update:
     return {"analysis_result": result, "warnings": warnings}
 
 
+# --- 5b. ML route (Phase 7): plan -> validate -> train ------------------------------------
+
+ML_UNAVAILABLE_MESSAGE = "The ML workflow is not configured on this server."
+
+
+@_node("ml_planner")
+def ml_planner(state: WorkflowState, context: WorkflowContext) -> Update:
+    """Request + context -> MLPlan (LLM call); same bounded repair as the analysis planner."""
+    assert state.dataset_context is not None  # noqa: S101 - guaranteed by routing
+    planner = context.ml_planner
+    if planner is None:
+        return _fail("ml_planner", "request", "ML_UNAVAILABLE", ML_UNAVAILABLE_MESSAGE, 503)
+    attempt = state.planning_attempts + 1
+    rejected = state.validation_result is not None and not state.validation_result.valid
+    request = MLPlanningRequest(
+        question=state.user_question,
+        context=state.dataset_context,
+        attempt=attempt,
+        feedback=tuple(state.validation_result.issues) if state.validation_result else (),
+        previous_plan=state.ml_plan if rejected else None,
+    )
+    return _plan(
+        "ml_planner",
+        context,
+        attempt,
+        {"planning_attempts": attempt, "planner_name": planner.name},
+        lambda: planner.create_plan(request),
+        MLPlan,
+        "ml_plan",
+        "INVALID_ML_PLAN",
+    )
+
+
+def ml_columns_from_context(context: DatasetContext) -> list[MLColumn]:
+    return [
+        MLColumn(
+            name=c.name,
+            dtype=c.dtype,
+            unique_count=c.unique_count,
+            missing_pct=c.missing_pct,
+            is_likely_id=c.is_likely_id,
+        )
+        for c in context.columns
+    ]
+
+
+@_node("ml_validator")
+def ml_validator(state: WorkflowState, context: WorkflowContext) -> Update:
+    """Re-validate structure, then the ML engine's schema/profile rules (no data read)."""
+    assert state.ml_plan is not None  # noqa: S101 - guaranteed by routing
+    assert state.dataset_context is not None  # noqa: S101
+    try:
+        plan = MLPlan.model_validate(state.ml_plan.model_dump(mode="json"))
+        issues = [
+            PlanIssueModel(path=i.path, code=i.code, message=i.message)
+            for i in validate_ml_plan(
+                plan, ml_columns_from_context(state.dataset_context), context.ml_limits
+            )
+        ]
+    except ValidationError as exc:
+        plan, issues = state.ml_plan, _pydantic_issues(exc)
+    if not issues:
+        result = ValidationResult(valid=True, attempt=state.planning_attempts)
+        return {"validation_result": result, "ml_plan": plan}
+    return _rejected_attempt(
+        "ml_validator",
+        context,
+        state.planning_attempts,
+        "INVALID_ML_PLAN",
+        "The ML plan is not valid for this dataset.",
+        issues,
+    )
+
+
+@_node("ml_trainer")
+def ml_trainer(state: WorkflowState, context: WorkflowContext) -> Update:
+    """Train/evaluate/track through the owner-bound ML tool (the only ML execution)."""
+    validation = state.validation_result
+    if (
+        validation is None
+        or not validation.valid
+        or state.ml_plan is None
+        or state.dataset_context is None
+    ):
+        # Defence in depth: routing must never get here without a validated plan.
+        raise RuntimeError("ml_trainer reached without a validated ML plan")
+    tool = context.ml_training_tool
+    if tool is None:
+        return _fail("ml_trainer", "request", "ML_UNAVAILABLE", ML_UNAVAILABLE_MESSAGE, 503)
+    try:
+        result = tool(
+            MLTrainingInput(
+                dataset_id=state.dataset_context.dataset_id,
+                version_id=state.dataset_context.version_id,  # pinned: what was validated
+                plan=state.ml_plan,
+                workflow_id=state.workflow_id,
+            )
+        )
+    except InvalidMLPlanError as exc:  # the engine's own, independent validation
+        return _fail("ml_trainer", "validation", exc.code, exc.message, 422, exc.issues)
+    except MLDataError as exc:  # the data cannot support the plan (documented hard rules)
+        return _from_app_error("ml_trainer", "validation", exc)
+    except NotFoundError as exc:
+        return _from_app_error("ml_trainer", "not_found", exc)
+    except AppError as exc:  # limits, timeout, tracking unavailable, training failure
+        return _from_app_error("ml_trainer", "execution", exc)
+    return {"ml_result": result}
+
+
 # --- 6. visualization planner -----------------------------------------------------------------
 
 
 @_node("visualization_planner")
 def visualization_planner(state: WorkflowState, context: WorkflowContext) -> Update:
-    """Pick a validated chart spec. Non-fatal: the computed answer stands without a chart."""
-    assert state.analysis_plan is not None  # noqa: S101 - guaranteed by routing
-    assert state.analysis_result is not None  # noqa: S101
+    """Pick validated chart specs. Non-fatal: the computed answer stands without a chart."""
     try:
+        if state.route == "ml":
+            assert state.ml_result is not None  # noqa: S101 - guaranteed by routing
+            charts = plan_ml_visualizations(state.ml_result)
+            return {
+                "ml_visualizations": charts,
+                "visualization_spec": charts[0].spec if charts else None,
+            }
+        assert state.analysis_plan is not None  # noqa: S101 - guaranteed by routing
+        assert state.analysis_result is not None  # noqa: S101
         return {
             "visualization_spec": plan_visualization(state.analysis_plan, state.analysis_result)
         }
@@ -431,6 +588,22 @@ def visualization_planner(state: WorkflowState, context: WorkflowContext) -> Upd
 def report_preparation(state: WorkflowState, context: WorkflowContext) -> Update:
     """Assemble the deterministic report data (facts only; the narrative comes next)."""
     assert state.dataset_context is not None  # noqa: S101 - guaranteed by routing
+    if state.route == "ml":
+        assert state.ml_result is not None  # noqa: S101
+        return {
+            "report_data": build_ml_report_data(
+                question=state.user_question,
+                context=state.dataset_context,
+                result=state.ml_result,
+                visualization=state.visualization_spec,
+                warnings=state.warnings,
+                workflow_id=state.workflow_id,
+                request_id=state.request_id,
+                planner=state.planner_name or "unknown",
+                steps=state.steps,
+                generated_at=context.clock(),
+            )
+        }
     assert state.analysis_plan is not None  # noqa: S101
     assert state.analysis_result is not None  # noqa: S101
     report = build_report_data(

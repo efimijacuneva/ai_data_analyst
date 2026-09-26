@@ -2,7 +2,8 @@
 
 > **Status:** Structured logging, request IDs and health endpoints are **implemented** (Phase 1;
 > readiness covers object storage since Phase 3).
-> MLflow follows in Phase 7, Langfuse in Phase 8 and CloudWatch in Phase 12.
+> MLflow experiment tracking is implemented (Phase 7). Langfuse follows in Phase 8 and
+> CloudWatch in Phase 12.
 
 Three signals, each answering a different question:
 
@@ -45,6 +46,12 @@ Three signals, each answering a different question:
   keys and authorization headers. The `anthropic`, `openai`, `httpx`, `httpx2`, `httpcore` and
   `httpcore2` loggers are pinned to WARNING whatever `LOG_LEVEL` is, so SDK debug output (which
   includes request details) never reaches the logs.
+- ML (Phase 7): `ml_training_completed` (model id, dataset/version ids, task, selected
+  family, candidate/row/feature/warning counts, MLflow run id, duration),
+  `ml_prediction_completed` (model id, row count), `ml_training_timeout`,
+  `ml_training_process_died`, `ml_training_failed` (exception type only),
+  `mlflow_logging_failed` / `mlflow_download_failed` (exception type only). **Never logged:**
+  feature values, predictions, target values or MLflow error text.
 - Database errors: SQLAlchemy runs with `hide_parameters=True`, and PostgreSQL `DETAIL:` lines
   (which contain row values) are replaced with `[REDACTED]` in every formatted traceback.
 - Errors: full stack traces go to the logs (internal). Clients get only
@@ -97,9 +104,18 @@ optional in local development.
 
 ## 3. MLflow (Phase 7)
 
-See [ml-pipeline.md](ml-pipeline.md#4-mlflow-integration). The tracking server uses
-PostgreSQL (a separate database in the same local Postgres instance) as its backend store and
-S3 as its artifact store.
+Implemented: see [ml-pipeline.md](ml-pipeline.md#7-mlflow-adr-011). The local tracking
+server (Compose service `mlflow`, UI at `http://localhost:5000`) uses the `mlflow` database in
+the local PostgreSQL as its backend store and the S3 emulator (`s3://$AWS_S3_BUCKET/mlflow/`,
+proxied by the server) as its artifact store. Every training is one parent run (params, the
+selected model's train/validation/test metrics, baseline metrics, lineage tags: owner, dataset,
+version, workflow, model id, app and plan version) with one child run per candidate family,
+the model artifact and `ml_plan.json` / `evaluation.json`.
+
+**Why MLflow and Langfuse are separate:** MLflow answers "which model, trained on which data
+with which parameters, performs how well?"; Langfuse (Phase 8) answers "what did the agent and
+the LLM do, and what did it cost?". The workflow already carries the MLflow run id next to the
+LLM call records, so a Phase 8 trace can link to the run.
 
 ## 4. Health endpoints (Phase 1)
 

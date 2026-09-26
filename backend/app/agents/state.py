@@ -18,15 +18,17 @@ from app.agents.models import (
     WorkflowError,
 )
 from app.agents.report import ReportData
-from app.agents.visualization import VisualizationSpec
+from app.agents.visualization import MLVisualization, VisualizationSpec
 from app.llm.structured import LLMCallRecord
 from app.services.analysis.plan import AnalysisPlan
 from app.services.analysis.results import AnalysisResult
+from app.services.ml.plan import MLPlan
+from app.services.ml.results import MLTrainingResult
 
 MAX_QUESTION_LENGTH = 2000
 
-Route = Literal["analysis"]  # Phase 7 adds "ml"
-Intent = Literal["analysis", "unsupported"]
+Route = Literal["analysis", "ml"]
+Intent = Literal["analysis", "ml", "unsupported"]
 WorkflowStatus = Literal[
     "running", "succeeded", "planning_failed", "validation_failed", "execution_failed", "failed"
 ]
@@ -55,6 +57,10 @@ class WorkflowState(BaseModel):
     analysis_plan: AnalysisPlan | None = None
     validation_result: ValidationResult | None = None
     analysis_result: AnalysisResult | None = None
+    # ML route (Phase 7): validated plan, training/evaluation result, chart specs + data
+    ml_plan: MLPlan | None = None
+    ml_result: MLTrainingResult | None = None
+    ml_visualizations: list[MLVisualization] = Field(default_factory=list)
     visualization_spec: VisualizationSpec | None = None
     report_data: ReportData | None = None
 

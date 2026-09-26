@@ -5,8 +5,10 @@ Every tool has a typed input and output model. Security properties:
 * **Owner-bound.** Tools are constructed per request with the authenticated user's id;
   no tool input has a user field, so a planner can never choose whose data to read.
 * **No SQL, no code.** The execution tool accepts an ``AnalysisPlan`` only and runs it
-  through the Phase 4 ``AnalysisEngine`` (compiler + sandboxed DuckDB). Nothing here
-  imports DuckDB, pyarrow, storage or the compiler (enforced by an architecture test).
+  through the Phase 4 ``AnalysisEngine`` (compiler + sandboxed DuckDB); the ML training
+  tool accepts an ``MLPlan`` only and runs it through the Phase 7 ``MLService``
+  (allowlisted scikit-learn pipelines). Nothing here imports DuckDB, pyarrow, storage,
+  the compiler or scikit-learn (enforced by architecture tests).
 * **Bounded outputs.** Dataset context is metadata plus a few frequent values per column,
   never rows. Analysis results are capped by the engine's row/column limits.
 """
@@ -31,6 +33,9 @@ from app.services.analysis.results import AnalysisResult
 from app.services.analysis.service import AnalysisEngine
 from app.services.analysis.types import logical_type_from_arrow
 from app.services.datasets import DatasetService
+from app.services.ml.plan import MLPlan
+from app.services.ml.results import MLTrainingResult
+from app.services.ml.service import MLService
 
 # --- typed inputs -------------------------------------------------------------------------
 
@@ -48,6 +53,15 @@ class AnalysisExecutionInput(BaseModel):
     dataset_id: uuid.UUID
     version_id: uuid.UUID  # always pinned to the version the plan was validated against
     plan: AnalysisPlan
+
+
+class MLTrainingInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    dataset_id: uuid.UUID
+    version_id: uuid.UUID  # pinned to the version the plan was validated against
+    plan: MLPlan
+    workflow_id: uuid.UUID | None = None
 
 
 class VisualizationInput(BaseModel):
@@ -76,6 +90,10 @@ class DatasetContextTool(Protocol):
 
 class AnalysisExecutionTool(Protocol):
     def __call__(self, request: AnalysisExecutionInput) -> AnalysisResult: ...
+
+
+class MLTrainingTool(Protocol):
+    def __call__(self, request: MLTrainingInput) -> MLTrainingResult: ...
 
 
 # --- implementations over the existing services --------------------------------------------
@@ -173,6 +191,24 @@ def _column_context(name: str, dtype: str, stats: ColumnProfile | None) -> Colum
     )
 
 
+class ServiceMLTrainingTool:
+    name = "train_ml_models"
+    description = "Train, evaluate and track allowlisted models for a validated MLPlan."
+
+    def __init__(self, service: MLService, owner_id: uuid.UUID) -> None:
+        self._service = service
+        self._owner_id = owner_id
+
+    def __call__(self, request: MLTrainingInput) -> MLTrainingResult:
+        return self._service.train(
+            owner_id=self._owner_id,
+            dataset_id=request.dataset_id,
+            version_id=request.version_id,
+            plan=request.plan,
+            workflow_id=request.workflow_id,
+        )
+
+
 # --- tool catalogue (the schemas an LLM will see from Phase 6) -------------------------------
 
 
@@ -196,6 +232,12 @@ AGENT_TOOLS: tuple[ToolDefinition, ...] = (
         EngineAnalysisExecutionTool.description,
         AnalysisExecutionInput,
         AnalysisResult,
+    ),
+    ToolDefinition(
+        ServiceMLTrainingTool.name,
+        ServiceMLTrainingTool.description,
+        MLTrainingInput,
+        MLTrainingResult,
     ),
     ToolDefinition(
         "build_visualization_spec",

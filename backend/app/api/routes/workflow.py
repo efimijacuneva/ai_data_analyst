@@ -1,9 +1,10 @@
-"""Run the LangGraph analysis workflow synchronously (Phase 5/6 test/demo endpoint).
+"""Run the LangGraph workflow synchronously (Phase 5-7 test/demo endpoint).
 
 Not the product API: the persistent, asynchronous ``/api/v1/analyses`` resource
 arrives with the worker in Phase 9 and will run this same workflow. Routing, planning
 and the narrative use the configured LLM provider (LLM_PROVIDER; the default "fake"
 provider is an offline demo model that knows the registered example questions).
+Predictive questions take the ML route (Phase 7): MLPlan -> validation -> MLService.
 """
 
 import uuid
@@ -15,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.agents.models import StepRecord, ValidationResult
 from app.agents.report import ReportData
 from app.agents.state import MAX_QUESTION_LENGTH, WorkflowState, WorkflowStatus
-from app.agents.visualization import VisualizationSpec
+from app.agents.visualization import MLVisualization, VisualizationSpec
 from app.api.dependencies import AnalysisWorkflowDep, CurrentUser
 from app.core.errors import AppError
 from app.core.logging import request_id_var
@@ -23,6 +24,8 @@ from app.llm.structured import LLMCallRecord
 from app.schemas.errors import ErrorResponse
 from app.services.analysis.plan import AnalysisPlan
 from app.services.analysis.results import AnalysisResult
+from app.services.ml.plan import MLPlan
+from app.services.ml.results import MLTrainingResult
 
 router = APIRouter(prefix="/datasets", tags=["analysis workflow"])
 
@@ -38,11 +41,15 @@ class WorkflowRunResponse(BaseModel):
     workflow_id: uuid.UUID
     status: WorkflowStatus
     intent: str | None
+    route: str | None
     planner: str | None
     planning_attempts: int
     analysis_plan: AnalysisPlan | None
     validation: ValidationResult | None
     analysis_result: AnalysisResult | None
+    ml_plan: MLPlan | None
+    ml_result: MLTrainingResult | None
+    ml_visualizations: list[MLVisualization]
     visualization_spec: VisualizationSpec | None
     report_data: ReportData | None
     warnings: list[str]
@@ -69,6 +76,7 @@ class WorkflowFailedError(AppError):
                 "analysis_plan": (
                     state.analysis_plan.model_dump(mode="json") if state.analysis_plan else None
                 ),
+                "ml_plan": state.ml_plan.model_dump(mode="json") if state.ml_plan else None,
                 "steps": [step.model_dump() for step in state.steps],
                 "llm_calls": [call.model_dump() for call in state.llm_calls],
             }
@@ -82,12 +90,14 @@ def _error(description: str) -> dict[str, Any]:
 
 @router.post(
     "/{dataset_id}/workflow",
-    summary="Run the LangGraph analysis workflow (LLM planning, grounded report)",
+    summary="Run the LangGraph workflow (analysis or ML route, grounded report)",
     description=(
-        "question -> intent routing -> dataset context -> LLM planner (AnalysisPlan, never "
-        "SQL) -> validator (bounded repair) -> AnalysisEngine -> visualization spec -> report "
-        "data -> grounded narrative. With the default offline provider (LLM_PROVIDER=fake) "
-        "only registered example questions are understood (e.g. 'total revenue by category')."
+        "question -> intent routing -> dataset context -> analysis route: LLM planner "
+        "(AnalysisPlan, never SQL) -> validator (bounded repair) -> AnalysisEngine; or ML "
+        "route: LLM ML planner (MLPlan, never code) -> validator -> MLService (allowlisted "
+        "models, MLflow) -> visualization specs -> report data -> grounded narrative. With the "
+        "default offline provider (LLM_PROVIDER=fake) only registered example questions are "
+        "understood (e.g. 'total revenue by category', 'predict churn')."
     ),
     responses={
         401: _error("Not authenticated."),
@@ -122,11 +132,15 @@ def run_workflow(
         workflow_id=state.workflow_id,
         status=state.status,
         intent=state.intent,
+        route=state.route,
         planner=state.planner_name,
         planning_attempts=state.planning_attempts,
         analysis_plan=state.analysis_plan,
         validation=state.validation_result,
         analysis_result=state.analysis_result,
+        ml_plan=state.ml_plan,
+        ml_result=state.ml_result,
+        ml_visualizations=state.ml_visualizations,
         visualization_spec=state.visualization_spec,
         report_data=state.report_data,
         warnings=state.warnings,

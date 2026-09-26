@@ -11,13 +11,15 @@ For predictive questions ("Predict customer churn"), the platform trains and eva
 scikit-learn/XGBoost models, tracks them in MLflow, and reports the metrics. Every agent step
 and LLM call is traced in Langfuse.
 
-> **Project status:** Phases 1–6 are complete: backend foundation, authentication, dataset
+> **Project status:** Phases 1–7 are complete: backend foundation, authentication, dataset
 > management (validated CSV/XLSX upload, S3 via SeaweedFS locally, immutable versions, Parquet,
 > profiling), the **deterministic analytical engine** (AnalysisPlan DSL → compiler → sandboxed
-> DuckDB), the **LangGraph agent workflow**, and **LLM integration**: provider-agnostic
-> (Anthropic, OpenAI-compatible, offline fake) intent routing, structured `AnalysisPlan`
-> planning with bounded repair, and a grounding-checked narrative. ML (Phase 7) is next. See
-> [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md).
+> DuckDB), the **LangGraph agent workflow**, **LLM integration** (provider-agnostic routing,
+> structured planning with bounded repair, grounded narrative) and the **ML engine**:
+> classification and regression from a validated `MLPlan`, allowlisted scikit-learn pipelines
+> trained in an isolated, time/memory-limited process, honest train/validation/test
+> evaluation, MLflow tracking and pickle-free, owner-scoped models for inference. Langfuse
+> (Phase 8) is next. See [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md).
 
 ## Architecture at a glance
 
@@ -126,6 +128,7 @@ docker compose ps                # api and postgres should be "healthy"
 | http://localhost:8000/health | `{"status":"ok","version":"0.1.0"}` |
 | http://localhost:8000/ready | `{"status":"ready","checks":{"database":"ok","storage":"ok"}}` |
 | http://localhost:8000/docs | Swagger UI: register and log in under **auth**, then click **Authorize** |
+| http://localhost:5000 | MLflow UI (runs, metrics, model artifacts of every training; `MLFLOW_PORT`) |
 
 Authentication flow and curl examples: [docs/api.md](docs/api.md#3-authentication-phase-2).
 Upload a demo dataset (after logging in): see [docs/api.md](docs/api.md#4-datasets-phase-3) and
@@ -134,6 +137,11 @@ the files in [sample_data/](sample_data/). Query it with an AnalysisPlan:
 standard library: `python scripts/smoke_analysis_engine.py --base-url http://localhost:8000`.
 The agent workflow (no LLM key needed; the default `LLM_PROVIDER=fake` is an offline demo model
 that knows the registered example questions): `python scripts/smoke_agent_workflow.py --base-url http://localhost:8000`.
+
+Machine learning (no key needed): `python scripts/smoke_ml_workflow.py --base-url http://localhost:8000`
+trains a classifier and a regressor on `sample_data/churn.csv`, predicts with them, asks the
+workflow "predict churn" and shows the rejections; the runs appear in the MLflow UI. Details:
+[docs/ml-pipeline.md](docs/ml-pipeline.md).
 
 **Using a real LLM (optional, costs provider credits).** Put the provider settings in your local
 `.env` only (it is git-ignored; never commit a key), then restart the API:

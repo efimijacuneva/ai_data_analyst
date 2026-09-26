@@ -14,7 +14,10 @@ checker verifies generated text against *that same payload*:
 * **categories** - quoted strings, and capitalised words that do not start a sentence,
   must occur in the facts' vocabulary (every string in the payload).
 * **unsupported claims** - causal, predictive, correlational and prescriptive phrasing
-  is rejected: the engine computes descriptive results only.
+  is rejected: the engine computes descriptive results only. For an ML report
+  (Phase 7) the verb family "predict..." is allowed, because describing what a
+  trained model predicts is the fact being reported; causal, future-tense ("will"),
+  correlational and prescriptive claims stay forbidden.
 
 Limitations (documented in docs/agents.md): the checker is lexical. It cannot tell
 whether a correct number is attributed to the right category, it does not check
@@ -72,7 +75,11 @@ _UNSUPPORTED_CLAIMS = re.compile(
 
 def report_facts(report: ReportData) -> dict[str, Any]:
     """Everything the report writer may use - and nothing else (no rows beyond the preview)."""
+    if report.ml is not None:
+        return _ml_facts(report)
     result = report.result
+    assert result is not None  # noqa: S101 - analysis reports always carry a result
+    assert report.plan is not None  # noqa: S101
     return {
         "question": report.question,
         "dataset": {
@@ -88,6 +95,27 @@ def report_facts(report: ReportData) -> dict[str, Any]:
             "truncated": result.truncated,
             "rows": result.preview_rows,
         },
+        "key_metrics": [m.model_dump(mode="json", exclude_none=True) for m in report.key_metrics],
+        "visualization": (
+            {"chart_type": report.visualization.chart_type, "title": report.visualization.title}
+            if report.visualization
+            else None
+        ),
+        "warnings": report.warnings,
+    }
+
+
+def _ml_facts(report: ReportData) -> dict[str, Any]:
+    """ML facts: the evaluation summary only (no rows, no model internals, no ids)."""
+    assert report.ml is not None  # noqa: S101
+    return {
+        "question": report.question,
+        "dataset": {
+            "name": report.dataset.dataset_name,
+            "row_count": report.dataset.row_count,
+            "column_count": report.dataset.column_count,
+        },
+        "ml": report.ml.model_dump(mode="json"),
         "key_metrics": [m.model_dump(mode="json", exclude_none=True) for m in report.key_metrics],
         "visualization": (
             {"chart_type": report.visualization.chart_type, "title": report.visualization.title}
@@ -179,14 +207,18 @@ def _number_matches(number: _Number, facts: Iterable[float]) -> bool:
     return False
 
 
-def check_grounding(texts: Iterable[str], vocabulary: FactVocabulary) -> list[GroundingIssue]:
+def check_grounding(
+    texts: Iterable[str], vocabulary: FactVocabulary, *, allow_predictive: bool = False
+) -> list[GroundingIssue]:
     issues: list[GroundingIssue] = []
     for text in texts:
-        issues.extend(_check_text(text, vocabulary))
+        issues.extend(_check_text(text, vocabulary, allow_predictive))
     return issues[:MAX_ISSUES]
 
 
-def _check_text(text: str, vocabulary: FactVocabulary) -> Iterator[GroundingIssue]:
+def _check_text(
+    text: str, vocabulary: FactVocabulary, allow_predictive: bool
+) -> Iterator[GroundingIssue]:
     for match in _DATE.finditer(text):
         written = match.group(0).replace(" ", "T")
         if not any(date.startswith(written) for date in vocabulary.dates):
@@ -216,6 +248,8 @@ def _check_text(text: str, vocabulary: FactVocabulary) -> Iterator[GroundingIssu
         yield _issue("category", word, "This name does not appear in the analysis result.")
 
     for match in _UNSUPPORTED_CLAIMS.finditer(text):
+        if allow_predictive and match.group(0).lower().startswith("predict"):
+            continue
         yield _issue(
             "unsupported_claim",
             match.group(0),

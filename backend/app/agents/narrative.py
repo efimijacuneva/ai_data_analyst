@@ -13,7 +13,13 @@ from typing import Any, Protocol
 
 from app.agents.grounding import FactVocabulary, check_grounding, report_facts
 from app.agents.outputs import MAX_KEY_POINTS, MAX_POINT_LENGTH, NarrativeOutput
-from app.agents.prompts import REPORT_PROMPT_VERSION, REPORT_SYSTEM_PROMPT, report_user_message
+from app.agents.prompts import (
+    ML_REPORT_PROMPT_VERSION,
+    ML_REPORT_SYSTEM_PROMPT,
+    REPORT_PROMPT_VERSION,
+    REPORT_SYSTEM_PROMPT,
+    report_user_message,
+)
 from app.agents.report import GroundingIssue, ReportData, ReportNarrative
 from app.llm.base import LLMProvider, StructuredRequest
 from app.llm.schema import provider_json_schema
@@ -70,11 +76,21 @@ def fact_only_narrative(
 
 def fact_only_output(facts: dict[str, Any]) -> NarrativeOutput:
     """Sentences built only from values in ``facts`` (also used by the offline demo model)."""
-    result = facts["result"]
-    rows = result["row_count"]
-    summary = f"The analysis returned {format_value(rows)} {'row' if rows == 1 else 'rows'}."
-    if result["truncated"]:
-        summary += " The result was limited to the plan's top-N rows."
+    if "ml" in facts:
+        ml = facts["ml"]
+        count = ml["candidate_count"]
+        summary = (
+            f"The engine compared {format_value(count)} candidate model "
+            f"{'family' if count == 1 else 'families'} for {ml['task_type']} of "
+            f"{ml['target_column']} on {format_value(ml['rows_used'])} rows and selected "
+            f"{ml['selected_family']} by the {ml['selection_rule'].split(';')[0]}."
+        )
+    else:
+        result = facts["result"]
+        rows = result["row_count"]
+        summary = f"The analysis returned {format_value(rows)} {'row' if rows == 1 else 'rows'}."
+        if result["truncated"]:
+            summary += " The result was limited to the plan's top-N rows."
     key_points = [_metric_sentence(m) for m in facts["key_metrics"]][:MAX_KEY_POINTS]
     caveats = [w[:MAX_POINT_LENGTH] for w in facts["warnings"] if w][:3]
     return NarrativeOutput(summary=summary, key_points=key_points, caveats=caveats)
@@ -122,22 +138,25 @@ class LLMReportWriter:
     def write(self, report: ReportData) -> ReportNarrative:
         facts = report_facts(report)
         vocabulary = FactVocabulary.from_facts(facts)
+        is_ml = report.kind == "ml"
+        system = ML_REPORT_SYSTEM_PROMPT if is_ml else REPORT_SYSTEM_PROMPT
+        version = ML_REPORT_PROMPT_VERSION if is_ml else REPORT_PROMPT_VERSION
         issues: list[GroundingIssue] = []
         for attempt in range(1, MAX_NARRATIVE_ATTEMPTS + 1):
             feedback = [f"{issue.kind}: {issue.text!r} - {issue.message}" for issue in issues]
             request = StructuredRequest(
                 task="report",
-                system=REPORT_SYSTEM_PROMPT,
+                system=system,
                 user=report_user_message(facts, feedback),
                 schema_name="report_narrative",
                 json_schema=narrative_schema(),
                 max_output_tokens=self._max_output_tokens,
-                prompt_version=REPORT_PROMPT_VERSION,
+                prompt_version=version,
             )
             output = generate(
                 self._provider, request, NarrativeOutput, attempt=attempt, recorder=self._recorder
             ).value
-            issues = check_grounding(output.texts(), vocabulary)
+            issues = check_grounding(output.texts(), vocabulary, allow_predictive=is_ml)
             if not issues:
                 return ReportNarrative(
                     summary=output.summary,

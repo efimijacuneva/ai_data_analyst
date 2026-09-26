@@ -17,12 +17,17 @@ from sqlalchemy.orm import Session
 
 from app.agents.demo import demo_responder
 from app.agents.graph import RECURSION_LIMIT, CompiledWorkflow, default_graph
+from app.agents.ml_planner import LLMMLPlanner, MLPlanner
 from app.agents.narrative import FactOnlyReportWriter, LLMReportWriter, ReportWriter
 from app.agents.nodes import WorkflowContext
 from app.agents.planner import LLMPlanner, Planner, demo_planner
 from app.agents.routing import IntentRouter, LLMIntentRouter, StaticIntentRouter
 from app.agents.state import WorkflowState
-from app.agents.tools import EngineAnalysisExecutionTool, ServiceDatasetContextTool
+from app.agents.tools import (
+    EngineAnalysisExecutionTool,
+    ServiceDatasetContextTool,
+    ServiceMLTrainingTool,
+)
 from app.core.config import Settings
 from app.core.logging import bind_context
 from app.llm.base import LLMProvider
@@ -32,6 +37,9 @@ from app.services.analysis.errors import PlanIssue
 from app.services.analysis.plan import AnalysisPlan
 from app.services.analysis.service import AnalysisEngine, validate_plan
 from app.services.datasets import DatasetService
+from app.services.ml.service import MLService
+from app.services.ml.tracking import ExperimentTracker
+from app.services.ml.validation import MLLimits
 from app.services.storage.base import ObjectStorage
 
 logger = logging.getLogger(__name__)
@@ -43,6 +51,7 @@ class AgentComponents:
     router: IntentRouter
     report_writer: ReportWriter
     llm_calls: LLMCallRecorder
+    ml_planner: MLPlanner | None = None  # None: no LLM, so no ML route
 
 
 def build_agent_components(
@@ -50,9 +59,10 @@ def build_agent_components(
 ) -> AgentComponents:
     """Select planner/router/report writer from settings (the only place that does).
 
-    ``AGENT_PLANNER=deterministic`` uses no model at all. Otherwise one provider
-    (built by app.llm.factory from LLM_PROVIDER; the offline demo responder backs the
-    fake provider) serves routing, planning and, if enabled, the narrative.
+    ``AGENT_PLANNER=deterministic`` uses no model at all (and so has no ML route). Otherwise
+    one provider (built by app.llm.factory from LLM_PROVIDER; the offline demo responder
+    backs the fake provider) serves routing, analysis and ML planning and, if enabled,
+    the narrative.
     """
     recorder = LLMCallRecorder()
     if settings.agent_planner == "deterministic":
@@ -73,6 +83,12 @@ def build_agent_components(
             else FactOnlyReportWriter()
         ),
         llm_calls=recorder,
+        ml_planner=LLMMLPlanner(
+            llm,
+            limits=MLLimits.from_settings(settings),
+            max_output_tokens=tokens,
+            recorder=recorder,
+        ),
     )
 
 
@@ -83,6 +99,7 @@ def create_workflow_context(
     settings: Settings,
     owner_id: uuid.UUID,
     provider: LLMProvider | None = None,
+    ml_tracker: ExperimentTracker | None = None,
 ) -> WorkflowContext:
     def schema_validator(
         plan: AnalysisPlan, column_schema: list[dict[str, str]]
@@ -103,6 +120,11 @@ def create_workflow_context(
         router=components.router,
         report_writer=components.report_writer,
         llm_calls=components.llm_calls,
+        ml_planner=components.ml_planner,
+        ml_training_tool=ServiceMLTrainingTool(
+            MLService(session, storage, settings, tracker=ml_tracker), owner_id
+        ),
+        ml_limits=MLLimits.from_settings(settings),
     )
 
 
@@ -145,6 +167,7 @@ class AnalysisWorkflow:
                 "planner": final.planner_name,
                 "planning_attempts": final.planning_attempts,
                 "intent": final.intent,
+                "route": final.route,
                 "llm_calls": len(final.llm_calls),
                 "llm_usage_total": sum(c.usage.total or 0 for c in final.llm_calls),
                 "nodes": len(final.steps),

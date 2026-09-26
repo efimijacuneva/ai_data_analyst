@@ -28,6 +28,7 @@ from app.db.database import Database
 from app.llm.base import LLMProvider
 from app.llm.factory import build_llm_provider
 from app.schemas.errors import ErrorResponse
+from app.services.ml.tracking import ExperimentTracker, build_tracker
 from app.services.storage.base import ObjectStorage
 from app.services.storage.s3 import S3ObjectStorage
 
@@ -55,6 +56,7 @@ def create_app(
     database: Database | None = None,
     storage: ObjectStorage | None = None,
     llm_provider: LLMProvider | None = None,
+    ml_tracker: ExperimentTracker | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level, settings.log_format)
@@ -64,6 +66,10 @@ def create_app(
     # call; the fake provider needs no key, so a key-less start always works.
     if llm_provider is None and settings.agent_planner == "llm":
         llm_provider = build_llm_provider(settings, fake_responder=demo_responder)
+    # One MLflow client per process; creating it makes no network call. Unset
+    # MLFLOW_TRACKING_URI = ML endpoints answer 503 ML_TRACKING_NOT_CONFIGURED.
+    if ml_tracker is None:
+        ml_tracker = build_tracker(settings)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -75,6 +81,7 @@ def create_app(
                 "agent_planner": settings.agent_planner,
                 "llm_provider": llm_provider.name if llm_provider else None,
                 "llm_model": llm_provider.model if llm_provider else None,
+                "ml_tracking": "mlflow" if ml_tracker is not None else "disabled",
             },
         )
         yield
@@ -92,6 +99,7 @@ def create_app(
     app.state.database = db
     app.state.storage = object_storage
     app.state.llm_provider = llm_provider
+    app.state.ml_tracker = ml_tracker
 
     register_exception_handlers(app)
 

@@ -118,7 +118,7 @@ def test_total_revenue_by_category(
         ("route", "ok", "fake"), ("plan", "ok", "fake"), ("report", "ok", "fake"),
     ]  # fmt: skip
     assert all(c["usage"]["total"] > 0 and c["latency_ms"] >= 0 for c in calls)
-    assert {c["prompt_version"] for c in calls} == {"router-v1", "planner-v1", "report-v1"}
+    assert {c["prompt_version"] for c in calls} == {"router-v2", "planner-v1", "report-v1"}
 
 
 def test_monthly_revenue_trend_is_a_line_chart(

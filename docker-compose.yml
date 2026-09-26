@@ -55,6 +55,19 @@ x-backend-environment: &backend-environment
   LLM_TEMPERATURE: ${LLM_TEMPERATURE:-}
   LLM_EFFORT: ${LLM_EFFORT:-}
   LLM_OPENAI_RESPONSE_FORMAT: ${LLM_OPENAI_RESPONSE_FORMAT:-json_schema}
+  # ML engine (Phase 7). Tracking goes to the local MLflow server below; the API needs
+  # no S3 credentials for it (the server proxies artifacts).
+  MLFLOW_TRACKING_URI: http://mlflow:5000
+  MLFLOW_EXPERIMENT_NAME: ${MLFLOW_EXPERIMENT_NAME:-ai-data-analyst}
+  ML_MAX_ROWS: ${ML_MAX_ROWS:-50000}
+  ML_MAX_FEATURES: ${ML_MAX_FEATURES:-50}
+  ML_MAX_CANDIDATES: ${ML_MAX_CANDIDATES:-3}
+  ML_MAX_CATEGORIES: ${ML_MAX_CATEGORIES:-50}
+  ML_TRAIN_TIMEOUT_SECONDS: ${ML_TRAIN_TIMEOUT_SECONDS:-120}
+  ML_MAX_MEMORY_MB: ${ML_MAX_MEMORY_MB:-2048}
+  ML_MAX_MODEL_MB: ${ML_MAX_MODEL_MB:-50}
+  ML_THREADS: ${ML_THREADS:-2}
+  ML_RANDOM_SEED: ${ML_RANDOM_SEED:-42}
   # langchain-core (a LangGraph dependency) ships the LangSmith client; keep its
   # third-party tracing off. LLM/agent observability is Langfuse (Phase 8).
   LANGSMITH_TRACING: "false"
@@ -125,6 +138,36 @@ services:
       s3:
         condition: service_healthy
     restart: "no"
+
+  # Local MLflow tracking server (ADR-011): run metadata in the "mlflow" Postgres
+  # database, artifacts in the S3 emulator under s3://$AWS_S3_BUCKET/mlflow/, served to
+  # clients through the server (--serve-artifacts). UI: http://localhost:${MLFLOW_PORT}.
+  # No authentication: bound to 127.0.0.1 and the compose network only (local dev).
+  mlflow:
+    build: ./infrastructure/docker/mlflow
+    image: ai-data-analyst-mlflow:dev
+    environment:
+      MLFLOW_BACKEND_STORE_URI: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/mlflow
+      MLFLOW_SERVE_ARTIFACTS: "true"
+      MLFLOW_ARTIFACTS_DESTINATION: s3://${AWS_S3_BUCKET:?set AWS_S3_BUCKET in .env}/mlflow
+      MLFLOW_HOST: 0.0.0.0
+      MLFLOW_PORT: "5000"
+      MLFLOW_WORKERS: "1"
+      # Host-header allowlist (DNS-rebinding protection): the compose name and localhost.
+      MLFLOW_SERVER_ALLOWED_HOSTS: mlflow,mlflow:5000,localhost,localhost:*,127.0.0.1,127.0.0.1:*
+      MLFLOW_S3_ENDPOINT_URL: http://s3:8333
+      MLFLOW_BOTO_CLIENT_ADDRESSING_STYLE: path
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:?set AWS_ACCESS_KEY_ID in .env}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:?set AWS_SECRET_ACCESS_KEY in .env}
+      AWS_DEFAULT_REGION: ${AWS_REGION:-eu-central-1}
+    ports:
+      - "127.0.0.1:${MLFLOW_PORT:-5000}:5000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      storage-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
 
   api:
     build: *backend-build

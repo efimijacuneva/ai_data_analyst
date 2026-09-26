@@ -8,7 +8,7 @@ parsing and validation happen once, provider-independently, in ``structured.py``
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
-LLMTask = Literal["route", "plan", "report"]
+LLMTask = Literal["route", "plan", "ml_plan", "report"]
 StopReason = Literal["complete", "max_tokens", "refused", "other"]
 
 

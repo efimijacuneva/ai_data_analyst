@@ -41,7 +41,7 @@ LLM_FACING = sorted(
         *(
             APP_DIR / "agents" / name
             for name in (
-                "prompts.py", "routing.py", "planner.py", "narrative.py",
+                "prompts.py", "routing.py", "planner.py", "ml_planner.py", "narrative.py",
                 "grounding.py", "demo.py", "outputs.py",
             )
         ),
@@ -52,6 +52,8 @@ FORBIDDEN_FOR_LLM_CODE = (
     "os", "shutil", "pathlib", "socket", "app.db", "app.services.storage",
     "app.services.datasets", "app.services.analysis.compiler",
     "app.services.analysis.executor", "app.services.analysis.service", "app.core.security",
+    "sklearn", "skops", "mlflow", "joblib", "app.services.ml.service", "app.services.ml.training",
+    "app.services.ml.tracking", "app.services.ml.artifacts", "app.services.ml.estimators",
 )  # fmt: skip
 
 

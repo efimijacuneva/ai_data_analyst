@@ -23,7 +23,7 @@
 | Integration | `backend/tests/integration/` | Postgres, S3 emulator, Redis | repositories + migrations, upload to storage, DuckDB execution on Parquet, MLflow logging, Celery task with eager + real broker |
 | API | `backend/tests/api/` | Postgres (via the app) | HTTP contracts, status codes, error format, auth failures, cross-user authorization (404) |
 | Agent / LLM | `backend/tests/unit/test_agent_*.py`, `test_llm_*.py`, `test_grounding.py` | fake LLM provider, mocked HTTP transport | intent routing, planning and bounded repair, provider errors, structured-output parsing, schema derivation, grounding and fallback, prompt injection, architecture invariants |
-| ML | `backend/tests/integration/ml/` | MLflow (local file or server) | pipeline trains, no leakage (preprocessing inside pipeline), metrics and model actually logged and loadable |
+| ML | `backend/tests/unit/test_ml_*.py`, `test_agent_ml.py`, `backend/tests/api/test_ml_models.py` | nothing / Postgres + S3 emulator; MLflow via a temporary SQLite store or an in-memory fake | plan validation, preparation rules, deterministic training, no leakage (preprocessing fitted on train only), metrics, isolation limits, MLflow run/params/metrics/tags/artifacts, pickle-free loading, ownership |
 | Frontend | `frontend/` | Node (in Docker) | typecheck, build, key component tests |
 | E2E smoke | `scripts/` | full compose stack | Scenarios A/B/C from the README |
 
@@ -65,8 +65,46 @@ make check         # lint + typecheck + tests
 These run `docker compose run --rm api pytest --cov` inside the dev image. `TEST_DATABASE_URL`
 is injected by Compose.
 
-Current suite (Phase 6): **809 tests** (unit 645, API 132, integration 32), 98.6% branch
-coverage (reported as 99%). Phase 6 added 231:
+Current suite (Phase 7): **1128 tests** (unit 930, API 166, integration 32), 99.0% branch
+coverage. Phase 7 added 319, all on deterministic synthetic data or the sample CSVs, none
+needing MLflow infrastructure:
+
+- `test_ml_plan.py` (53): MLPlan structure (versioned defaults, policy order, class-name /
+  import / code injection, extra fields, pathological splits, strict types, metric/task
+  mismatch) and schema-aware validation (unknown and traversal-looking columns, types,
+  identifiers, cardinality, missingness, classes, limits).
+- `test_ml_preparation.py` (24): normalisation shared with inference, the invalid-target rule,
+  every hard failure (too few rows, single/too many/tiny classes, constant target, target
+  copy, high cardinality, mostly missing, matrix size) and warning.
+- `test_ml_training.py` (26): registry = allowlist, fixed hyperparameters, candidate training
+  and validation-based selection, beating the baseline, stratified 70/15/15 split,
+  **determinism** (same seed = same metrics), **no leakage** (fitted imputer/scaler statistics
+  equal the training split's), unknown categories and missing values at prediction time,
+  regression, warnings (duplicates across splits, unseen categories, overfitting,
+  near-perfect, convergence), undefined metrics as `null`.
+- `test_ml_artifacts_tracking.py` (21): skops artifact without pickle or data rows, hash
+  verification, tampered/missing/untrusted-type/non-pipeline artifacts refused, size limit;
+  the **real MLflow client** on a temporary SQLite store (run, params incl. truncation,
+  metrics, tags, nested candidate runs, artifacts, download and verified reload); mocked
+  MLflow failures (safe errors, run marked failed); process isolation (same result as inline,
+  **timeout kill**, **memory limit**, crash, error reporting without tracebacks).
+- `test_agent_ml.py` (28): the ML route through the graph (planner request versioned and
+  identifier-free, repair of invalid and unusable plans, class-name injection never reaching
+  training, exhaustion, `cannot_plan`, provider failure, ML unavailable, every execution
+  failure class, the trainer's own guard, ML narrative grounding and fallback, hostile column
+  names, routing tables, topology, chart specs, demo model).
+- `test_ml_architecture.py` (127): ML libraries confined to `app/services/ml`, the agent layer
+  never trains directly, no pickle-family loaders or dynamic code anywhere, one verified model
+  loader, no MLflow fluent API, closed LLM-producible structures, closed registry, owner-scoped
+  repository reads, no network/storage in the training modules.
+- `test_ml_models.py` (34, API, real Postgres + S3 emulator): training and evaluation over
+  HTTP, what MLflow receives (no secrets or rows), version pinning, invalid plans and bodies,
+  unusable data, row limit, MLflow not configured / failing (no model stored), model reads,
+  immutable rows, structured deterministic predictions, prediction schema errors, tampered and
+  unavailable artifacts, the model cache, **cross-user denial** for train/read/predict/list,
+  the ML route of the workflow end to end.
+
+Phase 6 (809 tests, 98.6%) added 231:
 
 - `test_llm_providers.py` (37): Anthropic and OpenAI-compatible providers through the real SDKs
   over a mock transport: request shape (system prompt caching, `output_config`/`response_format`,

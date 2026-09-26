@@ -164,3 +164,24 @@ def test_bucket_is_required(required_env: pytest.MonkeyPatch) -> None:
 
     with pytest.raises(ValidationError, match="aws_s3_bucket"):
         Settings()
+
+
+def test_ml_settings_defaults_and_bounds() -> None:
+    settings = _validate()
+
+    assert settings.mlflow_tracking_uri is None  # ML disabled unless configured
+    assert (settings.ml_max_rows, settings.ml_max_features, settings.ml_max_candidates) == (
+        50_000, 50, 3,
+    )  # fmt: skip
+    assert (settings.ml_train_timeout_seconds, settings.ml_random_seed) == (120, 42)
+    assert settings.ml_isolation == "process"
+    assert _validate(mlflow_tracking_uri="  ").mlflow_tracking_uri is None
+    for field, value in (
+        ("ml_max_candidates", 4),
+        ("ml_max_rows", 10),
+        ("ml_train_timeout_seconds", 0),
+        ("ml_isolation", "thread"),
+        ("ml_random_seed", -1),
+    ):
+        with pytest.raises(ValidationError):
+            _validate(**{field: value})

@@ -38,7 +38,9 @@
 | 17 | Over-privileged cloud access | IAM roles scoped to a single bucket, repositories and parameters. OIDC for CI. No long-lived keys | 12–14 |
 | 18 | Public data exposure | Locally: the emulator requires signed requests (credentials are mandatory in Compose; anonymous access is tested to return 403). API responses never include object keys. AWS: S3 Block Public Access, SSE, IAM role scoped to the bucket, short-lived presigned URLs | 3, 12 |
 | 19 | Vulnerable dependencies / images | Pinned lockfile, slim base images, non-root containers, ECR scan on push, dependency audit in CI | 1, 13 |
-| 20 | Model deserialization | Models are loaded only from our own MLflow store, never from user uploads | 7 |
+| 20 | Model deserialization | ✅ *Phase 7:* models are loaded only from our own MLflow store (never uploaded), in **skops** format (no pickle anywhere in the application, enforced by an architecture test), after checking the file's SHA-256 against the owner-scoped `ml_models` row, with an explicit allowlist of trusted types; a crafted artifact referencing `os.system` is refused even with a matching hash (tested) | 7 |
+| 22 | **LLM-driven code or resource abuse in ML** | ✅ *Phase 7:* the model only produces an `MLPlan` (enums and column names; no code, class names, imports, hyperparameters or paths, tested over the model tree); `MODEL_REGISTRY` maps enums to classes (no lookup by name); training runs in a separate process killed after `ML_TRAIN_TIMEOUT_SECONDS` with `RLIMIT_DATA` = `ML_MAX_MEMORY_MB`, plus row/feature/candidate/category/matrix/model-size limits; the training process has no network, database or storage access | 7 |
+| 23 | Cross-user model access | ✅ *Phase 7:* every `ml_models` read takes `owner_id` (architecture test over the repository); foreign models and datasets return 404 for read, predict and train (tested); MLflow never decides access; rows are immutable (trigger) | 7 |
 
 ## 3. Secrets handling rules
 
@@ -50,6 +52,10 @@
   (the server reads it from `.env`).
 - `LLM_API_KEY` exists only in the local `.env`; `docker-compose.yml` passes it through by
   variable reference and `.env.example` leaves it empty.
+- MLflow (Phase 7): the API needs only `MLFLOW_TRACKING_URI`; the S3 emulator keys are given
+  to the MLflow server only, and its database password is passed as an environment variable
+  (never on the command line). Nothing sent to MLflow contains keys, passwords, tokens,
+  prompts, LLM output or dataset rows (tested against the tracking request).
 - The app refuses to start in `production` if `JWT_SECRET` is missing or too short (Phase 1/2).
 
 ## 4. Security review log
@@ -74,6 +80,9 @@
 | Prompts and dataset-derived context are sent to the configured LLM provider | Needed for planning; bounded to schema, profile statistics and ≤ 5 short frequent values per column, never rows or identifiers | Choose a provider/data-processing agreement fit for the data; `AGENT_PLANNER=deterministic` sends nothing |
 | The grounding check is lexical (English phrase lists, cannot verify number↔category attribution) | Deterministic and testable; failure mode is the fact-only narrative | Phase 8 evaluation scores |
 | No per-user LLM budget or rate limit | Single-tenant demo scale | Phase 11 (with login rate limiting) |
+| Local MLflow server has no authentication | Bound to 127.0.0.1 and the Compose network; host-header allowlist | Phase 12 (auth / private network on AWS) |
+| MLflow runs and artifacts are not deleted with their dataset | The app row cascades; MLflow cleanup needs its own job | Phase 11 hardening |
+| Training is synchronous inside the API request (separate killable process) | No worker yet | Phase 9 (Celery, same limits) |
 
 ### Phase 3 review (2026-09-25)
 
@@ -117,3 +126,16 @@
 | A schema derived for constrained decoding could silently become recursive for mutually recursive models | derivation refuses mutual recursion and recursive fields without an alternative (tests); the strict Pydantic model stays the boundary |
 | A truncated answer gave the repair attempt no feedback | truncation now yields an `output_too_long` issue for the repair prompt (test) |
 | Workflow and LLM logs (live scan) | contain call metadata only; no question text, prompt, completion, result value or token |
+
+### Phase 7 review (2026-09-26)
+
+| Finding | Fix |
+|---|---|
+| MLflow's recommended save path (pickle/cloudpickle) makes loading equivalent to running code | skops serialisation, our own trusted-types allowlist, SHA-256 verification before loading, `Pipeline` type check; architecture test forbids pickle-family loaders |
+| `mlflow.sklearn.save_model` inspects the environment (runs `uv export` in a uv project) and can store an input example with dataset rows | explicit pinned requirements; no input example (signature only) |
+| The MLflow fluent API keeps a process-global active run (unsafe under concurrent requests) | the explicit `MlflowClient` only (architecture test) |
+| OpenBLAS sized its thread pool to the host's 20 CPUs and could not start threads under the training memory limit | native pools capped with threadpoolctl before `RLIMIT_DATA` applies; joblib threading backend in the daemonic training process |
+| The official MLflow image runs as root and lacks the PostgreSQL/S3 drivers | a thin local image adds pinned drivers and runs as a non-root user; credentials via environment only |
+| A new transitive dependency (`cryptography`, via MLflow) tightened PyJWT's key typing | the `alg=none` test now passes `key=""` (PyJWT's "no key"), behaviour unchanged |
+| MLflow 3 enables anonymous usage telemetry to its maintainers by default (it wrote an installation id into the bind-mounted `backend/.config/` during development runs) | `MLFLOW_DISABLE_TELEMETRY=true` and `DO_NOT_TRACK=true` in both images (API and MLflow server); verified `is_telemetry_disabled()`; the generated file was removed |
+| API and MLflow logs (live scan) | metadata only; no feature values, predictions, tokens or passwords |

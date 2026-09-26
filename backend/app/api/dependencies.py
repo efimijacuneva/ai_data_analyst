@@ -17,6 +17,8 @@ from app.llm.base import LLMProvider
 from app.services.analysis.service import AnalysisEngine
 from app.services.auth import AuthService
 from app.services.datasets import DatasetService
+from app.services.ml.service import MLService
+from app.services.ml.tracking import ExperimentTracker
 from app.services.storage.base import ObjectStorage
 
 
@@ -30,6 +32,10 @@ def get_database(request: Request) -> Database:
 
 def get_storage(request: Request) -> ObjectStorage:
     return cast(ObjectStorage, request.app.state.storage)
+
+
+def get_ml_tracker(request: Request) -> ExperimentTracker | None:
+    return cast(ExperimentTracker | None, request.app.state.ml_tracker)
 
 
 def get_llm_provider(request: Request) -> LLMProvider | None:
@@ -97,6 +103,16 @@ def get_analysis_engine(
 
 
 AnalysisEngineDep = Annotated[AnalysisEngine, Depends(get_analysis_engine)]
+MLTrackerDep = Annotated[ExperimentTracker | None, Depends(get_ml_tracker)]
+
+
+def get_ml_service(
+    session: DbSessionDep, storage: StorageDep, settings: SettingsDep, tracker: MLTrackerDep
+) -> MLService:
+    return MLService(session, storage, settings, tracker=tracker)
+
+
+MLServiceDep = Annotated[MLService, Depends(get_ml_service)]
 
 
 def get_analysis_workflow(
@@ -105,6 +121,7 @@ def get_analysis_workflow(
     settings: SettingsDep,
     user: CurrentUser,
     provider: Annotated[LLMProvider | None, Depends(get_llm_provider)],
+    tracker: MLTrackerDep,
 ) -> AnalysisWorkflow:
     # Tools are bound to the authenticated user here; nothing downstream can change it.
     return AnalysisWorkflow(
@@ -114,6 +131,7 @@ def get_analysis_workflow(
             settings=settings,
             owner_id=user.id,
             provider=provider,
+            ml_tracker=tracker,
         )
     )
 

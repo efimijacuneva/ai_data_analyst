@@ -12,8 +12,10 @@ dependencies = [
     "email-validator>=2.2",
     "fastapi>=0.115",
     "langgraph>=1.0",
+    "mlflow-skinny>=3.10",
     "openai>=2.0",
     "openpyxl>=3.1",
+    "pandas>=2.2",
     "psycopg[binary]>=3.2",
     "pwdlib[argon2]>=0.2",
     "pyarrow>=18",
@@ -21,6 +23,8 @@ dependencies = [
     "pydantic-settings>=2.7",
     "pyjwt>=2.10",
     "python-multipart>=0.0.20",
+    "scikit-learn>=1.6",
+    "skops>=0.11",
     "sqlalchemy>=2.0.36",
     "uvicorn[standard]>=0.32",
 ]
@@ -31,6 +35,7 @@ dev = [
     "httpx2>=2.13",
     "hypothesis>=6.100",
     "mypy>=1.13",
+    "pandas-stubs>=2.2",
     "pytest>=8.3",
     "pytest-cov>=6.0",
     "ruff>=0.8",
@@ -89,6 +94,11 @@ files = ["app", "migrations", "tests"]
 module = ["pyarrow", "pyarrow.*"]
 ignore_missing_imports = true
 
+# scikit-learn, skops and MLflow ship no (complete) type information; their values are Any.
+[[tool.mypy.overrides]]
+module = ["sklearn", "sklearn.*", "skops", "skops.*", "mlflow", "mlflow.*", "threadpoolctl", "joblib"]
+ignore_missing_imports = true
+
 [tool.pydantic-mypy]
 init_forbid_extra = true
 init_typed = true
@@ -104,7 +114,11 @@ addopts = "-ra --strict-markers --strict-config"
 markers = [
     "integration: needs a real PostgreSQL test database (TEST_DATABASE_URL)",
 ]
-filterwarnings = ["error"]
+filterwarnings = [
+    "error",
+    # Emitted by MLflow's own import (its internal ResponsesAgent type hints), not by our code.
+    "ignore:.*Any type hint is inferred as AnyType:UserWarning",
+]
 
 [tool.coverage.run]
 source = ["app"]

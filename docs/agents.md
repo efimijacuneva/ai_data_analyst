@@ -1,9 +1,10 @@
 # Agent Orchestration (LangGraph) and LLM Reasoning
 
-> **Status:** The graph was built in Phase 5. Phase 6 adds the LLM layer: provider-agnostic
+> **Status:** The graph was built in Phase 5. Phase 6 added the LLM layer: provider-agnostic
 > intent routing, structured planning with bounded repair, and a grounding-checked narrative.
-> Phase 7 adds the ML route. Code: `backend/app/agents/` (graph, nodes, prompts, planners,
-> grounding) and `backend/app/llm/` (provider abstraction, providers, structured output).
+> Phase 7 added the **ML route** (`ml_planner` → `ml_validator` → `ml_trainer`, see
+> [ml-pipeline.md](ml-pipeline.md)). Code: `backend/app/agents/` (graph, nodes, prompts,
+> planners, grounding) and `backend/app/llm/` (provider abstraction, providers, structured output).
 
 ## 1. Principle: the model decides *what*, deterministic services decide *how*
 
@@ -11,6 +12,8 @@
 |---|---|---|
 | Choosing the workflow path | `orchestrator`: LLM `IntentRouter` → `RouteDecision` (allowlisted intent) → the graph's own `ROUTES` table | a model naming a node or route |
 | Turning a question into an analysis | `LLMPlanner` → `PlannerOutput` → **`AnalysisPlan`** (the Phase 4 DSL, ADR-007) | SQL, Python, shell or chart code |
+| Turning a request into an ML task (Phase 7) | `LLMMLPlanner` → `MLPlannerOutput` → **`MLPlan`** (task, target, feature names, model-family enums) | code, class names, imports, hyperparameters, paths |
+| Training and evaluating | **`MLService`** via the owner-bound `train_ml_models` tool (allowlisted scikit-learn pipelines, isolated process, MLflow) | the model or a node touching scikit-learn, MLflow or data |
 | Checking the plan | strict Pydantic parsing + the analysis service's schema-aware rules; bounded repair | trusting model output |
 | Computing the answer | Phase 4 **`AnalysisEngine`** (compiler → parameterized SQL → sandboxed DuckDB) | the model or a node touching DuckDB, Parquet, storage or the DB |
 | Chart choice | deterministic `VisualizationSpec` (allowlisted chart types) | chart code or JavaScript |
@@ -36,8 +39,16 @@ structure a model can emit has a field for them (tested over the whole model tre
 ```mermaid
 flowchart TD
     start([START]) --> orch["orchestrator<br/>validate request<br/>IntentRouter → RouteDecision → ROUTES"]
-    orch -->|analysis| ctx[dataset_context<br/>owner-scoped schema + profile summary]
-    ctx -->|ok| plan["analysis_planner<br/>LLMPlanner → PlannerOutput → AnalysisPlan"]
+    orch -->|"analysis / ml"| ctx[dataset_context<br/>owner-scoped schema + profile summary]
+    ctx -->|"route ml"| mlp["ml_planner<br/>LLMMLPlanner → MLPlan"]
+    mlp -->|"unusable answer,<br/>attempts left"| mlp
+    mlp --> mlv[ml_validator<br/>structure + schema/profile rules]
+    mlv -->|"invalid, attempts left"| mlp
+    mlv -->|valid| mlt["ml_trainer<br/>MLService.train, pinned version"]
+    mlt -->|result| viz
+    mlv -.->|"invalid, no attempts left"| fail
+    mlt -.->|"data rule / limit / timeout / MLflow"| fail
+    ctx -->|"route analysis"| plan["analysis_planner<br/>LLMPlanner → PlannerOutput → AnalysisPlan"]
     plan -->|"unusable answer,<br/>attempts left"| plan
     plan -->|plan| val[analysis_validator<br/>re-validate structure + schema-aware rules]
     val -->|valid| exe[analysis_executor<br/>AnalysisEngine.run, pinned version]
@@ -56,11 +67,12 @@ flowchart TD
     fail --> finish
 ```
 
-- **The only path into `analysis_executor` is from `analysis_validator` with a valid plan**
-  (asserted on the compiled graph); the executor also refuses on its own without one.
+- **The only path into `analysis_executor` is from `analysis_validator` with a valid plan,
+  and the only path into `ml_trainer` is from `ml_validator`** (both asserted on the compiled
+  graph); each execution node also refuses on its own without a valid plan.
 - All routing is in pure functions in `graph.py`, each unit-tested as a routing table.
-- **Termination:** the only loops are the two repair edges into `analysis_planner`, both
-  counted by `planning_attempts` and bounded by `AGENT_MAX_PLANNING_ATTEMPTS` (default **2**,
+- **Termination:** the only loops are the repair edges into `analysis_planner` / `ml_planner`,
+  all counted by `planning_attempts` and bounded by `AGENT_MAX_PLANNING_ATTEMPTS` (default **2**,
   maximum 3). The narrative regenerates at most once inside its node. LangGraph's
   `recursion_limit` (20; the longest legal run is 14 steps) is a second hard stop.
 
@@ -131,9 +143,10 @@ answer; the strict Pydantic model remains the boundary. `AnalysisPlan` itself is
 
 | Task | Version | Input the model sees | Output cap |
 |---|---|---|---|
-| route | `router-v1` | the question only (no dataset access happens before routing) | 512 tokens |
+| route | `router-v2` (v2 adds `ml`) | the question only (no dataset access happens before routing) | 512 tokens |
 | plan | `planner-v1` | question + bounded dataset context (+ previous plan and issues when repairing) | `LLM_MAX_OUTPUT_TOKENS` (4,096) |
-| report | `report-v1` | the report facts (section 3.5) (+ grounding issues when regenerating) | 2,048 tokens |
+| ml_plan | `ml-planner-v1` | question + bounded dataset context (+ previous MLPlan and issues); rules for task type, target, feature choice (no ids, dates, high-cardinality text, target-derived columns) and the `MLPlannerOutput` schema | `LLM_MAX_OUTPUT_TOKENS` |
+| report | `report-v1` / `ml-report-v1` | the report facts (section 3.5) (+ grounding issues when regenerating); the ML variant forbids causal readings of feature importance and promises about future performance | 2,048 tokens |
 
 Each system prompt is a static, versioned constant: the role, the capabilities of the plan
 language (a DSL guide plus the `PlannerOutput` JSON schema for the planner), the rules, and a
@@ -201,8 +214,13 @@ statement may be rejected (the failure mode is the fact-only text, never an unch
 | customers by region | customers |
 | churned customers by contract · average monthly charges by plan · tenure vs monthly charges | churn |
 
+`DEMO_ML_CATALOG` (Phase 7, churn sample): "predict churn" (classification of `churned`) and
+"predict monthly charges" (regression). The demo responder routes these to `ml` and returns
+the registered `MLPlan`.
+
 `AGENT_PLANNER=deterministic` runs Phase 5 behaviour with no LLM at all: catalog planner,
-static routing ("analysis"), fact-only narrative.
+static routing ("analysis"), fact-only narrative, and therefore no ML route (ML stays
+available through `POST /api/v1/datasets/{id}/models`).
 
 ## 4. Planning, repair and routing
 
@@ -222,10 +240,17 @@ Validator issues are structured `{path, code, message}` produced by our own vali
 raw SQL or provider error).
 
 **Intent routing** runs in the orchestrator before any dataset access, on the question alone.
-The result is a validated `RouteDecision`; `ROUTES = {"analysis": "analysis"}` maps it to a
-route. `unsupported` → `UNSUPPORTED_REQUEST` with the router's reason; an answer that does not
-parse into a `RouteDecision` (unknown intent such as `ml`, a node name, extra fields, refusal) →
+The result is a validated `RouteDecision`; `ROUTES = {"analysis": "analysis", "ml": "ml"}`
+maps it to a route. `unsupported` (forecasting, clustering, NLP, deep learning, anything else)
+→ `UNSUPPORTED_REQUEST` with the router's reason; an answer that does not parse into a
+`RouteDecision` (unknown intent such as `clustering`, a node name, extra fields, refusal) →
 `INTENT_NOT_RECOGNIZED`. Both fail closed without touching the dataset.
+
+**ML planning** (Phase 7) mirrors analysis planning: `MLPlanningRequest` (question, context,
+attempt, issues, previous `MLPlan`), one provider call per attempt, the same repair table
+(shared `_plan` helper), `INVALID_ML_PLAN` issues from `validate_ml_plan`
+([ml-pipeline.md](ml-pipeline.md#3-mlplan-ml-plan-v1)). Without an ML planner or tool the route
+answers `ML_UNAVAILABLE` (503).
 
 ## 5. Timeouts, retries and usage metadata
 
@@ -260,9 +285,10 @@ are logged as `llm_call_completed`.
 | `succeeded` | complete (visualization or narrative problems only add warnings) | | 200 |
 | `planning_failed` | `planning` | `UNSUPPORTED_REQUEST`, `INTENT_NOT_RECOGNIZED`, `LLM_REFUSED`, `PLANNING_FAILED` | 422 |
 | `validation_failed` | `validation` | `INVALID_ANALYSIS_PLAN`, `PLANNING_ATTEMPTS_EXHAUSTED`, `LLM_MALFORMED_OUTPUT`, `LLM_OUTPUT_TOO_LONG`, `PLAN_NOT_STRUCTURED` | 422 |
-| `execution_failed` | `execution` | engine limits and failures | 422 (500/503 for data/storage) |
+| `validation_failed` | `validation` (ML) | `INVALID_ML_PLAN`, ML data rules (`ML_SINGLE_CLASS`, `ML_TOO_FEW_ROWS`, `ML_TARGET_LEAKAGE`, ...) | 422 |
+| `execution_failed` | `execution` | engine limits and failures; ML limits (`ML_TOO_MANY_ROWS`, `ML_MATRIX_TOO_LARGE`, `ML_TRAINING_TIMEOUT`, `ML_MEMORY_LIMIT`, `ML_MODEL_TOO_LARGE`), `ML_TRACKING_UNAVAILABLE` (503), `ML_TRAINING_FAILED` (500) | 422 (500/503 for data/storage/MLflow) |
 | `failed` | `provider` | `LLM_TIMEOUT` (504), `LLM_RATE_LIMITED`, `LLM_UNAVAILABLE`, `LLM_AUTHENTICATION_FAILED`, `LLM_NOT_CONFIGURED` (503), `LLM_REQUEST_FAILED` (502) | 502–504 |
-| `failed` | `not_found`, `request`, `internal` | `DATASET_NOT_FOUND`, `INVALID_REQUEST`, `UNEXPECTED_NODE_FAILURE` | 404 / 422 / 500 |
+| `failed` | `not_found`, `request`, `internal` | `DATASET_NOT_FOUND`, `INVALID_REQUEST`, `ML_UNAVAILABLE` (503), `UNEXPECTED_NODE_FAILURE` | 404 / 422 / 503 / 500 |
 
 Provider SDK exceptions never leave the provider modules: they become these classes with fixed
 messages, raised `from None`, so no SDK message, request, header or key reaches logs or clients
@@ -284,6 +310,7 @@ graph sees it.
 | `planner_name`, `planning_attempts`, `analysis_plan` | analysis_planner | an `AnalysisPlan`, never text |
 | `validation_result` | validator / planner | `{valid, issues[{path, code, message}], attempt}` |
 | `analysis_result`, `visualization_spec`, `report_data` | executor / visualization / report nodes | `report_data.narrative` from report_narrative |
+| `ml_plan`, `ml_result`, `ml_visualizations` | ml_planner / ml_trainer / visualization (Phase 7) | the validated `MLPlan`, the `MLTrainingResult` (evaluation, charts data, MLflow run reference), validated chart specs with their data |
 | `status`, `current_step`, `fatal_error` | control | |
 | `errors`, `warnings`, `steps`, `llm_calls` | every node (append-only reducers) | structured errors, messages, step timings, LLM call records |
 
@@ -298,6 +325,7 @@ type has a field named like a secret (tested over the whole model tree; usage co
 | `get_dataset_context` | `DatasetContextInput{dataset_id, version_id?}` → `DatasetContext` | `DatasetService` (owner-scoped) |
 | `execute_analysis_plan` | `AnalysisExecutionInput{dataset_id, version_id, plan: AnalysisPlan}` → `AnalysisResult` | **`AnalysisEngine.run`** |
 | `build_visualization_spec` | `VisualizationInput{plan, result}` → `VisualizationSpec` | `plan_visualization` |
+| `train_ml_models` | `MLTrainingInput{dataset_id, version_id, plan: MLPlan, workflow_id}` → `MLTrainingResult` | **`MLService.train`** (Phase 7) |
 | `build_report_data` | `ReportInput{...}` → `ReportData` | `build_report_data` |
 
 Tools are constructed per request with the authenticated user's id; no input model has a user,
@@ -308,13 +336,24 @@ tool calling). Static tests forbid DuckDB, pyarrow, boto3, storage, compiler, ex
 
 ## 9. VisualizationSpec and ReportData
 
-`VisualizationSpec` = `{chart_type ∈ {table, bar, line, scatter, histogram}, title, x, y[≤5],
-series, sort, limit, rationale}`: data, not code, every field reference checked against the
-result (`validate_spec`). Chart choice is deterministic (time key → line, categorical key → bar,
-two numeric row columns → scatter, one numeric column → histogram, otherwise table).
+`VisualizationSpec` = `{chart_type ∈ {table, bar, line, scatter, histogram, heatmap}, title, x,
+y[≤5], series, sort, limit, rationale}`: data, not code, every field reference checked against the
+data it displays (`validate_spec` / `validate_spec_columns`). Chart choice is deterministic (time
+key → line, categorical key → bar, two numeric row columns → scatter, one numeric column →
+histogram, otherwise table). **ML charts** (`plan_ml_visualizations`): each chart the ML engine
+produced by its fixed name maps to a spec: confusion matrix → heatmap (x predicted, series
+actual, y count), metric comparison and feature importance → bar, predicted vs actual →
+scatter, residuals → histogram. The model never picks or writes a chart.
 
-`ReportData` = `{question, dataset, plan, result{columns, row_count, truncated, row_limit,
-preview_rows[≤20]}, key_metrics[≤20], visualization, warnings, provenance, narrative}`. Key
+`ReportData` = `{kind: analysis|ml, question, dataset, plan, result{columns, row_count,
+truncated, row_limit, preview_rows[≤20]}, ml, key_metrics[≤20], visualization, warnings,
+provenance, narrative}`. For `kind="ml"`, `plan`/`result` are null and `ml` holds the ML facts:
+task, target, features, rows used/dropped, split counts, candidate validation metrics,
+selection metric and rule, selected family, baseline, test metrics, class distribution, top 10
+feature importances and warnings (no ids, no rows); key metrics are the selected family, its
+validation metric, the baseline, the defined test metrics and rows used. The same narrative
+writer and grounding check run on these facts ("predict..." wording is allowed for ML reports
+only; causal, future-tense and prescriptive claims stay rejected). Key
 metrics are deterministic and traceable to a result cell (group count, highest/lowest of the
 first numeric measure with its group, or overall aggregates). Provenance holds ids, planner,
 engine, SQL and parameters, durations and steps.
@@ -333,9 +372,8 @@ The `anthropic`, `openai`, `httpx*` and `httpcore*` loggers are pinned to WARNIN
 `LOG_LEVEL` is. The key is a `SecretStr` (never in `repr`, dumps or validation errors) that
 lives only in `.env`; it is passed to the SDK client and nowhere else.
 
-## 11. Boundary with Phase 7
+## 11. Boundary with Phase 8+
 
-Not implemented: ML models, training, evaluation, MLflow, inference, feature pipelines, Redis,
-Celery, Langfuse. The seams are ready: `RouteDecision.intent` and `ROUTES` gain an `ml` entry
-(an unknown intent fails closed until then), and `LLMCallRecord` is the unit Phase 8 sends to
-Langfuse.
+Phase 7 added the ML route (above and [ml-pipeline.md](ml-pipeline.md)). Not implemented:
+Langfuse (Phase 8: `LLMCallRecord` and the MLflow run id are the units it will link), Redis and
+Celery (Phase 9: training and the workflow move to a worker with the same limits).

@@ -17,10 +17,9 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.core.logging import bind_context
-from app.db.models.dataset import DatasetVersion
 from app.db.repositories.datasets import DatasetRepository
 from app.services.analysis.compiler import CompilerLimits, compile_plan
-from app.services.analysis.errors import DatasetDataUnavailableError, InvalidPlanError, PlanIssue
+from app.services.analysis.errors import InvalidPlanError, PlanIssue
 from app.services.analysis.executor import ExecutionLimits, execute, load_table
 from app.services.analysis.plan import AnalysisPlan
 from app.services.analysis.results import (
@@ -32,9 +31,8 @@ from app.services.analysis.results import (
     to_json_scalar,
 )
 from app.services.analysis.types import DatasetSchema
-from app.services.datasets import DatasetNotFoundError, DatasetVersionNotFoundError
-from app.services.storage import keys
-from app.services.storage.base import ObjectNotFoundError, ObjectStorage
+from app.services.data.versions import download_version_parquet, resolve_owned_version
+from app.services.storage.base import ObjectStorage
 
 logger = logging.getLogger(__name__)
 
@@ -86,7 +84,7 @@ class AnalysisEngine:
         plan: AnalysisPlan,
         version_id: uuid.UUID | None = None,
     ) -> AnalysisResult:
-        version = self._resolve_version(owner_id, dataset_id, version_id)
+        version = resolve_owned_version(self._datasets, owner_id, dataset_id, version_id)
         schema = DatasetSchema.from_column_schema(version.column_schema)
         query = compile_plan(plan, schema, compiler_limits(self._settings))
 
@@ -95,7 +93,7 @@ class AnalysisEngine:
             tempfile.TemporaryDirectory(prefix="ada-analysis-") as workdir,
         ):
             parquet_path = Path(workdir) / "data.parquet"
-            self._download_parquet(version, parquet_path)
+            download_version_parquet(self._storage, version, parquet_path)
             table = load_table(parquet_path, query.source_columns)
             raw = execute(query, table, execution_limits(self._settings))
 
@@ -131,29 +129,3 @@ class AnalysisEngine:
                 duration_ms=raw.duration_ms,
             ),
         )
-
-    def _resolve_version(
-        self, owner_id: uuid.UUID, dataset_id: uuid.UUID, version_id: uuid.UUID | None
-    ) -> DatasetVersion:
-        if version_id is not None:
-            version = self._datasets.get_version_owned(dataset_id, version_id, owner_id)
-            if version is None:
-                raise DatasetVersionNotFoundError()
-            return version
-        latest = self._datasets.latest_versions_owned(owner_id, [dataset_id]).get(dataset_id)
-        if latest is None:
-            raise DatasetNotFoundError()
-        return latest
-
-    def _download_parquet(self, version: DatasetVersion, destination: Path) -> None:
-        # Defence in depth: the key must sit under this exact version's prefix, even
-        # though it comes from an immutable row the application wrote itself.
-        expected_prefix = keys.dataset_version_prefix(version.dataset_id, version.id)
-        if not version.parquet_object_key.startswith(expected_prefix):
-            logger.error("unexpected_object_key", extra={"version_id": str(version.id)})
-            raise DatasetDataUnavailableError()
-        try:
-            self._storage.download_file(version.parquet_object_key, destination)
-        except ObjectNotFoundError as exc:
-            logger.error("parquet_object_missing", extra={"version_id": str(version.id)})
-            raise DatasetDataUnavailableError() from exc

@@ -195,3 +195,15 @@ def test_non_finite_and_boolean_facts_are_ignored() -> None:
 
     assert vocabulary.numbers == [7.0]
     assert vocabulary.words == {"a", "b", "c", "d"}
+
+
+# --- ML reports (Phase 7) -----------------------------------------------------------------------
+
+
+def test_predictive_wording_is_allowed_only_for_ml_reports(vocabulary: FactVocabulary) -> None:
+    text = "The Games model predicts revenue."
+
+    assert ("unsupported_claim", "predicts") in _kinds(text, vocabulary)
+    assert check_grounding([text], vocabulary, allow_predictive=True) == []
+    future = check_grounding(["Revenue will rise."], vocabulary, allow_predictive=True)
+    assert [(i.kind, i.text) for i in future] == [("unsupported_claim", "will")]

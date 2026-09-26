@@ -385,6 +385,7 @@ def test_report_preview_is_bounded_and_carries_provenance() -> None:
         generated_at=dt.datetime(2026, 1, 1, tzinfo=dt.UTC),
     )
 
+    assert report.result is not None
     assert len(report.result.preview_rows) == MAX_PREVIEW_ROWS
     assert report.result.row_count == 100
     assert report.provenance.sql == "SELECT 1"

@@ -3,7 +3,8 @@
 > **Status:** Contract design (Phase 0). Implemented so far: `/health`, `/ready` (Phase 1),
 > `/api/v1/auth/*` (Phase 2), `/api/v1/datasets/*` (Phase 3), the analytical engine's
 > `/api/v1/datasets/{id}/query` (Phase 4) and the agent workflow's
-> `/api/v1/datasets/{id}/workflow` (Phases 5–6). Each endpoint lists its implementing phase.
+> `/api/v1/datasets/{id}/workflow` (Phases 5–7) and the ML endpoints `/api/v1/datasets/{id}/models`
+> and `/api/v1/models/*` (Phase 7). Each endpoint lists its implementing phase.
 > Once the backend runs, the live, authoritative spec is at `/docs` (Swagger UI) and
 > `/openapi.json`.
 
@@ -105,12 +106,16 @@ runs a structured **AnalysisPlan** (no SQL is accepted) and returns
 `{columns, rows, row_count, truncated, row_limit, query: {sql, parameters}, execution}`.
 DSL reference, semantics, limits and examples: [analytics-engine.md](analytics-engine.md).
 
-## 6. Agent workflow (Phases 5–6)
+## 6. Agent workflow (Phases 5–7)
 
 `POST /api/v1/datasets/{dataset_id}/workflow` with `{"question": "...", "version_id"?: "<uuid>"}`
 runs the LangGraph workflow synchronously and returns
-`{workflow_id, status, intent, planner, planning_attempts, analysis_plan, validation,
-analysis_result, visualization_spec, report_data, warnings, steps, llm_calls}`.
+`{workflow_id, status, intent, route, planner, planning_attempts, analysis_plan, validation,
+analysis_result, ml_plan, ml_result, ml_visualizations, visualization_spec, report_data,
+warnings, steps, llm_calls}`. An ML request ("predict churn") takes the `ml` route: `ml_plan`
+is the validated MLPlan, `ml_result` the training/evaluation result (same shape as
+`POST /datasets/{id}/models`), `ml_visualizations` the chart specs with their data, and
+`report_data.kind` is `"ml"`.
 `report_data.narrative` is the grounding-checked explanation (`source: llm | fact_only`), and
 `llm_calls` lists every LLM call's provider, model, prompt version, attempt, status, latency and
 token usage. With the default offline provider (`LLM_PROVIDER=fake`) only the registered example
@@ -121,8 +126,39 @@ Failures: `422` `UNSUPPORTED_REQUEST` / `INTENT_NOT_RECOGNIZED` / `INVALID_ANALY
 `INVALID_REQUEST` / engine codes, with `details` = `{workflow_id, status, node, issues,
 analysis_plan, steps, llm_calls}`; `502`/`503`/`504` for LLM provider failures
 (`LLM_REQUEST_FAILED`, `LLM_UNAVAILABLE`, `LLM_RATE_LIMITED`, `LLM_AUTHENTICATION_FAILED`,
-`LLM_NOT_CONFIGURED`, `LLM_TIMEOUT`); `404` for missing or foreign datasets (no details); `500`
-exposes only the workflow id.
+`LLM_NOT_CONFIGURED`, `LLM_TIMEOUT`); ML route codes as in section 6b; `404` for missing or
+foreign datasets (no details); `500` exposes only the workflow id.
+
+## 6b. ML models (Phase 7)
+
+Training takes an explicit **MLPlan** ([ml-pipeline.md](ml-pipeline.md#3-mlplan-ml-plan-v1)); no
+code, class names or hyperparameters are accepted.
+
+```bash
+curl -X POST "$API/api/v1/datasets/$DATASET_ID/models" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"plan": {"task_type": "classification", "target_column": "churned",
+       "feature_columns": ["tenure_months", "plan", "contract", "monthly_charges"]}}'
+```
+
+→ `201 {model_id, dataset_id, version_id, version_number, plan, evaluation{split, baseline,
+candidates[], selected_family, selection_rule, test_metrics, confusion_matrix,
+feature_importance, warnings, ...}, charts[], tracking{experiment_id, run_id}, duration_ms}`.
+
+`POST /api/v1/models/{model_id}/predictions` with `{"rows": [{feature: value, ...}]}` (exactly the
+model's features; null allowed; at most `ML_MAX_PREDICTION_ROWS`) → `{model_id, task_type,
+target_column, model_family, predictions[{prediction, probabilities?}]}`.
+
+| Code | Status | When |
+|---|---|---|
+| `VALIDATION_ERROR` | 422 | body or MLPlan structure (unknown enum, extra field, bad split) |
+| `INVALID_ML_PLAN` | 422 | columns/types/limits do not fit the dataset (`details` = issues) |
+| `ML_TOO_FEW_ROWS`, `ML_SINGLE_CLASS`, `ML_TOO_MANY_CLASSES`, `ML_CLASS_TOO_SMALL`, `ML_CONSTANT_TARGET`, `ML_TARGET_LEAKAGE`, `ML_HIGH_CARDINALITY`, `ML_MOSTLY_MISSING_FEATURE` | 422 | the data cannot support the task |
+| `ML_TOO_MANY_ROWS`, `ML_MATRIX_TOO_LARGE`, `ML_TRAINING_TIMEOUT`, `ML_MEMORY_LIMIT`, `ML_MODEL_TOO_LARGE` | 422 | a resource limit |
+| `INVALID_PREDICTION_INPUT` | 422 | prediction rows do not match the feature schema |
+| `DATASET_NOT_FOUND`, `MODEL_NOT_FOUND` | 404 | missing or another user's |
+| `MODEL_ARTIFACT_INTEGRITY`, `MODEL_ARTIFACT_UNAVAILABLE`, `ML_TRAINING_FAILED` | 500 | tampered/unreadable artifact, unexpected training failure |
+| `ML_TRACKING_NOT_CONFIGURED`, `ML_TRACKING_UNAVAILABLE` | 503 | no MLflow URL / MLflow unreachable |
 
 ## 7. Endpoints
 
@@ -139,14 +175,16 @@ exposes only the workflow id.
 | GET | `/api/v1/datasets/{dataset_id}/versions/{version_id}` | 200 | one version: schema + profile | 3 |
 | DELETE | `/api/v1/datasets/{dataset_id}` | 204 | delete metadata and stored objects | 3 |
 | POST | `/api/v1/datasets/{dataset_id}/query` | 200 | run an AnalysisPlan on the latest (or given) version (engine only) | 4 |
-| POST | `/api/v1/datasets/{dataset_id}/workflow` | 200 | run the LangGraph workflow for a question (LLM routing, planning and grounded narrative) | 5–6 |
+| POST | `/api/v1/datasets/{dataset_id}/workflow` | 200 | run the LangGraph workflow for a question (analysis or ML route, grounded narrative) | 5–7 |
+| POST | `/api/v1/datasets/{dataset_id}/models` | 201 | train and evaluate models from an MLPlan (synchronous until Phase 9) | 7 |
 | POST | `/api/v1/analyses` | **202** | `{dataset_id, dataset_version_id?, question}` → `{analysis_id, status: "queued"}` | 5 / 9 |
 | GET | `/api/v1/analyses` | 200 | history (filter by dataset, status) | 5 |
 | GET | `/api/v1/analyses/{analysis_id}` | 200 | analysis details + steps | 5 |
 | GET | `/api/v1/analyses/{analysis_id}/status` | 200 | `{status, current_step, error}` (cheap, for polling) | 5 |
 | GET | `/api/v1/analyses/{analysis_id}/result` | 200 / 409 | answer, tables, chart and report links | 5 |
-| GET | `/api/v1/models` | 200 | own trained models | 7 |
-| GET | `/api/v1/models/{model_id}` | 200 | model metadata, metrics, MLflow references | 7 |
+| GET | `/api/v1/models` | 200 | own trained models (`limit`, `offset`) | 7 |
+| GET | `/api/v1/models/{model_id}` | 200 | plan, feature schema, evaluation, MLflow run reference | 7 |
+| POST | `/api/v1/models/{model_id}/predictions` | 200 | deterministic inference with the verified artifact | 7 |
 | GET | `/api/v1/reports/{report_id}` | 200 | report content + artifact links | 5 |
 | GET | `/api/v1/artifacts/{artifact_id}/download` | 200 / 307 | stream or presigned redirect (supports the frontend) | 5 |
 

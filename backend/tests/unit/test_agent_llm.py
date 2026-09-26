@@ -284,7 +284,7 @@ def test_unsupported_intent_stops_before_any_data_access() -> None:
 @pytest.mark.parametrize(
     "answer",
     [
-        {"intent": "ml", "reason": "x"},  # not (yet) an allowed intent
+        {"intent": "clustering", "reason": "x"},  # not an allowed intent
         {"intent": "analysis_executor", "reason": "x"},  # a node name
         {"intent": "analysis", "reason": "x", "route": "handle_failure"},  # extra field
         "analysis",

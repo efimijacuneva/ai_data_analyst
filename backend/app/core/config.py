@@ -105,6 +105,34 @@ class Settings(BaseSettings):
     # OpenAI-compatible: "json_schema" (schema-constrained) or "json_object" (JSON mode).
     llm_openai_response_format: Literal["json_schema", "json_object"] = "json_schema"
 
+    # --- ML engine and MLflow (Phase 7; rationale in docs/ml-pipeline.md) -------------
+    # Unset = ML training/inference unavailable (503 ML_TRACKING_NOT_CONFIGURED). Compose
+    # points it at the local MLflow server; tests use a temporary SQLite store or a fake.
+    mlflow_tracking_uri: str | None = Field(default=None, max_length=500)
+    mlflow_experiment_name: str = Field(default="ai-data-analyst", min_length=1, max_length=200)
+    # Only for file/SQLite tracking stores (tests, local tools); the server decides otherwise.
+    mlflow_artifact_location: str | None = Field(default=None, max_length=500)
+    mlflow_request_timeout_seconds: int = Field(default=30, ge=1, le=300)
+    mlflow_max_retries: int = Field(default=2, ge=0, le=5)
+    ml_max_rows: int = Field(default=50_000, ge=100, le=1_000_000)
+    ml_min_rows: int = Field(default=50, ge=10, le=10_000)
+    ml_max_features: int = Field(default=50, ge=1, le=200)
+    ml_max_candidates: int = Field(default=3, ge=1, le=3)
+    ml_max_categories: int = Field(default=50, ge=2, le=1000)
+    ml_max_classes: int = Field(default=20, ge=2, le=200)
+    ml_min_class_rows: int = Field(default=10, ge=3, le=1000)
+    # rows x encoded columns of the training matrix: a deterministic memory proxy.
+    ml_max_matrix_cells: int = Field(default=20_000_000, ge=10_000, le=500_000_000)
+    ml_train_timeout_seconds: int = Field(default=120, ge=5, le=3600)
+    ml_max_memory_mb: int = Field(default=2048, ge=256, le=65_536)
+    ml_max_model_mb: int = Field(default=50, ge=1, le=2048)
+    ml_threads: int = Field(default=2, ge=1, le=32)
+    ml_random_seed: int = Field(default=42, ge=0, le=2**31 - 1)
+    ml_max_prediction_rows: int = Field(default=1000, ge=1, le=100_000)
+    # "process": train in a separate, killable process with a memory limit (default).
+    # "inline": train in the calling process (tests only; no hard timeout).
+    ml_isolation: Literal["process", "inline"] = "process"
+
     @property
     def max_upload_bytes(self) -> int:
         return self.max_upload_size_mb * 1024 * 1024
@@ -118,6 +146,8 @@ class Settings(BaseSettings):
         "llm_base_url",
         "llm_temperature",
         "llm_effort",
+        "mlflow_tracking_uri",
+        "mlflow_artifact_location",
         mode="before",
     )
     @classmethod

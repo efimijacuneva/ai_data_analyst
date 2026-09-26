@@ -11,7 +11,7 @@ Legend: ✅ done and verified · 🟡 in progress · ⬜ not started · ⏸ wait
 | 4. Analytical engine | ✅ | 460 passed (unit 319, API 109, integration 32; +170 in Phase 4 incl. 300 property-generated cases), 98% branch coverage; ruff + mypy strict clean | AnalysisPlan DSL, schema-aware compiler (quoted identifiers, named params), sandboxed DuckDB over Arrow, result/time/memory limits, JSON-safe results, `POST /datasets/{id}/query`, smoke script. No migration needed |
 | 5. Agent system | ✅ | 578 passed (unit 416, API 130, integration 32; +118 in Phase 5), 98% branch coverage; ruff + mypy strict clean | LangGraph workflow (9 nodes, pure routing, bounded repair loop), typed state, Planner protocol + deterministic planner, owner-bound typed tools, layered validation, AnalysisEngine-only execution, VisualizationSpec, ReportData, `POST /datasets/{id}/workflow`, architecture tests, smoke script. No migration |
 | 6. LLM integration | ✅ | 809 passed (unit 645, API 132, integration 32; +231 in Phase 6), 98.6% branch coverage; ruff + mypy strict clean | LLMProvider (Anthropic, OpenAI-compatible, offline fake + demo responder), config-driven selection, strict structured output (`AnalysisPlan`, derived constrained-decoding schema), versioned prompts with delimited untrusted data, LLM intent routing (fail closed), bounded plan repair, grounded narrative with one regeneration and fact-only fallback, safe error mapping, bounded timeouts/retries, per-call usage records, opt-in real-provider smoke script. No migration |
-| 7. ML | ⬜ | – | pipelines, training, evaluation, MLflow tracking and registry, inference |
+| 7. ML | ✅ | 1128 passed (unit 930, API 166, integration 32; +319 in Phase 7), 99.0% branch coverage; ruff + mypy strict clean | Versioned MLPlan DSL + schema-aware validation, deterministic preparation with documented hard rules/warnings, allowlisted scikit-learn pipelines (preprocessing fitted on train only), seeded stratified 70/15/15 split, baseline + metric-based selection, test split used once, isolated training process (timeout kill, memory limit), MLflow server (Postgres + S3 emulator, proxied artifacts), skops artifacts with SHA-256 verification, owner-scoped `ml_models` (migration 0004, immutable), inference API, ML route in LangGraph, ML charts, ML report facts + grounded narrative, smoke script |
 | 8. Langfuse | ⬜ | – | traces, spans, generations, scores, eval set |
 | 9. Background processing | ⬜ | – | Redis, Celery worker, retries, status tracking |
 | 10. Frontend | ⬜ | – | React + Vite, nginx |
@@ -38,9 +38,9 @@ Legend: ✅ done and verified · 🟡 in progress · ⬜ not started · ⏸ wait
 - [ ] Background worker works
 - [x] LangGraph workflow works (LLM routing/planning/narrative; deterministic mode kept)
 - [x] LLM provider abstraction works (fake verified live; Anthropic/OpenAI-compatible verified through their SDKs over a mocked transport; a real-provider run is the owner's opt-in smoke test)
-- [ ] ML pipeline works
-- [ ] MLflow tracking works
-- [ ] Model logging works
+- [x] ML pipeline works (classification + regression, verified live on the sample data)
+- [x] MLflow tracking works (local server: runs, nested candidate runs, params, metrics, tags)
+- [x] Model logging works (MLflow model format, skops, stored in the S3 emulator, reloaded and hash-verified)
 - [ ] Visualization works
 - [ ] Reports work
 - [ ] Langfuse traces work
@@ -203,3 +203,44 @@ Legend: ✅ done and verified · 🟡 in progress · ⬜ not started · ⏸ wait
 - **Local `.env` note:** Phase 5's `.env.example` suggested `AGENT_PLANNER=deterministic` and
   `AGENT_MAX_PLANNING_ATTEMPTS=1`. If your `.env` still has them, the LLM path stays off; the
   new defaults are `llm` and `2` (see `.env.example`).
+
+### Phase 7: ML engine, training, evaluation and MLflow (2026-09-26)
+
+- New dependencies: `scikit-learn` 1.9.1, `mlflow-skinny` 3.16.1, `pandas` 3.0.6, `skops`
+  0.16.0 (runtime); `pandas-stubs` (dev). Transitive: numpy 2.5.3, scipy 1.18.1, joblib,
+  threadpoolctl, cloudpickle, and MLflow's client dependencies (databricks-sdk, google-auth,
+  cryptography, gitpython, opentelemetry, protobuf, ...). No existing package version changed.
+  No Redis, Celery, Langfuse, frontend or AWS packages.
+- Migration `0004`: `ml_models` (owner, dataset, version, feature schema, metrics, evaluation,
+  MLflow run id, artifact SHA-256), rows immutable by trigger. Applied locally; `alembic check`
+  clean.
+- Compose: new `mlflow` service (image `infrastructure/docker/mlflow/Dockerfile`: official
+  `ghcr.io/mlflow/mlflow:v3.16.1` + pinned psycopg2-binary 2.9.13 and boto3 1.43.102, non-root),
+  backend store = the existing `mlflow` Postgres database, artifacts = `s3://$AWS_S3_BUCKET/mlflow/`
+  in SeaweedFS, proxied by the server; UI on `127.0.0.1:${MLFLOW_PORT:-5000}`.
+- Probed before design: `mlflow-skinny` works against a SQLite store (the file store is refused
+  by 3.16); `save_model` shells out to `uv export` unless requirements are explicit; skops needs
+  an explicit trusted-types list; `RLIMIT_DATA` must follow the loading of native libraries;
+  sklearn reports undefined metrics with warnings; pandas 3 returns `StringDtype` for Arrow strings.
+- Found and fixed during the phase: OpenBLAS thread start-up failing under the memory limit on
+  a 20-CPU host (thread pools capped before the limit); joblib/loky refusing parallelism in the
+  daemonic training process (threading backend); `after_orchestrator` still hard-coded the
+  analysis route (an `ml` route would have ended in `handle_failure` without an error code;
+  caught by a test); a PyJWT typing change triggered by the new `cryptography` dependency;
+  MLflow's default-on usage telemetry (disabled in both images via `MLFLOW_DISABLE_TELEMETRY` /
+  `DO_NOT_TRACK`; before that, development runs created `backend/.config/mlflow/telemetry.json`,
+  now removed).
+- Verified live (API on port 8001, `LLM_PROVIDER=fake`, no key): `smoke_ml_workflow.py` all
+  checks passed (classifier and regressor trained in the isolated process in ~13 s with three
+  candidates; predictions deterministic; the workflow's "predict churn" ran
+  `ml_planner → ml_validator → ml_trainer → … → grounded narrative`; unknown column, class-name
+  injection, wrong prediction schema and cross-user access all rejected; the analysis route
+  unchanged). `smoke_analysis_engine.py`, `smoke_agent_workflow.py` and
+  `smoke_llm_workflow.py --allow-fake` still pass. MLflow REST shows 6 parent runs with 18
+  nested candidate runs, the `ada.*` lineage tags and `model.skops` artifacts in SeaweedFS.
+  API/MLflow logs held no feature values, predictions, tokens or questions.
+- Runtime image rebuilt: 946 MB (537 MB in Phase 6; scikit-learn/SciPy/pandas/MLflow),
+  uid 10001, no tests; starts key-less in production mode with ML reported as disabled
+  (no `MLFLOW_TRACKING_URI`).
+- Local note: the API needs `docker compose up -d mlflow` (or the whole stack) for training
+  and prediction; without it the ML endpoints answer 503 and everything else works.

@@ -133,7 +133,7 @@ def test_tampered_payload_is_rejected() -> None:
 
 def test_unsigned_alg_none_token_is_rejected() -> None:
     settings = make_settings()
-    token = jwt.encode(_claims(settings), key=None, algorithm="none")
+    token = jwt.encode(_claims(settings), key="", algorithm="none")  # "" = no key
 
     with pytest.raises(InvalidTokenError):
         decode_access_token(token, settings)

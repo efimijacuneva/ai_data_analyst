@@ -16,7 +16,8 @@ consequences. **Accepted** means the decision is final unless new information ap
 | Celery | Background jobs with retries and time limits for long analyses | 010 |
 | LangGraph | Explicit, stateful, testable multi-step agent workflow | 008, 024 |
 | Anthropic / OpenAI SDKs | Official clients behind one `LLMProvider` interface; timeouts, bounded retries, typed errors | 009, 025 |
-| MLflow | Experiment tracking, model artifacts and model registry | 011 |
+| MLflow | Experiment tracking and model artifacts for the ML engine | 011, 026 |
+| scikit-learn + skops | Allowlisted, explainable tabular models; pickle-free model files | 026 |
 | Langfuse | LLM/agent traces, token usage, cost, latency, evaluation scores | 012 |
 | Docker | Same runtime everywhere: laptop, CI, AWS | 002 |
 | ECR | Private image registry, IAM-integrated, next to the compute | 015 |
@@ -216,11 +217,24 @@ but fewer features), SQS (would be the AWS-native choice; the local emulation co
 PostgreSQL remains the source of truth for analysis status. Celery's result backend is not used for that.
 
 ## ADR-011: MLflow tracking server with a Postgres backend and S3 artifacts
-**Status:** Accepted · Phase 7
+**Status:** Accepted · **Implemented in Phase 7**
 
 A real tracking server (not local `mlruns/` files) so that the API, the worker and the MLflow
-UI all see the same runs, and the Model Registry is available (it needs a database backend).
-MLflow uses its own database in the same Postgres instance, separate from the app schema.
+UI all see the same runs. MLflow uses its own database (`mlflow`) in the same Postgres
+instance, separate from the app schema, and stores artifacts in the S3 emulator under
+`s3://$AWS_S3_BUCKET/mlflow/`, **proxied by the server** (`--serve-artifacts`): API
+processes need only the tracking URL, no S3 credentials. The official image lacks the
+PostgreSQL and S3 drivers, so `infrastructure/docker/mlflow/Dockerfile` adds pinned
+`psycopg2-binary` and `boto3` and runs as a non-root user; configuration comes from
+environment variables (no password on the command line). Locally the server is bound to
+127.0.0.1 with a host-header allowlist and no authentication (Phase 12 adds auth for AWS).
+
+*Changed from the original sketch:* the MLflow **Model Registry is not used**. Registered
+model names are global across all users of a tracking server, which would leak model names
+between tenants; the owner-scoped `ml_models` table is the application's registry, and the
+MLflow run id is its link to the experiment record (ADR-026). The client is `mlflow-skinny`
+(tracking client and model format without the server's dependencies); tests use a
+temporary SQLite store, the file store being refused by MLflow 3.16.
 
 ## ADR-012: Langfuse, self-hosted as an optional Compose profile; no-op when disabled
 **Status:** Accepted · Phase 8
@@ -503,3 +517,52 @@ brief requires not trusting generated text).
 correct number is attributed to the right category); provider-side limits on schema complexity
 are only exercised by the opt-in real-provider smoke test; the synchronous endpoint holds the
 request for the whole LLM round trip until the Phase 9 worker.
+
+## ADR-026: ML engine: allowlisted scikit-learn pipelines, isolated training, pickle-free artifacts
+**Status:** Accepted · Phase 7
+
+**Context.** Phase 7 adds supervised learning (classification, regression) to a system whose
+rule is "the LLM plans, deterministic code computes". Training is CPU- and memory-heavy and
+runs inside a synchronous API until the Phase 9 worker; model files are executable in the
+wrong format; model output (the plan) is untrusted.
+
+**Decisions.**
+1. **A second, closed DSL: `MLPlan` (`ml-plan-v1`).** Task, target and feature column names,
+   model-family enum values, bounded split/preprocessing/metric options. No code, class names,
+   hyperparameters or paths. Validated structurally (strict Pydantic) and against the
+   version's schema/profile, in the graph (feeding the bounded LLM repair loop) and again in
+   the service. `AnalysisPlan` is untouched: ML is a separate route, not a DSL extension.
+2. **Allowlisted families with fixed hyperparameters.** Three per task (linear, random
+   forest, histogram gradient boosting), chosen for being explainable, reliable and fast.
+   `MODEL_REGISTRY` maps enum → class; nothing is looked up by name.
+3. **Preprocessing inside the pipeline.** Impute/scale/one-hot are fitted by `Pipeline.fit`
+   on the training split only (leakage prevention by construction), and the fitted pipeline
+   is the artifact, so inference cannot diverge from training.
+4. **Honest evaluation.** Seeded 70/15/15 split (stratified for classification), a baseline,
+   selection on the validation split by a declared metric, the test split used once. Undefined
+   metrics are `null` with a warning. Data checks have documented hard failures and warnings.
+5. **Isolated training.** A process forked from a preloading `forkserver`, killed after
+   `ML_TRAIN_TIMEOUT_SECONDS`, with `RLIMIT_DATA` = `ML_MAX_MEMORY_MB` (applied after native
+   libraries load and thread pools are capped), no network/DB/storage access, errors
+   reported as codes. Plus row, feature, candidate, category, matrix-size and model-size
+   limits checked before or after training.
+6. **Pickle-free, integrity-checked artifacts.** MLflow model format with skops
+   serialisation; the file's SHA-256 is stored with the owner-scoped model row and verified
+   before loading with an explicit allowlist of trusted types. No input example (it would
+   copy dataset rows).
+7. **Ownership in the application database.** `ml_models` (migration 0004, rows immutable by
+   trigger) holds owner, dataset version, feature schema, metrics, evaluation, MLflow run
+   id and artifact hash; every read is owner-scoped; MLflow never decides access.
+8. **Same reporting path.** ML results become `ReportData(kind="ml")` with key metrics, so
+   the Phase 6 narrative writer, grounding check and fact-only fallback are reused (the
+   check allows "predict..." wording for ML reports only).
+
+*Alternatives:* LLM-written training code (rejected: arbitrary code execution); AutoML /
+hyperparameter search (rejected for now: unbounded time, harder to explain); pickle or
+joblib artifacts (rejected: loading executes code); cross-validation (deferred: multiplies
+training time inside a synchronous request); Celery now (out of scope: Phase 9);
+registering models in the MLflow registry (rejected: global names across tenants, ADR-011).
+
+*Consequences:* deterministic, reproducible runs (same data + plan + seed = same model,
+tested inline vs isolated); a hard ceiling on time and memory per training; the first
+training after startup pays the forkserver start (~5–10 s).
