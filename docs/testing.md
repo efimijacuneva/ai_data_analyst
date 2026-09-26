@@ -23,6 +23,7 @@
 | Integration | `backend/tests/integration/` | Postgres, S3 emulator, Redis | repositories + migrations, upload to storage, DuckDB execution on Parquet, MLflow logging, Celery task with eager + real broker |
 | API | `backend/tests/api/` | Postgres (via the app) | HTTP contracts, status codes, error format, auth failures, cross-user authorization (404) |
 | Agent / LLM | `backend/tests/unit/test_agent_*.py`, `test_llm_*.py`, `test_grounding.py` | fake LLM provider, mocked HTTP transport | intent routing, planning and bounded repair, provider errors, structured-output parsing, schema derivation, grounding and fallback, prompt injection, architecture invariants |
+| Observability | `backend/tests/unit/test_observability_*.py`, `backend/tests/api/test_observability_api.py` | the real Langfuse SDK exporting into memory; a local stand-in HTTP server for failures | trace structure, node and LLM observations, retries, MLflow link, privacy of the exported payload, failure isolation, architecture rules |
 | ML | `backend/tests/unit/test_ml_*.py`, `test_agent_ml.py`, `backend/tests/api/test_ml_models.py` | nothing / Postgres + S3 emulator; MLflow via a temporary SQLite store or an in-memory fake | plan validation, preparation rules, deterministic training, no leakage (preprocessing fitted on train only), metrics, isolation limits, MLflow run/params/metrics/tags/artifacts, pickle-free loading, ownership |
 | Frontend | `frontend/` | Node (in Docker) | typecheck, build, key component tests |
 | E2E smoke | `scripts/` | full compose stack | Scenarios A/B/C from the README |
@@ -65,9 +66,45 @@ make check         # lint + typecheck + tests
 These run `docker compose run --rm api pytest --cov` inside the dev image. `TEST_DATABASE_URL`
 is injected by Compose.
 
-Current suite (Phase 7): **1128 tests** (unit 930, API 166, integration 32), 99.0% branch
-coverage. Phase 7 added 319, all on deterministic synthetic data or the sample CSVs, none
-needing MLflow infrastructure:
+Current suite (Phase 8): **1224 tests** (unit 1023, API 169, integration 32), 99.0% branch
+coverage. Phase 8 added 96, none needing a Langfuse server or the internet: they use the
+production `LangfuseTracer` with an OpenTelemetry in-memory exporter (the exact payload that
+would be sent), a recording fake trace, and a local HTTP server that plays a broken Langfuse.
+
+- `test_observability_tracing.py` (13): one trace per workflow (id derived from the workflow
+  id; two runs, two traces), final trace metadata, node observations with types and timings,
+  failed nodes with error code/category, generations with model, prompt version, attempt and
+  usage (no invented cost), failed generations, **planner repair** and **grounding
+  regeneration/fallback** as `retry_kind`, the **MLflow link** for classification and
+  regression, and **privacy** of everything exported for an analysis and an ML run
+  (question, prompts, completions, data values, feature names, secret key absent).
+- `test_observability_failures.py` (19): SDK exceptions in `start_observation`, `update`,
+  `end`, `create_event` and `propagate_attributes`; a bug in our own metadata extraction; an
+  exploding tracer, trace and LLM listener; a graph crash (trace closed as `failed`, error
+  re-raised, listener detached); a server that answers 401, 500, garbage or hangs, and one
+  that is unreachable: the workflow state is identical to an untraced run, the request path
+  is never slowed, shutdown is bounded, and no key reaches the logs.
+- `test_observability_unit.py` (44): the metadata allowlist and value rules, the SDK mask,
+  the error-category table, retry kinds, the factory (disabled, incomplete, complete, client
+  error), the no-op tracer, a trace going inert after its first failure, quiet loggers, the
+  `service.name` resource.
+- `test_observability_architecture.py` (8): the SDK and OpenTelemetry confined to
+  `app/observability` (the SDK to one module), business logic never importing observability,
+  every public trace method guarded, nodes tracing only through guarded helpers, the adapter
+  never setting input/output and always installing the mask, span filter and private
+  provider, trace inputs with identifier fields only.
+- `test_observability_api.py` (3, real Postgres + S3 emulator): analysis and ML workflows over
+  HTTP traced and linked (`mlflow_run_id` = the response's run id), a broken tracer still
+  answering 200, the app starting without Langfuse and shutting the tracer down.
+- The other 9 are existing parametrised architecture tests that now also cover the new
+  modules.
+
+Live check (not part of the suite): with the local `observability` profile, the smoke
+scripts' workflows appear as complete traces and the ML trace's `mlflow_run_id` resolves to
+the MLflow run (see [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md)).
+
+Phase 7 (1128 tests, 99.0%) added 319, all on deterministic synthetic data or the sample CSVs,
+none needing MLflow infrastructure:
 
 - `test_ml_plan.py` (53): MLPlan structure (versioned defaults, policy order, class-name /
   import / code injection, extra fields, pathological splits, strict types, metric/task
@@ -190,7 +227,7 @@ Metrics per case, logged as Langfuse scores:
 | Tool selection | expected intent/agent path taken |
 | Hallucination | grounding check: every number in the answer exists in the computed results |
 | Relevance | LLM-as-judge rubric (flagged as the weakest signal) |
-| Latency, tokens, cost | from Langfuse traces |
+| Latency, tokens, cost | from Langfuse traces (available since Phase 8; cost only where Langfuse knows the model's price) |
 
 ### Known limitations of automated evaluation
 

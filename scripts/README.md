@@ -23,5 +23,9 @@ Developer scripts. Each one is added in the phase that needs it:
   instead of a model family, a wrong prediction schema, another user's model). Also checks the
   analysis route still works.
   Run: `python scripts/smoke_ml_workflow.py --base-url http://localhost:8000`
+- Tracing (Phase 8): the smoke scripts need no changes. With `LANGFUSE_ENABLED=true` and the
+  `observability` profile running, every workflow they start appears in the Langfuse UI as an
+  `ai-data-analyst.workflow` trace (the ML trace carries the MLflow run id); with Langfuse off
+  or down they behave exactly the same.
 - `smoke_test.py`: end-to-end Scenarios A/B/C against a running stack (Phases 9 and 15)
 - `dev.ps1`: Windows helper mirroring the Makefile targets, since `make` isn't available by default on Windows (Phase 1)

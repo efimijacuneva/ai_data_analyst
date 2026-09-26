@@ -3,8 +3,9 @@
 > **Status:** The graph was built in Phase 5. Phase 6 added the LLM layer: provider-agnostic
 > intent routing, structured planning with bounded repair, and a grounding-checked narrative.
 > Phase 7 added the **ML route** (`ml_planner` → `ml_validator` → `ml_trainer`, see
-> [ml-pipeline.md](ml-pipeline.md)). Code: `backend/app/agents/` (graph, nodes, prompts,
-> planners, grounding) and `backend/app/llm/` (provider abstraction, providers, structured output).
+> [ml-pipeline.md](ml-pipeline.md)). Phase 8 traces every run in **Langfuse** (§10). Code:
+> `backend/app/agents/` (graph, nodes, prompts, planners, grounding) and `backend/app/llm/`
+> (provider abstraction, providers, structured output).
 
 ## 1. Principle: the model decides *what*, deterministic services decide *how*
 
@@ -274,9 +275,13 @@ asynchronous worker arrives in Phase 9.
 
 **Usage metadata.** Every call (success or failure) produces an `LLMCallRecord`: `task`,
 `provider`, `model`, `prompt_version`, `attempt`, `status`, `error_code`, `latency_ms` and
-`usage {input, output, total}` (Langfuse's `usage_details` shape, ready for Phase 8). Records
-accumulate in `WorkflowState.llm_calls`, appear in the API response and in failure details, and
-are logged as `llm_call_completed`.
+`usage {input, output, total}` (Langfuse's `usage_details` shape). Records accumulate in
+`WorkflowState.llm_calls`, appear in the API response and in failure details, and are logged as
+`llm_call_completed`. Since Phase 8 the recorder also notifies an optional `LLMCallListener`
+when a call starts (`LLMCallStart`: task, provider, model, prompt version, attempt, output cap)
+and finishes (the same `LLMCallRecord`); the workflow's trace is that listener, so each call
+becomes one Langfuse generation. Listener failures are logged (`llm_call_listener_failed`,
+exception type only) and never affect the call.
 
 ## 6. Errors and final status
 
@@ -372,8 +377,21 @@ The `anthropic`, `openai`, `httpx*` and `httpcore*` loggers are pinned to WARNIN
 `LOG_LEVEL` is. The key is a `SecretStr` (never in `repr`, dumps or validation errors) that
 lives only in `.env`; it is passed to the SDK client and nowhere else.
 
-## 11. Boundary with Phase 8+
+**Traced** (Phase 8, [observability.md](observability.md#2-langfuse-phase-8)): the graph is
+not rewritten and no business logic runs in callbacks. `AnalysisWorkflow.run` opens one trace
+per `workflow_id` (via the `Tracer` in `WorkflowContext`, no-op by default) and closes it with
+the final summary (or as `failed` if the graph raises); the existing node wrapper calls
+`observe_node_start` / `observe_node_end` (`agents/observation.py`), which turn the node's
+state update into allowlisted metadata (attempt, outcome, validity and issue codes, row
+counts, chart type, MLflow ids, grounding outcome...); the LLM recorder's listener adds the
+generations. Planner repairs and narrative regenerations appear as `retry_kind`
+`planner_repair` / `grounding_regeneration` on the second attempt. Every helper is guarded, so
+a tracing or extraction failure can never change a node's result (tested: identical workflow
+state with a broken tracer).
 
-Phase 7 added the ML route (above and [ml-pipeline.md](ml-pipeline.md)). Not implemented:
-Langfuse (Phase 8: `LLMCallRecord` and the MLflow run id are the units it will link), Redis and
-Celery (Phase 9: training and the workflow move to a worker with the same limits).
+## 11. Boundary with Phase 9+
+
+Phase 7 added the ML route (above and [ml-pipeline.md](ml-pipeline.md)); Phase 8 added tracing.
+Not implemented: Redis and Celery (Phase 9: training and the workflow move to a worker with the
+same limits; the trace id stays derived from the workflow id, so a queued workflow keeps one
+trace).

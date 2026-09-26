@@ -8,6 +8,7 @@ Wiring (who gets which dependency) lives here, not in the nodes:
       -> final WorkflowState (status, plan, result, visualization, report, errors)
 """
 
+import dataclasses
 import logging
 import time
 import uuid
@@ -20,6 +21,7 @@ from app.agents.graph import RECURSION_LIMIT, CompiledWorkflow, default_graph
 from app.agents.ml_planner import LLMMLPlanner, MLPlanner
 from app.agents.narrative import FactOnlyReportWriter, LLMReportWriter, ReportWriter
 from app.agents.nodes import WorkflowContext
+from app.agents.observation import fail_trace, finish_trace, start_trace
 from app.agents.planner import LLMPlanner, Planner, demo_planner
 from app.agents.routing import IntentRouter, LLMIntentRouter, StaticIntentRouter
 from app.agents.state import WorkflowState
@@ -33,6 +35,7 @@ from app.core.logging import bind_context
 from app.llm.base import LLMProvider
 from app.llm.factory import build_llm_provider
 from app.llm.structured import LLMCallRecorder
+from app.observability.base import NOOP_TRACER, Tracer, WorkflowTraceStart
 from app.services.analysis.errors import PlanIssue
 from app.services.analysis.plan import AnalysisPlan
 from app.services.analysis.service import AnalysisEngine, validate_plan
@@ -100,6 +103,7 @@ def create_workflow_context(
     owner_id: uuid.UUID,
     provider: LLMProvider | None = None,
     ml_tracker: ExperimentTracker | None = None,
+    tracer: Tracer = NOOP_TRACER,
 ) -> WorkflowContext:
     def schema_validator(
         plan: AnalysisPlan, column_schema: list[dict[str, str]]
@@ -125,6 +129,7 @@ def create_workflow_context(
             MLService(session, storage, settings, tracker=ml_tracker), owner_id
         ),
         ml_limits=MLLimits.from_settings(settings),
+        tracer=tracer,
     )
 
 
@@ -152,11 +157,32 @@ class AnalysisWorkflow:
             user_question=question,
         )
         started = time.perf_counter()
-        with bind_context(user_id=str(owner_id), dataset_id=str(dataset_id)):
-            output = self._graph.invoke(
-                initial, context=self._context, config={"recursion_limit": RECURSION_LIMIT}
-            )
+        # One trace per run (no-op unless Langfuse is enabled). It only observes: every
+        # call into it is guarded, and it never sees the question or any data.
+        trace = start_trace(
+            self._context.tracer,
+            WorkflowTraceStart(
+                workflow_id=initial.workflow_id,
+                user_id=owner_id,
+                dataset_id=dataset_id,
+                requested_version_id=version_id,
+                request_id=request_id,
+            ),
+        )
+        context = dataclasses.replace(self._context, trace=trace)
+        context.llm_calls.listener = trace
+        try:
+            with bind_context(user_id=str(owner_id), dataset_id=str(dataset_id)):
+                output = self._graph.invoke(
+                    initial, context=context, config={"recursion_limit": RECURSION_LIMIT}
+                )
+        except BaseException:
+            fail_trace(trace)
+            raise
+        finally:
+            context.llm_calls.listener = None
         final = WorkflowState.model_validate(output)
+        finish_trace(trace, final, round((time.perf_counter() - started) * 1000, 2))
         logger.info(
             "workflow_completed",
             extra={

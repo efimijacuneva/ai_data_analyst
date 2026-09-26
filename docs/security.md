@@ -40,6 +40,8 @@
 | 19 | Vulnerable dependencies / images | Pinned lockfile, slim base images, non-root containers, ECR scan on push, dependency audit in CI | 1, 13 |
 | 20 | Model deserialization | ✅ *Phase 7:* models are loaded only from our own MLflow store (never uploaded), in **skops** format (no pickle anywhere in the application, enforced by an architecture test), after checking the file's SHA-256 against the owner-scoped `ml_models` row, with an explicit allowlist of trusted types; a crafted artifact referencing `os.system` is refused even with a matching hash (tested) | 7 |
 | 22 | **LLM-driven code or resource abuse in ML** | ✅ *Phase 7:* the model only produces an `MLPlan` (enums and column names; no code, class names, imports, hyperparameters or paths, tested over the model tree); `MODEL_REGISTRY` maps enums to classes (no lookup by name); training runs in a separate process killed after `ML_TRAIN_TIMEOUT_SECONDS` with `RLIMIT_DATA` = `ML_MAX_MEMORY_MB`, plus row/feature/candidate/category/matrix/model-size limits; the training process has no network, database or storage access | 7 |
+| 24 | **Sensitive data in telemetry** (questions, prompts, completions, rows, predictions, keys sent to a tracing backend) | ✅ *Phase 8:* the tracing interface carries identifiers only (tested over its fields); metadata passes an allowlist of keys with short, character-restricted scalar values; the adapter never sets observation input/output (architecture test) and installs the SDK `mask`; only our own spans are exported, through a private `TracerProvider`; the user is the internal UUID. Tests assert on the exact exported OTLP payload; a live scan of a local Langfuse found no question, prompt, completion, data value or key | 8 |
+| 25 | Observability outage as a denial of service | ✅ *Phase 8:* exports run on a background thread with a bounded timeout; every trace call is guarded (first failure → one `observability_error` with the exception type, then the trace is inert); misconfiguration falls back to the no-op tracer; tested against SDK exceptions and a local server that is unreachable, rejects credentials, errors, returns garbage or hangs | 8 |
 | 23 | Cross-user model access | ✅ *Phase 7:* every `ml_models` read takes `owner_id` (architecture test over the repository); foreign models and datasets return 404 for read, predict and train (tested); MLflow never decides access; rows are immutable (trigger) | 7 |
 
 ## 3. Secrets handling rules
@@ -56,6 +58,13 @@
   to the MLflow server only, and its database password is passed as an environment variable
   (never on the command line). Nothing sent to MLflow contains keys, passwords, tokens,
   prompts, LLM output or dataset rows (tested against the tracking request).
+- Langfuse (Phase 8): `LANGFUSE_SECRET_KEY` is a `SecretStr`, given only to the SDK client;
+  it and the public key, like every Langfuse profile secret (database, ClickHouse, Redis,
+  MinIO passwords, salt, encryption key, NextAuth secret, initial user password), exist only
+  in `.env`; `docker-compose.yml` references them without defaults and `.env.example` leaves
+  them empty. `langfuse-config-check` names missing variables (never values). Tracing
+  errors log the exception type only, so an upstream error echoing a key never reaches the
+  logs (tested with a key embedded in the exception message).
 - The app refuses to start in `production` if `JWT_SECRET` is missing or too short (Phase 1/2).
 
 ## 4. Security review log
@@ -78,11 +87,14 @@
 | Upload parsing and profiling run inside the API request | No worker yet | Moves to Celery in Phase 9 |
 | Frontend token storage (`sessionStorage`) is XSS-exposed | Bearer tokens keep CSRF out of scope | Phase 10 adds a strict CSP; httpOnly cookies are the hardening path |
 | Prompts and dataset-derived context are sent to the configured LLM provider | Needed for planning; bounded to schema, profile statistics and ≤ 5 short frequent values per column, never rows or identifiers | Choose a provider/data-processing agreement fit for the data; `AGENT_PLANNER=deterministic` sends nothing |
-| The grounding check is lexical (English phrase lists, cannot verify number↔category attribution) | Deterministic and testable; failure mode is the fact-only narrative | Phase 8 evaluation scores |
+| The grounding check is lexical (English phrase lists, cannot verify number↔category attribution) | Deterministic and testable; failure mode is the fact-only narrative; grounding outcomes are now visible per trace in Langfuse | Langfuse evaluation scores (later) |
 | No per-user LLM budget or rate limit | Single-tenant demo scale | Phase 11 (with login rate limiting) |
 | Local MLflow server has no authentication | Bound to 127.0.0.1 and the Compose network; host-header allowlist | Phase 12 (auth / private network on AWS) |
 | MLflow runs and artifacts are not deleted with their dataset | The app row cascades; MLflow cleanup needs its own job | Phase 11 hardening |
 | Training is synchronous inside the API request (separate killable process) | No worker yet | Phase 9 (Celery, same limits) |
+| Traces do not contain content, so a trace alone cannot show *what* the model said | Privacy by default; the node, attempt, codes and grounding outcome are usually enough, and the application's own result holds the content | An explicit, access-controlled opt-in only if a real need appears |
+| Trace metadata includes the internal user, dataset and workflow UUIDs | Needed for correlation; they are opaque, not personal data | Treat Langfuse access like application-database access |
+| The local Langfuse UI has password login (one initial user) and self-signup is not disabled | Bound to 127.0.0.1; local development only | Phase 12 (SSO or private network; `AUTH_DISABLE_SIGNUP`) |
 
 ### Phase 3 review (2026-09-25)
 
@@ -139,3 +151,17 @@
 | A new transitive dependency (`cryptography`, via MLflow) tightened PyJWT's key typing | the `alg=none` test now passes `key=""` (PyJWT's "no key"), behaviour unchanged |
 | MLflow 3 enables anonymous usage telemetry to its maintainers by default (it wrote an installation id into the bind-mounted `backend/.config/` during development runs) | `MLFLOW_DISABLE_TELEMETRY=true` and `DO_NOT_TRACK=true` in both images (API and MLflow server); verified `is_telemetry_disabled()`; the generated file was removed |
 | API and MLflow logs (live scan) | metadata only; no feature values, predictions, tokens or passwords |
+
+### Phase 8 review (2026-09-26)
+
+| Finding | Fix |
+|---|---|
+| Framework callback handlers (LangChain/LangGraph) record each node's input and output state, i.e. the question, prompts, rows and answers | not used; the graph reports through explicit, guarded helpers that pass allowlisted metadata only |
+| The Langfuse v4 SDK is OpenTelemetry-based: on the global tracer provider it would also export other libraries' spans (e.g. GenAI auto-instrumentation that records prompts) | a private `TracerProvider` and `should_export_span=is_langfuse_span`; architecture tests confine the SDK and OpenTelemetry to `app/observability/` |
+| A non-fatal node error code was overwritten with an empty value when the node span ended | fixed (the code is kept), regression test |
+| The tracer shutdown in the application lifespan was unguarded, so a failing tracing backend broke application shutdown | guarded and logged as `observability_error`; tested with an exploding tracer |
+| SDK and OpenTelemetry debug loggers can print span payloads and request details | `langfuse` and `opentelemetry` loggers pinned to WARNING like the other SDK loggers |
+| The official self-host compose file has `CHANGEME` defaults for every secret and publishes the database, ClickHouse, Redis and MinIO ports | no defaults (a config-check service refuses to start the stack until all are set, naming only the missing variables); only the web UI is published, on 127.0.0.1; an own database, not the application's |
+| Langfuse sends anonymous usage telemetry to its maintainers by default | `TELEMETRY_ENABLED=false` on web and worker |
+| The Langfuse server stores the public key as a span attribute and sets `service.name=unknown_service` | the public key is not a secret; `service.name` is now set explicitly |
+| API and Langfuse logs, stored observations (live scan) | identifiers, codes, counts, timings and token usage only; no question, prompt, completion, data value, prediction, password or key |

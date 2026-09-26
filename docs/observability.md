@@ -2,8 +2,8 @@
 
 > **Status:** Structured logging, request IDs and health endpoints are **implemented** (Phase 1;
 > readiness covers object storage since Phase 3).
-> MLflow experiment tracking is implemented (Phase 7). Langfuse follows in Phase 8 and
-> CloudWatch in Phase 12.
+> MLflow experiment tracking is implemented (Phase 7) and Langfuse LLM/agent tracing
+> (Phase 8). CloudWatch follows in Phase 12.
 
 Three signals, each answering a different question:
 
@@ -44,14 +44,19 @@ Three signals, each answering a different question:
   `LLMCallRecord`s are returned in the workflow response (`llm_calls`) and in failure details.
   **Intentionally not logged:** prompts, completions, the question, plan or result values, API
   keys and authorization headers. The `anthropic`, `openai`, `httpx`, `httpx2`, `httpcore` and
-  `httpcore2` loggers are pinned to WARNING whatever `LOG_LEVEL` is, so SDK debug output (which
-  includes request details) never reaches the logs.
+  `httpcore2` loggers (and, since Phase 8, `langfuse` and `opentelemetry`) are pinned to
+  WARNING whatever `LOG_LEVEL` is, so SDK debug output (which includes request details and
+  span payloads) never reaches the logs.
 - ML (Phase 7): `ml_training_completed` (model id, dataset/version ids, task, selected
   family, candidate/row/feature/warning counts, MLflow run id, duration),
   `ml_prediction_completed` (model id, row count), `ml_training_timeout`,
   `ml_training_process_died`, `ml_training_failed` (exception type only),
   `mlflow_logging_failed` / `mlflow_download_failed` (exception type only). **Never logged:**
   feature values, predictions, target values or MLflow error text.
+- Tracing (Phase 8): `observability_error` (backend, operation, exception type only) when the
+  tracing backend fails, `observability_disabled` (reason) at startup when Langfuse is enabled
+  but incomplete, `llm_call_listener_failed` (exception type only); `application_startup` logs
+  the active tracer (`observability`: `langfuse` or `disabled`).
 - Database errors: SQLAlchemy runs with `hide_parameters=True`, and PostgreSQL `DETAIL:` lines
   (which contain row values) are replaced with `[REDACTED]` in every formatted traceback.
 - Errors: full stack traces go to the logs (internal). Clients get only
@@ -59,48 +64,162 @@ Three signals, each answering a different question:
 
 ## 2. Langfuse (Phase 8)
 
-### Trace hierarchy
+Langfuse answers **"what happened during my LLM/agent workflow?"**: which route the request
+took, which nodes ran and how long each took, which LLM calls were made (task, model, prompt
+version, attempt, tokens, latency, errors), whether a plan had to be repaired or a narrative
+regenerated, how the workflow ended, and which MLflow run it produced.
 
-One trace per analysis. The trace id is stored on the `analyses` row, so the UI and support
-can jump from an analysis to its trace.
+### Architecture
 
 ```mermaid
-flowchart TD
-    T["Trace: analysis {analysis_id}<br/>user_id, dataset_version_id, question"]
-    T --> S1[Span: load_context]
-    T --> S2[Span: orchestrator]
-    S2 --> G1["Generation: intent + plan<br/>model, prompt, tokens, cost, latency"]
-    T --> S3[Span: analysis_agent]
-    S3 --> G2[Generation: analysis plan]
-    S3 --> V1[Span: tool validate_plan]
-    S3 --> X1["Span: tool duckdb_execute<br/>rows, duration"]
-    T --> S4[Span: visualization_agent]
-    S4 --> X2[Span: tool render_chart]
-    T --> S5[Span: report_agent]
-    S5 --> G3[Generation: final answer]
-    S5 --> V2[Span: grounding_check]
-    T --> SC["Scores: grounded, task_success<br/>and eval scores (offline)"]
+flowchart LR
+    user([User]) --> api[FastAPI]
+    api --> wf["AnalysisWorkflow.run<br/>(one trace per workflow_id)"]
+    wf --> nodes[LangGraph nodes]
+    nodes -->|"node start/end<br/>(guarded helpers)"| trace
+    nodes --> llm["LLM calls<br/>(LLMCallRecorder)"]
+    llm -->|"LLMCallListener<br/>start/finish"| trace
+    nodes --> analysis[AnalysisEngine / DuckDB]
+    nodes --> ml["MLService<br/>(train)"]
+    ml --> mlflow[("MLflow<br/>run, params, metrics, model")]
+    subgraph obs["app/observability (never in the correctness path)"]
+        trace["WorkflowTrace protocol<br/>(no-op by default)"] --> lf["LangfuseTracer<br/>safe_metadata + mask"]
+    end
+    lf -. "OTLP, background thread" .-> langfuse[("Langfuse<br/>traces")]
+    langfuse -. "mlflow_run_id" .-> mlflow
+    mlflow -. "ada.workflow_id" .-> langfuse
 ```
 
-- **Generations** record model name, input/output, token usage and latency as reported by
-  the provider. Phase 6 already produces this metadata per call as `LLMCallRecord` (task,
-  provider, model, prompt version, attempt, status, latency, `usage{input, output, total}`
-  matching Langfuse's `usage_details`); Phase 8 only has to forward it. Cost is computed by Langfuse from its model price table, or from the usage we
-  send. Nothing is fabricated: when a provider does not return usage, the field stays empty.
-- **Retries** appear as separate generations with a `retry` attribute. **Errors** mark the span level as `ERROR`.
-- The `fake` provider still produces real traces (model name `fake`) when Langfuse is enabled,
-  so the tracing code path is testable without an API key.
-- When `LANGFUSE_ENABLED=false`, the tracing wrapper is a **no-op**, and the app never
-  depends on Langfuse being up.
+* **Provider-neutral interface** (`app/observability/base.py`): `Tracer` →
+  `WorkflowTrace` (`start_node`, `end_node`, `event`, `llm_call_started`,
+  `llm_call_finished`, `finish`). The workflow depends on it; `NoopTracer` is the default.
+  `LangfuseTracer` (`langfuse_tracer.py`) is the only module that imports the Langfuse SDK
+  (architecture test).
+* **Three existing hooks, no business-logic changes:** `AnalysisWorkflow.run` starts and
+  finishes the trace; the graph's node wrapper reports node start/end through guarded helpers
+  (`app/agents/observation.py`); `LLMCallRecorder` (Phase 6) notifies an `LLMCallListener`
+  when a call starts and finishes, so the generation observation reuses the existing
+  `LLMCallRecord` (no second usage model). LangChain/LangGraph callback handlers are **not**
+  used: they capture node inputs and outputs (the question, rows, prompts).
+* **SDK:** `langfuse` 4.15.6 (the v4, OpenTelemetry-based SDK), with its own `TracerProvider`
+  (the global one is untouched), `should_export_span=is_langfuse_span` (only our spans; no
+  GenAI auto-instrumentation spans, which may carry prompts), the redaction `mask`, and the
+  OTel resource `service.name=ai-data-analyst-api`. Server: Langfuse **4.46.0** (v4
+  "events-only" mode: data is read through `/api/public/v2/observations`).
 
-### Self-hosting
+### Trace model
 
-Langfuse v3 self-hosting needs its own set of services: web and worker containers,
-PostgreSQL, ClickHouse, Redis and S3-compatible blob storage. We run it as an **optional
-Docker Compose profile** (`--profile observability`) that follows the official Langfuse
-docker-compose, with image versions pinned from upstream in Phase 8. It is not bundled into
-the core stack, because that would double the stack's resource use for a feature that is
-optional in local development.
+One trace per workflow run. The trace id is **derived from the `workflow_id`**
+(`Langfuse.create_trace_id(seed=workflow_id)`), so a workflow id from an API response or a log
+line finds its trace; repairs and regenerations never create extra traces.
+
+| Observation | Type | Metadata (all allowlisted, see Privacy) |
+|---|---|---|
+| `workflow` (root) | agent | workflow, dataset, requested version, request ids; at the end: status, route, intent, planner, planning attempts, node/LLM-call counts, total tokens, failed node, error code/category, dataset version, **model id, MLflow run/experiment id**, narrative source, grounding result, duration |
+| `orchestrator` (the router) | span | intent, route |
+| `dataset_context` | span | version id/number, row and column counts, profile available |
+| `analysis_planner`, `ml_planner` | span | attempt, `retry_kind` (`initial`/`planner_repair`), outcome (`plan`/`repair_requested`/`failed`), planner |
+| `analysis_validator`, `ml_validator` | guardrail | attempt, valid, issue count, issue codes |
+| `analysis_executor` | tool | row count, truncated, mode |
+| `ml_trainer` | tool | **model id, MLflow run id, experiment id**, task type, selected family, candidate count, rows used, warning count |
+| `visualization_planner` | span | chart type, chart count |
+| `report_preparation` | span | report kind, key metric count |
+| `report_narrative` + event `grounding` | span + event | narrative source, grounding (`passed`/`fallback`/`not_applicable`), LLM attempts, rejected issue count and kinds |
+| `llm.<task>` (route, plan, ml_plan, report) | generation | model, provider, prompt version, attempt, `retry_kind`, status, error code/category, latency; `usage_details {input, output, total}` |
+| `complete` / `handle_failure` | span | status |
+| event `workflow.result` | event | carries the final trace-level metadata (status, route, MLflow run id, ...) |
+
+Trace-level attributes: `user_id` (internal UUID), trace name `ai-data-analyst.workflow`,
+tags `ai-data-analyst`, `status:<status>`, `route:<route>`, environment (`APP_ENV`), release
+(app version). Every node has start/end times and `status`; failed nodes and calls have level
+`ERROR`, `status_message` = the error code, and an `error_category`.
+
+**Retries and repairs are metadata, not new traces:** a planner repair is a second planner
+node and a second `llm.plan` generation with `attempt=2, retry_kind=planner_repair`; a
+grounding regeneration is a second `llm.report` with `retry_kind=grounding_regeneration`, and
+the `grounding` event says `passed` or `fallback`. Transport retries inside the provider SDKs
+(connection errors, 429/5xx) are not visible to the application; they are part of one
+generation's latency (see agents.md §5).
+
+**Error categories** (`app/observability/errors.py`) are derived from the existing safe error
+codes: `timeout`, `authentication_error`, `rate_limited`, `provider_error`, `malformed_output`,
+`validation_error`, `planning_failed`, `grounding_failed`, `execution_failed`,
+`ml_training_failed`, `artifact_error`, `tracking_error`, `not_found`, `internal_error`, ...
+No exception text or message is ever used.
+
+**Cost:** we send token usage only (`usage_details`); we never send `cost_details` and hold no
+price table. Langfuse computes a cost only where its own model price table knows the model
+(e.g. current Anthropic/OpenAI model names); the offline `fake-model` has no cost.
+
+### MLflow ↔ Langfuse
+
+| | MLflow (Phase 7) | Langfuse (Phase 8) |
+|---|---|---|
+| Question it answers | "What happened to my ML experiment/model?" | "What happened during my LLM/agent workflow?" |
+| Unit | run (params, metrics, model artifact) | trace (nodes, LLM generations, events) |
+| Link | tag `ada.workflow_id` (→ the trace id is derived from it) | metadata `mlflow_run_id`, `mlflow_experiment_id`, `model_id` on the trace and the `ml_trainer` observation |
+
+Debugging path: question → Langfuse trace (by workflow id) → `ml_planner` (attempts, repair)
+→ `ml_trainer` (`mlflow_run_id`) → MLflow run → metrics and model artifact. Verified live: the
+run id on a trace resolves to a FINISHED MLflow run whose `ada.workflow_id` tag is that trace's
+workflow id. Works for classification and regression (tested).
+
+### Privacy and redaction
+
+Default and only behaviour: **metadata only**. There is deliberately no switch to record
+content: the tracing layer never receives the question, prompts, completions, plan values,
+dataset rows, predictions, feature values or credentials.
+
+1. **Interfaces carry no content:** `WorkflowTraceStart` and `LLMCallStart` have only
+   identifiers and versions (architecture test over their fields).
+2. **Allowlist** (`redaction.safe_metadata`): only listed keys (ids, codes, counts, timings,
+   versions); values must be scalars; strings ≤ 200 characters of `[A-Za-z0-9 _.:,/@+=-]`, so a
+   prompt, JSON, traceback, header or row cannot fit. Everything else is dropped.
+3. **Never input/output:** the adapter never sets observation input or output (architecture
+   test); the SDK `mask` replaces anything that would be exported there and re-filters metadata.
+4. **Only our spans, only our provider:** own `TracerProvider`, `should_export_span`.
+5. **User identity:** the internal user UUID, never an email.
+
+Tests assert on the exact OTLP payload (in-memory exporter) that the question, system and user
+prompts, completions (plan JSON, narrative), dataset values, test metrics/feature names of ML
+runs, the Langfuse secret key and authorization headers are absent; the live check against a
+local Langfuse found none of them in the stored observations either.
+
+### Failure behaviour: never in the correctness path
+
+* Exports run in the SDK's background batch processor (bounded by `LANGFUSE_TIMEOUT_SECONDS`);
+  no request waits for Langfuse. The only blocking call is `shutdown()` at application exit.
+* Every trace method is guarded: the first SDK failure is logged as `observability_error`
+  (exception type only) and that trace stops recording; the workflow continues. The agent-side
+  helpers are guarded too, so a bug in metadata extraction cannot fail a node.
+  `LLMCallRecorder` isolates its listener; the app's shutdown hook isolates the tracer.
+* Misconfiguration never prevents startup: disabled, incomplete or unbuildable configuration
+  yields the no-op tracer (with `observability_disabled` for the last two).
+* Tested with SDK exceptions at every stage, a failing tracer/trace/listener, and a local
+  HTTP server playing Langfuse: unreachable, 401, 500, garbage response, hanging (workflow
+  unaffected, never slower; shutdown bounded by the timeout, ~1.5 s with a hanging server).
+
+### Configuration
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `LANGFUSE_ENABLED` | `false` | tracing on/off; the app runs without Langfuse credentials |
+| `LANGFUSE_BASE_URL` | Compose: `http://langfuse-web:3000` | where traces go |
+| `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | empty | project keys (secret is a `SecretStr`; only in `.env`) |
+| `LANGFUSE_SAMPLE_RATE` | `1.0` | fraction of workflows traced |
+| `LANGFUSE_TIMEOUT_SECONDS` | `5` | per export request |
+
+### Self-hosting (local only)
+
+`docker compose --profile observability up -d` starts Langfuse v4 as upstream defines it:
+`langfuse-web` and `langfuse-worker` (4.46.0), ClickHouse 25.12, Redis 7.4, MinIO (pinned by
+digest), and its **own** PostgreSQL: none of it shared with the application's database,
+bucket or (future) Redis. Differences from the official compose file: every secret comes from
+`.env` (no `CHANGEME` defaults; `langfuse-config-check` refuses to start the stack until all
+are set, while the default stack is unaffected), Langfuse's own telemetry is off
+(`TELEMETRY_ENABLED=false`), only the web UI is published and only on `127.0.0.1`
+(`LANGFUSE_PORT`, 3000), and the first start creates the organisation, the project with the
+app's keys, and one UI user (`LANGFUSE_INIT_*`). Nothing here is deployed; AWS is Phase 12.
 
 ## 3. MLflow (Phase 7)
 
@@ -113,9 +232,8 @@ version, workflow, model id, app and plan version) with one child run per candid
 the model artifact and `ml_plan.json` / `evaluation.json`.
 
 **Why MLflow and Langfuse are separate:** MLflow answers "which model, trained on which data
-with which parameters, performs how well?"; Langfuse (Phase 8) answers "what did the agent and
-the LLM do, and what did it cost?". The workflow already carries the MLflow run id next to the
-LLM call records, so a Phase 8 trace can link to the run.
+with which parameters, performs how well?"; Langfuse answers "what did the agent and the LLM
+do, and what did it cost?". They are linked both ways (section 2, MLflow ↔ Langfuse).
 
 ## 4. Health endpoints (Phase 1)
 

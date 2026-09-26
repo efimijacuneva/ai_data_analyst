@@ -27,6 +27,8 @@ from app.core.middleware import (
 from app.db.database import Database
 from app.llm.base import LLMProvider
 from app.llm.factory import build_llm_provider
+from app.observability.base import Tracer
+from app.observability.factory import build_tracer
 from app.schemas.errors import ErrorResponse
 from app.services.ml.tracking import ExperimentTracker, build_tracker
 from app.services.storage.base import ObjectStorage
@@ -57,6 +59,7 @@ def create_app(
     storage: ObjectStorage | None = None,
     llm_provider: LLMProvider | None = None,
     ml_tracker: ExperimentTracker | None = None,
+    tracer: Tracer | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level, settings.log_format)
@@ -70,6 +73,9 @@ def create_app(
     # MLFLOW_TRACKING_URI = ML endpoints answer 503 ML_TRACKING_NOT_CONFIGURED.
     if ml_tracker is None:
         ml_tracker = build_tracker(settings)
+    # LLM/agent tracing (Langfuse, Phase 8): no-op unless enabled and configured; never
+    # a reason for the application to fail to start.
+    workflow_tracer = tracer or build_tracer(settings)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -82,9 +88,17 @@ def create_app(
                 "llm_provider": llm_provider.name if llm_provider else None,
                 "llm_model": llm_provider.model if llm_provider else None,
                 "ml_tracking": "mlflow" if ml_tracker is not None else "disabled",
+                "observability": workflow_tracer.name,
             },
         )
         yield
+        try:
+            workflow_tracer.shutdown()  # flushes queued spans (bounded by its timeout)
+        except Exception as exc:  # observability must never break shutdown either
+            logger.warning(
+                "observability_error",
+                extra={"operation": "shutdown", "error_type": type(exc).__name__},
+            )
         db.dispose()
         logger.info("application_shutdown")
 
@@ -100,6 +114,7 @@ def create_app(
     app.state.storage = object_storage
     app.state.llm_provider = llm_provider
     app.state.ml_tracker = ml_tracker
+    app.state.tracer = workflow_tracer
 
     register_exception_handlers(app)
 

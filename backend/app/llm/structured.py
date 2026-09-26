@@ -13,8 +13,9 @@ state and, from Phase 8, Langfuse). Prompts and completions are never logged.
 import json
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -60,14 +61,50 @@ class LLMCallRecord(BaseModel):
     usage: LLMUsageRecord = LLMUsageRecord()
 
 
+@dataclass(frozen=True)
+class LLMCallStart:
+    """What is known when a call begins (metadata only; never the prompt)."""
+
+    task: LLMTask
+    provider: str
+    model: str
+    prompt_version: str
+    attempt: int
+    max_output_tokens: int
+
+
+class LLMCallListener(Protocol):
+    """Observer of LLM calls (Phase 8 tracing). Implementations must not raise; the
+    recorder still isolates them, so an observer can never fail a call."""
+
+    def llm_call_started(self, call: LLMCallStart) -> None: ...
+
+    def llm_call_finished(self, record: LLMCallRecord) -> None: ...
+
+
 class LLMCallRecorder:
-    """Collects the records of one workflow run (nodes drain it into the state)."""
+    """Collects the records of one workflow run (nodes drain it into the state) and
+    notifies an optional listener as calls start and finish."""
 
     def __init__(self) -> None:
         self._records: list[LLMCallRecord] = []
+        self.listener: LLMCallListener | None = None
+
+    def started(self, call: LLMCallStart) -> None:
+        if self.listener is not None:
+            self._notify(self.listener.llm_call_started, call)
 
     def add(self, record: LLMCallRecord) -> None:
         self._records.append(record)
+        if self.listener is not None:
+            self._notify(self.listener.llm_call_finished, record)
+
+    @staticmethod
+    def _notify(callback: Callable[[Any], None], payload: Any) -> None:
+        try:
+            callback(payload)
+        except Exception as exc:  # observability must never fail an LLM call
+            logger.warning("llm_call_listener_failed", extra={"error_type": type(exc).__name__})
 
     def drain(self) -> list[LLMCallRecord]:
         records, self._records = self._records, []
@@ -88,6 +125,17 @@ def generate[T: BaseModel](
     attempt: int = 1,
     recorder: LLMCallRecorder | None = None,
 ) -> StructuredResult[T]:
+    if recorder is not None:
+        recorder.started(
+            LLMCallStart(
+                task=request.task,
+                provider=provider.name,
+                model=provider.model,
+                prompt_version=request.prompt_version,
+                attempt=attempt,
+                max_output_tokens=request.max_output_tokens,
+            )
+        )
     started = time.perf_counter()
     usage = LLMUsage()
     try:

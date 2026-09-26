@@ -59,7 +59,7 @@ flowchart TB
 
     subgraph obs["Observability"]
         mlflow[MLflow<br/>runs, metrics, model artifacts]
-        langfuse[Langfuse<br/>traces, generations, cost]
+        langfuse[Langfuse<br/>traces, generations, tokens]
         logs[Structured JSON logs<br/>CloudWatch in AWS]
     end
 
@@ -79,7 +79,8 @@ flowchart TB
     orch & ana & ml & rep -. structured calls .-> llm
     worker --> pg
     worker --> s3
-    agent_graph -. traces .-> langfuse
+    agent_graph -. "traces (metadata only)" .-> langfuse
+    langfuse -. mlflow_run_id .-> mlflow
     api_layer & async_layer -. logs .-> logs
 ```
 
@@ -94,8 +95,11 @@ flowchart TB
    summary if it cannot be verified (Phase 6, [agents.md](agents.md)).
 3. Results, steps and artifacts are persisted (PostgreSQL rows + S3 objects). The client
    polls `/status` and then reads `/result`.
-4. Each LLM call, tool call and agent step is traced in **Langfuse**. Each ML run is logged
-   in **MLflow**.
+4. Each workflow is one **Langfuse** trace (its id derived from the workflow id): every
+   node, LLM call (generation), retry/repair and the outcome, as metadata only, exported in
+   the background so tracing can never fail or slow a request (Phase 8). Each ML run is
+   logged in **MLflow**; the trace carries the MLflow run id and the run carries the
+   workflow id ([observability.md](observability.md)).
 
 ## 3. Component responsibilities
 
@@ -109,7 +113,7 @@ flowchart TB
 | LLMProvider | Provider-agnostic structured LLM calls (Anthropic, OpenAI-compatible, offline fake): intent routing, `AnalysisPlan` planning, grounded narrative | Swap providers by configuration; deterministic fake provider for tests and key-less demos; model output always validated before use (ADR-009, ADR-025) | 6 |
 | scikit-learn (+ skops) | Allowlisted classification/regression pipelines, evaluation, pickle-free model files | Standard, explainable tabular ML; deterministic and bounded (ADR-026) | 7 |
 | MLflow | Experiment tracking (runs, params, metrics, lineage tags) and model artifacts | ML lifecycle and reproducibility; separate from LLM observability (ADR-011) | 7 |
-| Langfuse | LLM/agent traces, token usage, cost, latency, evals | LLM-specific observability that APM tools lack | 8 |
+| Langfuse | Per-workflow traces: nodes, LLM generations (tokens, latency, attempts), retries, error categories, MLflow link; metadata only, optional, non-fatal | LLM-specific observability that APM tools lack (ADR-012, ADR-027) | 8 |
 | Redis + Celery | Background job queue with retries | Analyses/training take longer than an HTTP request should | 9 |
 | React frontend | Upload, ask, track, inspect results | Usable demo for non-API users | 10 |
 | AWS (S3, ECR, IAM, EC2, CloudWatch) | Hosting | Realistic cloud deployment | 12 |
@@ -149,7 +153,7 @@ Planned module map (created in the phase noted, not as empty placeholders):
 | `agents/` | `state.py`, `models.py`, `planner.py` (Planner protocol, LLM and deterministic planners), `routing.py` (intent routing), `outputs.py` (the only model-produced structures), `prompts.py` (versioned prompts), `narrative.py` + `grounding.py` (grounded report), `demo.py` (offline demo model), `tools.py` (owner-bound tools), `nodes.py`, `graph.py` (topology + routing), `visualization.py`, `report.py`, `workflow.py` (wiring). ML route in Phase 7 | 5–7 |
 | `llm/` | `base.py` (LLMProvider protocol), `factory.py` (the only provider switch), `providers/anthropic.py`, `providers/openai_compatible.py`, `providers/fake.py`, `structured.py` (parsing, call records), `schema.py` (constrained-decoding schema derivation), `prompting.py` (data blocks), `errors.py` | 6 |
 | `services/ml` | `plan.py` (MLPlan DSL), `validation.py`, `preparation.py`, `estimators.py` (allowlist + pipelines), `metrics.py`, `training.py`, `isolation.py` (killable training process), `artifacts.py` (skops + hash), `tracking.py` (MLflow), `results.py`, `service.py` (`MLService`: train, predict) | 7 |
-| `observability/` | `tracing.py` (Langfuse wrapper, no-op when disabled) | 8 |
+| `observability/` | `base.py` (Tracer/WorkflowTrace protocols, no-op), `redaction.py` (metadata allowlist, SDK mask), `errors.py` (error categories), `langfuse_tracer.py` (the only Langfuse SDK user), `factory.py`; the agent side is `agents/observation.py` (guarded node/trace helpers) | 8 |
 | `workers/` | `celery_app.py`, `tasks.py` | 9 |
 
 ## 5. Data model
@@ -217,7 +221,7 @@ erDiagram
         jsonb result
         string error_code
         string celery_task_id
-        string trace_id "Langfuse"
+        string trace_id "Langfuse (derived from the workflow id)"
         timestamptz created_at
         timestamptz started_at
         timestamptz completed_at

@@ -178,9 +178,11 @@ dataset rows (no input example). Any client failure becomes `503 ML_TRACKING_UNA
 and no model row is stored.
 
 **MLflow vs Langfuse:** MLflow records the *ML lifecycle* (parameters, metrics, model
-artifacts, lineage to data versions); Langfuse (Phase 8) will record *LLM/agent behaviour*
-(prompts, generations, tokens, latency). A training run can appear in both (the agent
-trace links to the MLflow run id), but neither replaces the other.
+artifacts, lineage to data versions); Langfuse (Phase 8) records *LLM/agent behaviour*
+(nodes, generations, tokens, latency, retries; metadata only, never prompts or completions).
+A training run appears in both: the trace carries `mlflow_run_id` and the run carries
+`ada.workflow_id` ([observability.md](observability.md#mlflow--langfuse)); neither replaces
+the other.
 
 ## 8. Artifacts, ownership and inference
 

@@ -71,8 +71,8 @@ class WorkflowState(BaseModel):
     errors: Annotated[list[WorkflowError], operator.add] = Field(default_factory=list)
     warnings: Annotated[list[str], operator.add] = Field(default_factory=list)
     steps: Annotated[list[StepRecord], operator.add] = Field(default_factory=list)
-    # Usage metadata of every LLM call (never prompt or completion text); Phase 8 feeds
-    # these records to Langfuse.
+    # Usage metadata of every LLM call (never prompt or completion text); the same records
+    # become Langfuse generations through the recorder's listener (Phase 8).
     llm_calls: Annotated[list[LLMCallRecord], operator.add] = Field(default_factory=list)
 
     @property

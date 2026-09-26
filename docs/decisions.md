@@ -18,7 +18,7 @@ consequences. **Accepted** means the decision is final unless new information ap
 | Anthropic / OpenAI SDKs | Official clients behind one `LLMProvider` interface; timeouts, bounded retries, typed errors | 009, 025 |
 | MLflow | Experiment tracking and model artifacts for the ML engine | 011, 026 |
 | scikit-learn + skops | Allowlisted, explainable tabular models; pickle-free model files | 026 |
-| Langfuse | LLM/agent traces, token usage, cost, latency, evaluation scores | 012 |
+| Langfuse | Per-workflow LLM/agent traces (nodes, generations, tokens, latency, retries), linked to MLflow runs | 012, 027 |
 | Docker | Same runtime everywhere: laptop, CI, AWS | 002 |
 | ECR | Private image registry, IAM-integrated, next to the compute | 015 |
 | AWS | Hosts the deployment; S3/IAM/CloudWatch are industry standard | 015 |
@@ -117,9 +117,11 @@ the smoke test asserts that anonymous access is refused.
 **Consequences.** SeaweedFS is a local-development and CI dependency only. Nothing in the
 application is SeaweedFS-specific: path-style addressing is enabled only when a custom
 endpoint is set. S3 features SeaweedFS lacks (object lock, advanced lifecycle rules) are not
-used by the app. Langfuse (Phase 8) needs its own S3-compatible store and will be pointed at
-this SeaweedFS instance (a separate bucket) instead of Langfuse's bundled MinIO, which is
-verified in Phase 8.
+used by the app. Langfuse needs its own S3-compatible store; the Phase 0 plan was to point it
+at this SeaweedFS instance. *Phase 8 revision:* Langfuse keeps the MinIO of its official
+compose file (a digest-pinned Chainguard image, inside the optional profile only), so the
+optional observability stack shares no store, bucket or credentials with the application and
+matches upstream's tested configuration; SeaweedFS remains the application's store.
 
 **Sources:** MinIO archival ([minio/minio#21714](https://github.com/minio/minio/issues/21714),
 [Storm Developments, 2026](https://stormdevelopments.ca/blog/minio-s-community-edition-is-archived-what-still-runs-in-2026/));
@@ -244,6 +246,14 @@ blob storage. Bundling all of that into the default stack doubles its footprint.
 under `docker compose --profile observability`, following the official compose file. The
 app's tracing wrapper does nothing when `LANGFUSE_ENABLED=false`. Langfuse Cloud is an
 alternative, but only with the owner's approval, since it sends data to a third party.
+
+*Phase 8 implementation:* Langfuse server **v4** (4.46.0, the current major; same component
+set as v3), with its own PostgreSQL (never the application's). Deviations from the official
+compose file: no default secrets (`${VAR:-}` plus a `langfuse-config-check` one-shot service
+that refuses to start the profile until every secret is set, because a `${VAR:?}` reference
+would break `docker compose` for the default stack too), telemetry off, only the web UI
+published and only on `127.0.0.1`, headless initialisation of the organisation, project, keys
+and one user from `.env`. The tracing design is ADR-027.
 
 ## ADR-013: Authentication and authorization
 **Status:** Accepted · implemented in Phase 2
@@ -501,7 +511,7 @@ steered by text hidden in the data (prompt injection).
    (`from None`); prompts, completions, questions and keys are never logged; SDK/HTTP loggers
    are pinned to WARNING. Per-call `LLMCallRecord` (provider, model, prompt version, attempt,
    status, latency, `usage{input, output, total}`) goes to the state, the API response and the
-   logs, in the shape Phase 8 sends to Langfuse.
+   logs, in the shape Langfuse uses (Phase 8 sends the same records as generations).
 9. **Provider specifics stay in providers.** No sampling parameters for Anthropic (current
    Claude models reject them; `LLM_TEMPERATURE` with `anthropic` fails at startup); effort is
    optional. OpenAI-compatible services get `max_tokens` and non-strict `json_schema` (or
@@ -566,3 +576,46 @@ registering models in the MLflow registry (rejected: global names across tenants
 *Consequences:* deterministic, reproducible runs (same data + plan + seed = same model,
 tested inline vs isolated); a hard ceiling on time and memory per training; the first
 training after startup pays the forkserver start (~5–10 s).
+
+---
+
+## ADR-027: Workflow tracing: provider-neutral interface, metadata only, never fatal
+**Status:** Accepted · Phase 8
+
+*Context:* the LangGraph workflow, its LLM calls and its ML training need to be observable
+(what ran, how long, which model and prompt version, how many tokens, which attempt failed
+and why) without putting user data into a third system, without tracing becoming a way for a
+request to fail, and without rewriting the graph.
+
+*Decision:*
+
+1. **Neutral interface, one adapter.** `Tracer` / `WorkflowTrace` protocols in
+   `app/observability/base.py` with a no-op default; `LangfuseTracer` is the only module that
+   imports the Langfuse SDK and only the factory imports it (architecture tests). Another
+   backend (e.g. plain OpenTelemetry) would be a second adapter.
+2. **Existing seams, not callbacks.** The workflow's `run` (one trace per `workflow_id`, the
+   trace id derived from it), the existing node wrapper (node start/end through guarded
+   helpers in `agents/observation.py`) and an `LLMCallListener` on the Phase 6
+   `LLMCallRecorder` (generations reuse `LLMCallRecord`). No LangChain/LangGraph callback
+   handler, because those record node inputs and outputs.
+3. **Metadata only, by construction.** The interface types carry identifiers only; an
+   allowlist of keys with short, character-restricted scalar values; observation input/output
+   are never set; the SDK `mask` as a second layer; only our spans exported through a private
+   tracer provider. There is no "record content" switch.
+4. **Never fatal.** Background export with a bounded timeout; every trace method guarded
+   (first error logged once by type, then the trace is inert); a failing tracer, trace,
+   listener or extraction helper cannot change a node's result; misconfiguration means no-op.
+5. **Honest cost.** Token usage only; no cost is computed or sent by the application.
+6. **Linking.** The trace carries `mlflow_run_id`, `mlflow_experiment_id` and `model_id`; the
+   MLflow run carries `ada.workflow_id`, from which the trace id is derived.
+
+*Alternatives:* Langfuse's LangChain `CallbackHandler` (rejected: records state content; ties
+business code to callbacks); the `@observe` decorator on nodes (rejected: captures function
+arguments and return values by default); capturing prompts and completions behind a flag
+(rejected for now: the data-processing and access-control questions outweigh the debugging
+gain; the node, attempt, codes and grounding outcome locate most problems); one trace per
+LLM call (rejected: loses the workflow structure and the repair story).
+
+*Consequences:* a trace shows the path, timings, attempts, token usage and failure reasons of a
+workflow and links to its MLflow run, but not what the model said; tracing adds a background
+exporter thread and at most `LANGFUSE_TIMEOUT_SECONDS` (plus SDK retries) at shutdown.

@@ -12,7 +12,7 @@ Legend: ✅ done and verified · 🟡 in progress · ⬜ not started · ⏸ wait
 | 5. Agent system | ✅ | 578 passed (unit 416, API 130, integration 32; +118 in Phase 5), 98% branch coverage; ruff + mypy strict clean | LangGraph workflow (9 nodes, pure routing, bounded repair loop), typed state, Planner protocol + deterministic planner, owner-bound typed tools, layered validation, AnalysisEngine-only execution, VisualizationSpec, ReportData, `POST /datasets/{id}/workflow`, architecture tests, smoke script. No migration |
 | 6. LLM integration | ✅ | 809 passed (unit 645, API 132, integration 32; +231 in Phase 6), 98.6% branch coverage; ruff + mypy strict clean | LLMProvider (Anthropic, OpenAI-compatible, offline fake + demo responder), config-driven selection, strict structured output (`AnalysisPlan`, derived constrained-decoding schema), versioned prompts with delimited untrusted data, LLM intent routing (fail closed), bounded plan repair, grounded narrative with one regeneration and fact-only fallback, safe error mapping, bounded timeouts/retries, per-call usage records, opt-in real-provider smoke script. No migration |
 | 7. ML | ✅ | 1128 passed (unit 930, API 166, integration 32; +319 in Phase 7), 99.0% branch coverage; ruff + mypy strict clean | Versioned MLPlan DSL + schema-aware validation, deterministic preparation with documented hard rules/warnings, allowlisted scikit-learn pipelines (preprocessing fitted on train only), seeded stratified 70/15/15 split, baseline + metric-based selection, test split used once, isolated training process (timeout kill, memory limit), MLflow server (Postgres + S3 emulator, proxied artifacts), skops artifacts with SHA-256 verification, owner-scoped `ml_models` (migration 0004, immutable), inference API, ML route in LangGraph, ML charts, ML report facts + grounded narrative, smoke script |
-| 8. Langfuse | ⬜ | – | traces, spans, generations, scores, eval set |
+| 8. Langfuse | ✅ | 1224 passed (unit 1023, API 169, integration 32; +96 in Phase 8), 99.0% branch coverage; ruff + mypy strict clean | Provider-neutral `Tracer`/`WorkflowTrace` interface (no-op default) with one Langfuse adapter (SDK 4.15.6); one trace per workflow (id from `workflow_id`); node observations (span/guardrail/tool) and LLM generations reusing `LLMCallRecord` via a recorder listener; planner repair and grounding regeneration as `retry_kind`; error categories; MLflow run/experiment/model ids on the trace; allowlisted metadata only, SDK mask, own tracer provider; never fatal (guarded, background export, bounded shutdown); optional self-hosted Langfuse 4.46.0 profile with its own Postgres, secrets from `.env` only, UI on 127.0.0.1. No migration. Evaluation scores and the eval set are not implemented yet |
 | 9. Background processing | ⬜ | – | Redis, Celery worker, retries, status tracking |
 | 10. Frontend | ⬜ | – | React + Vite, nginx |
 | 11. Testing & hardening | ⬜ | – | coverage gaps, rate limiting, security review |
@@ -43,7 +43,7 @@ Legend: ✅ done and verified · 🟡 in progress · ⬜ not started · ⏸ wait
 - [x] Model logging works (MLflow model format, skops, stored in the S3 emulator, reloaded and hash-verified)
 - [ ] Visualization works
 - [ ] Reports work
-- [ ] Langfuse traces work
+- [x] Langfuse traces work (local self-hosted Langfuse 4.46.0: analysis and ML workflows traced, linked to MLflow, verified live)
 - [ ] Frontend works
 - [ ] Unit tests pass (passing so far; re-verified every phase)
 - [ ] Integration tests pass
@@ -244,3 +244,42 @@ Legend: ✅ done and verified · 🟡 in progress · ⬜ not started · ⏸ wait
   (no `MLFLOW_TRACKING_URI`).
 - Local note: the API needs `docker compose up -d mlflow` (or the whole stack) for training
   and prediction; without it the ML endpoints answer 503 and everything else works.
+
+### Phase 8: Langfuse LLM & agent observability (2026-09-26)
+
+- New dependency: `langfuse` 4.15.6 (`>=4.15,<5`, the current OpenTelemetry-based SDK).
+  Transitive: the OpenTelemetry OTLP/HTTP exporter packages 1.45.0, googleapis-common-protos,
+  backoff, wrapt. No existing package version changed. No migration (the trace id is derived
+  from the workflow id, so nothing new is stored).
+- Code: `app/observability/` (`base.py` interface and no-op, `redaction.py`, `errors.py`,
+  `langfuse_tracer.py`, `factory.py`), `app/agents/observation.py` (guarded helpers). Wired
+  through the existing seams only: `LLMCallRecorder` got an optional listener and a
+  `started` notification; the node wrapper calls two helpers; `AnalysisWorkflow.run` opens and
+  closes the trace; `create_app` builds the tracer and shuts it down. Graph topology and
+  business logic unchanged.
+- Compose: optional `observability` profile (`langfuse-web`, `langfuse-worker` 4.46.0,
+  ClickHouse 25.12, Redis 7.4, digest-pinned MinIO, own Postgres 17, `langfuse-config-check`);
+  telemetry off; only the UI published, on `127.0.0.1:${LANGFUSE_PORT:-3000}`. The default
+  stack is unchanged. `.env.example`: `LANGFUSE_ENABLED`, keys, sample rate, timeout, and the
+  profile's secrets (empty); the old `LANGFUSE_HOST` became `LANGFUSE_BASE_URL`.
+- Probed before design: `start_observation(as_type="event")` opens a separate trace (so events
+  use `create_event`); float metadata arrives as strings; clients with the same public key
+  share one pipeline; server v4 runs "events-only" (legacy `/api/public/traces` 404, reads via
+  `/api/public/v2/observations`); `${VAR:?}` in Compose breaks every profile, not only the
+  one that uses it.
+- Found and fixed during the phase: a non-fatal node error code overwritten on span end;
+  the lifespan's tracer shutdown was unguarded (a failing backend broke app shutdown);
+  `service.name` was `unknown_service` on the server (now set via the OTel resource).
+- Verified live (API on port 8001, `LLM_PROVIDER=fake`, no LLM key; local Langfuse with
+  throwaway keys, since removed): `smoke_agent_workflow.py` and `smoke_ml_workflow.py` passed
+  all checks with tracing on; 8 workflows produced 8 traces; the ML trace has the expected
+  hierarchy (agent root, spans, `llm.route`/`llm.ml_plan`/`llm.report` generations with model
+  and usage, `ml_validator` guardrail, `ml_trainer` tool, `grounding` and `workflow.result`
+  events) and its `mlflow_run_id` is a FINISHED MLflow run whose `ada.workflow_id` tag equals
+  the trace's workflow id. Stored observations: no input/output, no question, prompt,
+  completion, data value, email, token or key. API and Langfuse logs: same result.
+- Runtime image rebuilt: 955 MB (946 MB in Phase 7), uid 10001, no tests; starts in production
+  mode without Langfuse credentials (`observability: disabled`; with `LANGFUSE_ENABLED=true`
+  but no keys: `observability_disabled`, reason `incomplete_configuration`).
+- Not in this phase: Langfuse evaluation scores and the evaluation set (the metadata they
+  need is now in every trace), prompt management in Langfuse, Redis/Celery (Phase 9).

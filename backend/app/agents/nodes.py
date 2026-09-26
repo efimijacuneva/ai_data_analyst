@@ -8,7 +8,8 @@ Parquet, scikit-learn, MLflow or storage: they use the typed, owner-bound tools 
 ``WorkflowContext`` (see tools.py).
 
 Every node runs inside ``_node`` which records a StepRecord and the node's LLM call
-records, logs safe metadata only, and turns unexpected exceptions into a structured
+records, logs safe metadata only, reports start/end to the workflow trace (Phase 8,
+metadata only, failures swallowed), and turns unexpected exceptions into a structured
 internal error, so the graph can always route to a well-defined terminal state.
 """
 
@@ -37,6 +38,7 @@ from app.agents.narrative import (
     ReportWriter,
     fact_only_narrative,
 )
+from app.agents.observation import observe_node_end, observe_node_start
 from app.agents.planner import Planner, PlanningError, PlanningRequest, UnsupportedRequestError
 from app.agents.report import (
     GroundingIssue,
@@ -62,6 +64,7 @@ from app.agents.visualization import (
 from app.core.errors import AppError, NotFoundError
 from app.llm.errors import LLMError, LLMOutputError, LLMProviderError
 from app.llm.structured import LLMCallRecorder
+from app.observability.base import NOOP_TRACE, NOOP_TRACER, Tracer, WorkflowTrace
 from app.services.analysis.errors import InvalidPlanError, PlanIssue
 from app.services.analysis.plan import AnalysisPlan
 from app.services.ml.errors import InvalidMLPlanError, MLDataError
@@ -90,6 +93,10 @@ class WorkflowContext:
     ml_planner: MLPlanner | None = None
     ml_training_tool: MLTrainingTool | None = None
     ml_limits: MLLimits = DEFAULT_ML_LIMITS
+    # Observability (Phase 8): the process tracer, and this run's trace (set by
+    # AnalysisWorkflow.run). Both default to no-ops.
+    tracer: Tracer = NOOP_TRACER
+    trace: WorkflowTrace = NOOP_TRACE
     report_writer: ReportWriter = field(default_factory=FactOnlyReportWriter)
     # Shared with the LLM components above; drained into the state after every node.
     llm_calls: LLMCallRecorder = field(default_factory=LLMCallRecorder)
@@ -114,6 +121,7 @@ def _node(name: str) -> Callable[[NodeBody], GraphNode]:
     def decorate(body: NodeBody) -> GraphNode:
         def run(state: WorkflowState, *, runtime: Runtime[WorkflowContext]) -> Update:
             started = time.perf_counter()
+            observe_node_start(runtime.context.trace, name, state)
             try:
                 update = body(state, runtime.context)
             except Exception as exc:  # the graph must always reach a defined end state
@@ -139,6 +147,7 @@ def _node(name: str) -> Callable[[NodeBody], GraphNode]:
                 "error" if update.get("fatal_error") is not None else "ok"
             )
             duration_ms = round((time.perf_counter() - started) * 1000, 2)
+            observe_node_end(runtime.context.trace, name, update, status)
             logger.info(
                 "workflow_node_completed",
                 extra={

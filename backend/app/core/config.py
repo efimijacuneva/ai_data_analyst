@@ -133,6 +133,17 @@ class Settings(BaseSettings):
     # "inline": train in the calling process (tests only; no hard timeout).
     ml_isolation: Literal["process", "inline"] = "process"
 
+    # --- LLM/agent observability: Langfuse (Phase 8; docs/observability.md) ------------
+    # Off by default: the application never needs Langfuse to run. Enabled without a base
+    # URL or both keys, tracing is switched off with a warning (never a startup failure).
+    langfuse_enabled: bool = False
+    langfuse_base_url: str | None = Field(default=None, max_length=500)
+    langfuse_public_key: str | None = Field(default=None, max_length=200)
+    langfuse_secret_key: SecretStr | None = None
+    langfuse_sample_rate: float = Field(default=1.0, ge=0.0, le=1.0)
+    # Bounds each export request (exports run in a background thread, never in a request).
+    langfuse_timeout_seconds: int = Field(default=5, ge=1, le=60)
+
     @property
     def max_upload_bytes(self) -> int:
         return self.max_upload_size_mb * 1024 * 1024
@@ -148,6 +159,9 @@ class Settings(BaseSettings):
         "llm_effort",
         "mlflow_tracking_uri",
         "mlflow_artifact_location",
+        "langfuse_base_url",
+        "langfuse_public_key",
+        "langfuse_secret_key",
         mode="before",
     )
     @classmethod

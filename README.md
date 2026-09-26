@@ -11,15 +11,18 @@ For predictive questions ("Predict customer churn"), the platform trains and eva
 scikit-learn/XGBoost models, tracks them in MLflow, and reports the metrics. Every agent step
 and LLM call is traced in Langfuse.
 
-> **Project status:** Phases 1–7 are complete: backend foundation, authentication, dataset
+> **Project status:** Phases 1–8 are complete: backend foundation, authentication, dataset
 > management (validated CSV/XLSX upload, S3 via SeaweedFS locally, immutable versions, Parquet,
 > profiling), the **deterministic analytical engine** (AnalysisPlan DSL → compiler → sandboxed
 > DuckDB), the **LangGraph agent workflow**, **LLM integration** (provider-agnostic routing,
 > structured planning with bounded repair, grounded narrative) and the **ML engine**:
 > classification and regression from a validated `MLPlan`, allowlisted scikit-learn pipelines
 > trained in an isolated, time/memory-limited process, honest train/validation/test
-> evaluation, MLflow tracking and pickle-free, owner-scoped models for inference. Langfuse
-> (Phase 8) is next. See [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md).
+> evaluation, MLflow tracking and pickle-free, owner-scoped models for inference, plus
+> **Langfuse observability**: one privacy-safe trace per workflow (nodes, LLM generations,
+> retries, errors), linked to the MLflow run, optional and never in the request's failure
+> path. Background jobs (Phase 9) are next. See
+> [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md).
 
 ## Architecture at a glance
 
@@ -56,7 +59,7 @@ Full details: [docs/architecture.md](docs/architecture.md).
 | LangGraph | explicit, testable multi-agent workflow |
 | LLMProvider abstraction | provider-agnostic (Anthropic, OpenAI-compatible), with a deterministic fake for tests and key-less demos |
 | scikit-learn, XGBoost, MLflow | ML training, evaluation, tracking, registry |
-| Langfuse | LLM/agent traces, tokens, cost, evaluations |
+| Langfuse | LLM/agent traces: nodes, generations, tokens, latency, retries (metadata only) |
 | Redis, Celery | background jobs with retries |
 | Docker, Compose | reproducible local stack |
 | AWS (S3, ECR, IAM, EC2, CloudWatch) | deployment |
@@ -78,7 +81,7 @@ The reasoning behind each choice, and the rejected alternatives, are in
 │   │   ├── schemas/         # Pydantic contracts
 │   │   ├── services/        # storage, data, analysis, ml, reports
 │   │   ├── llm/             # LLMProvider + implementations
-│   │   ├── observability/   # Langfuse tracing
+│   │   ├── observability/   # tracing interface, redaction, Langfuse adapter
 │   │   └── workers/         # Celery app and tasks
 │   ├── migrations/          # Alembic migration environment + versions
 │   ├── tests/               # unit / integration / api
@@ -157,6 +160,22 @@ LLM_API_KEY=<your key>
 `python scripts/smoke_llm_workflow.py --base-url http://localhost:8000` (prints the plan, the
 computed result, the chart spec, the grounded narrative and token usage). Details:
 [docs/agents.md](docs/agents.md).
+
+**Tracing with Langfuse (optional, local).** Off by default; the platform works without it.
+To run a self-hosted Langfuse next to the stack, put the Langfuse profile secrets and two
+project keys of your choice into `.env` (the list and how to generate them are in
+[.env.example](.env.example)), set `LANGFUSE_ENABLED=true`, then:
+
+```bash
+docker compose --profile observability up -d     # Langfuse web, worker, ClickHouse, Redis, MinIO, Postgres
+docker compose up -d --force-recreate api        # the API picks up LANGFUSE_* from .env
+```
+
+Open http://localhost:3000 (`LANGFUSE_PORT`, bound to 127.0.0.1 only), log in with
+`LANGFUSE_INIT_USER_EMAIL`/`LANGFUSE_INIT_USER_PASSWORD`, run a smoke script and open the
+`ai-data-analyst.workflow` traces. Traces contain ids, codes, counts, timings and token usage
+only; never questions, prompts, answers or data. Details:
+[docs/observability.md](docs/observability.md#2-langfuse-phase-8).
 
 **Common commands.** `make <target>` on Linux/macOS, or `.\scripts\dev.ps1 <target>` in
 Windows PowerShell:

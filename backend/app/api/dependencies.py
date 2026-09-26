@@ -14,6 +14,7 @@ from app.core.security import PasswordHasher, get_password_hasher
 from app.db.database import Database
 from app.db.models.user import User
 from app.llm.base import LLMProvider
+from app.observability.base import Tracer
 from app.services.analysis.service import AnalysisEngine
 from app.services.auth import AuthService
 from app.services.datasets import DatasetService
@@ -36,6 +37,10 @@ def get_storage(request: Request) -> ObjectStorage:
 
 def get_ml_tracker(request: Request) -> ExperimentTracker | None:
     return cast(ExperimentTracker | None, request.app.state.ml_tracker)
+
+
+def get_tracer(request: Request) -> Tracer:
+    return cast(Tracer, request.app.state.tracer)
 
 
 def get_llm_provider(request: Request) -> LLMProvider | None:
@@ -122,6 +127,7 @@ def get_analysis_workflow(
     user: CurrentUser,
     provider: Annotated[LLMProvider | None, Depends(get_llm_provider)],
     tracker: MLTrackerDep,
+    tracer: Annotated[Tracer, Depends(get_tracer)],
 ) -> AnalysisWorkflow:
     # Tools are bound to the authenticated user here; nothing downstream can change it.
     return AnalysisWorkflow(
@@ -132,6 +138,7 @@ def get_analysis_workflow(
             owner_id=user.id,
             provider=provider,
             ml_tracker=tracker,
+            tracer=tracer,
         )
     )
 

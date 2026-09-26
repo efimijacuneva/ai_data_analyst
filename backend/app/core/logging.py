@@ -134,7 +134,17 @@ class ConsoleFormatter(logging.Formatter):
         return line
 
 
-QUIET_LOGGERS = ("anthropic", "openai", "httpx", "httpx2", "httpcore", "httpcore2")
+QUIET_LOGGERS = (
+    "anthropic",
+    "openai",
+    "httpx",
+    "httpx2",
+    "httpcore",
+    "httpcore2",
+    # Langfuse SDK and its OpenTelemetry exporter log span payloads at DEBUG (Phase 8).
+    "langfuse",
+    "opentelemetry",
+)
 
 
 def configure_logging(level: LogLevel, fmt: LogFormat) -> None:

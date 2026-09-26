@@ -11,6 +11,7 @@ dependencies = [
     "duckdb>=1.1",
     "email-validator>=2.2",
     "fastapi>=0.115",
+    "langfuse>=4.15,<5",  # v4 SDK = the current (OpenTelemetry-based) tracing API
     "langgraph>=1.0",
     "mlflow-skinny>=3.10",
     "openai>=2.0",
