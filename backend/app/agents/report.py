@@ -1,8 +1,9 @@
-"""ReportData: the structured, fact-only intermediate report.
+"""ReportData: the structured report.
 
-Everything here is computed deterministically from the plan and the engine's result.
-There is no generated prose: the Phase 6 report writer will turn these facts into
-narrative and must be able to trace every number back to ``key_metrics``/``result``.
+Everything except ``narrative`` is computed deterministically from the plan and the
+engine's result. The narrative (Phase 6) is written from these facts only - by the LLM
+report writer, whose text must pass the grounding check (grounding.py), or by the
+deterministic fact-only writer - and says which of the two produced it.
 """
 
 import uuid
@@ -65,6 +66,24 @@ class Provenance(_Frozen):
     generated_at: datetime
 
 
+class GroundingIssue(_Frozen):
+    kind: Literal["number", "date", "category", "unsupported_claim"]
+    text: str = Field(max_length=100, description="The offending fragment of generated text.")
+    message: str
+
+
+class ReportNarrative(_Frozen):
+    summary: str
+    key_points: list[str]
+    caveats: list[str]
+    source: Literal["llm", "fact_only"]
+    # "passed": LLM text verified against the facts. "not_applicable": deterministic text.
+    grounding: Literal["passed", "not_applicable"]
+    llm_attempts: int = 0
+    # Why LLM text was rejected before falling back to the fact-only narrative.
+    rejected_issues: list[GroundingIssue] = Field(default_factory=list)
+
+
 class ReportData(_Frozen):
     question: str
     dataset: DatasetSummary
@@ -74,6 +93,7 @@ class ReportData(_Frozen):
     visualization: VisualizationSpec | None
     warnings: list[str]
     provenance: Provenance
+    narrative: ReportNarrative | None = None
 
 
 def build_report_data(

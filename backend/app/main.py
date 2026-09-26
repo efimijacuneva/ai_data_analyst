@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.agents.demo import demo_responder
 from app.api.router import api_v1_router
 from app.api.routes import health
 from app.api.routes.datasets import UPLOAD_PATH
@@ -24,6 +25,8 @@ from app.core.middleware import (
     RequestContextMiddleware,
 )
 from app.db.database import Database
+from app.llm.base import LLMProvider
+from app.llm.factory import build_llm_provider
 from app.schemas.errors import ErrorResponse
 from app.services.storage.base import ObjectStorage
 from app.services.storage.s3 import S3ObjectStorage
@@ -51,17 +54,28 @@ def create_app(
     settings: Settings | None = None,
     database: Database | None = None,
     storage: ObjectStorage | None = None,
+    llm_provider: LLMProvider | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level, settings.log_format)
     db = database or Database.from_settings(settings)
     object_storage = storage or S3ObjectStorage.from_settings(settings)
+    # One provider (and HTTP connection pool) per process. Building it makes no network
+    # call; the fake provider needs no key, so a key-less start always works.
+    if llm_provider is None and settings.agent_planner == "llm":
+        llm_provider = build_llm_provider(settings, fake_responder=demo_responder)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         logger.info(
             "application_startup",
-            extra={"environment": settings.app_env, "version": settings.app_version},
+            extra={
+                "environment": settings.app_env,
+                "version": settings.app_version,
+                "agent_planner": settings.agent_planner,
+                "llm_provider": llm_provider.name if llm_provider else None,
+                "llm_model": llm_provider.model if llm_provider else None,
+            },
         )
         yield
         db.dispose()
@@ -77,6 +91,7 @@ def create_app(
     app.state.settings = settings
     app.state.database = db
     app.state.storage = object_storage
+    app.state.llm_provider = llm_provider
 
     register_exception_handlers(app)
 

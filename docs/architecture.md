@@ -89,7 +89,9 @@ flowchart TB
    stores files in **S3**, and for long work **enqueues** a Celery task and returns `202`.
 2. The **worker** runs the **LangGraph** workflow. The LLM turns the question into a
    *structured plan* (validated Pydantic objects). Deterministic code runs the plan on
-   **DuckDB** (analytics) or **scikit-learn** (ML) and renders charts.
+   **DuckDB** (analytics) or **scikit-learn** (ML) and renders charts. The LLM may then
+   explain the computed facts; that text is grounding-checked and replaced by a fact-only
+   summary if it cannot be verified (Phase 6, [agents.md](agents.md)).
 3. Results, steps and artifacts are persisted (PostgreSQL rows + S3 objects). The client
    polls `/status` and then reads `/result`.
 4. Each LLM call, tool call and agent step is traced in **Langfuse**. Each ML run is logged
@@ -104,7 +106,7 @@ flowchart TB
 | S3 | Original files, Parquet copies, charts, reports, model artifacts | Large binary objects do not belong in a relational DB | 3 |
 | DuckDB | Analytical execution over one dataset version | Fast columnar SQL over Parquet, embedded, isolated from app DB | 4 |
 | LangGraph | Stateful multi-step agent workflow with branching and retries | Explicit, testable control flow instead of free-running agents | 5 |
-| LLMProvider | Provider-agnostic structured LLM calls | Swap providers; deterministic fake provider for tests | 6 |
+| LLMProvider | Provider-agnostic structured LLM calls (Anthropic, OpenAI-compatible, offline fake): intent routing, `AnalysisPlan` planning, grounded narrative | Swap providers by configuration; deterministic fake provider for tests and key-less demos; model output always validated before use (ADR-009, ADR-025) | 6 |
 | scikit-learn / XGBoost | Model training and evaluation | Standard, well-understood tabular ML | 7 |
 | MLflow | Experiment tracking, model artifacts, model registry | ML lifecycle and reproducibility | 7 |
 | Langfuse | LLM/agent traces, token usage, cost, latency, evals | LLM-specific observability that APM tools lack | 8 |
@@ -144,8 +146,8 @@ Planned module map (created in the phase noted, not as empty placeholders):
 | `services/storage` | `base.py` (ObjectStorage protocol, key validation), `keys.py`, `s3.py`, `init_bucket.py` | 3 |
 | `services/data` | `formats.py`, `errors.py`, `uploads.py` (receive and sniff), `ingestion.py`, `profiling.py`; use cases in `services/datasets.py` | 3 |
 | `services/analysis` | `plan.py` (DSL), `types.py`, `compiler.py`, `executor.py` (DuckDB sandbox), `results.py`, `service.py` (`AnalysisEngine`), `errors.py` | 4 |
-| `agents/` | `state.py`, `models.py`, `planner.py` (Planner protocol + deterministic planner), `tools.py` (owner-bound tools), `nodes.py`, `graph.py` (topology + routing), `visualization.py`, `report.py`, `workflow.py`. ML route in Phase 7 | 5–7 |
-| `llm/` | `base.py` (LLMProvider), `anthropic.py`, `openai_compat.py`, `fake.py`, `prompts/` | 6 |
+| `agents/` | `state.py`, `models.py`, `planner.py` (Planner protocol, LLM and deterministic planners), `routing.py` (intent routing), `outputs.py` (the only model-produced structures), `prompts.py` (versioned prompts), `narrative.py` + `grounding.py` (grounded report), `demo.py` (offline demo model), `tools.py` (owner-bound tools), `nodes.py`, `graph.py` (topology + routing), `visualization.py`, `report.py`, `workflow.py` (wiring). ML route in Phase 7 | 5–7 |
+| `llm/` | `base.py` (LLMProvider protocol), `factory.py` (the only provider switch), `providers/anthropic.py`, `providers/openai_compatible.py`, `providers/fake.py`, `structured.py` (parsing, call records), `schema.py` (constrained-decoding schema derivation), `prompting.py` (data blocks), `errors.py` | 6 |
 | `services/ml` | `task_detection.py`, `pipeline.py`, `training.py`, `evaluation.py`, `tracking.py`, `inference.py` | 7 |
 | `observability/` | `tracing.py` (Langfuse wrapper, no-op when disabled) | 8 |
 | `workers/` | `celery_app.py`, `tasks.py` | 9 |

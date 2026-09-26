@@ -132,3 +132,13 @@ def test_database_detail_lines_are_scrubbed_from_tracebacks() -> None:
     assert "uq_users_email" in scrubbed
     assert scrubbed.count(f"DETAIL: {REDACTED}") == 2
     assert scrubbed.endswith("next line")
+
+
+def test_llm_sdk_and_http_client_loggers_are_quiet_at_debug_level() -> None:
+    from app.core.logging import QUIET_LOGGERS
+
+    configure_logging("DEBUG", "json")
+
+    for name in QUIET_LOGGERS:
+        assert logging.getLogger(name).getEffectiveLevel() == logging.WARNING
+    assert logging.getLogger("app").getEffectiveLevel() == logging.DEBUG

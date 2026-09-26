@@ -13,6 +13,7 @@ from app.core.errors import UnauthorizedError
 from app.core.security import PasswordHasher, get_password_hasher
 from app.db.database import Database
 from app.db.models.user import User
+from app.llm.base import LLMProvider
 from app.services.analysis.service import AnalysisEngine
 from app.services.auth import AuthService
 from app.services.datasets import DatasetService
@@ -29,6 +30,10 @@ def get_database(request: Request) -> Database:
 
 def get_storage(request: Request) -> ObjectStorage:
     return cast(ObjectStorage, request.app.state.storage)
+
+
+def get_llm_provider(request: Request) -> LLMProvider | None:
+    return cast(LLMProvider | None, request.app.state.llm_provider)
 
 
 def get_db_session(database: Annotated[Database, Depends(get_database)]) -> Iterator[Session]:
@@ -95,12 +100,20 @@ AnalysisEngineDep = Annotated[AnalysisEngine, Depends(get_analysis_engine)]
 
 
 def get_analysis_workflow(
-    session: DbSessionDep, storage: StorageDep, settings: SettingsDep, user: CurrentUser
+    session: DbSessionDep,
+    storage: StorageDep,
+    settings: SettingsDep,
+    user: CurrentUser,
+    provider: Annotated[LLMProvider | None, Depends(get_llm_provider)],
 ) -> AnalysisWorkflow:
     # Tools are bound to the authenticated user here; nothing downstream can change it.
     return AnalysisWorkflow(
         create_workflow_context(
-            session=session, storage=storage, settings=settings, owner_id=user.id
+            session=session,
+            storage=storage,
+            settings=settings,
+            owner_id=user.id,
+            provider=provider,
         )
     )
 

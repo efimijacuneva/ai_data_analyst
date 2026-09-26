@@ -15,6 +15,8 @@ from fastapi.testclient import TestClient
 
 from app.core.config import Settings
 from app.db.database import Database
+from app.llm.errors import LLMTimeoutError
+from app.llm.providers.fake import FakeLLMProvider
 from app.main import create_app
 from app.services.analysis.service import AnalysisEngine
 from app.services.storage.s3 import S3ObjectStorage
@@ -61,6 +63,8 @@ def ok(response: Any) -> dict[str, Any]:
     assert response.status_code == 200, response.text
     body: dict[str, Any] = response.json()
     assert body["status"] == "succeeded"
+    # Every demo answer's narrative must pass the grounding check on the real data.
+    assert body["report_data"]["narrative"]["grounding"] == "passed", body["warnings"]
     return body
 
 
@@ -78,8 +82,8 @@ def test_total_revenue_by_category(
 
     body = ok(ask(api_client, owner, uploaded("sales.csv"), "Total revenue by category?"))
 
-    # 1. the plan the (deterministic) planner produced
-    assert body["planner"] == "deterministic"
+    # 1. the plan the LLM planner produced (default provider: the offline demo model)
+    assert (body["intent"], body["planner"]) == ("analysis", "llm")
     assert body["analysis_plan"]["group_by"] == [
         {"column": "product_category", "granularity": None, "alias": None}
     ]
@@ -99,10 +103,22 @@ def test_total_revenue_by_category(
     assert metrics["Lowest sum of revenue"]["group"] == {"product_category": bottom}
     assert report["dataset"]["dataset_name"] == "sales"
     assert report["provenance"]["sql"].startswith('SELECT "product_category"')
+    # 5. the grounded narrative
+    narrative = report["narrative"]
+    assert (narrative["source"], narrative["grounding"]) == ("llm", "passed")
+    assert top in " ".join(narrative["key_points"])
     assert [s["node"] for s in body["steps"]] == [
         "orchestrator", "dataset_context", "analysis_planner", "analysis_validator",
-        "analysis_executor", "visualization_planner", "report_preparation", "complete",
+        "analysis_executor", "visualization_planner", "report_preparation",
+        "report_narrative", "complete",
     ]  # fmt: skip
+    # 6. usage metadata of the three LLM calls (fake provider: estimated token counts)
+    calls = body["llm_calls"]
+    assert [(c["task"], c["status"], c["provider"]) for c in calls] == [
+        ("route", "ok", "fake"), ("plan", "ok", "fake"), ("report", "ok", "fake"),
+    ]  # fmt: skip
+    assert all(c["usage"]["total"] > 0 and c["latency_ms"] >= 0 for c in calls)
+    assert {c["prompt_version"] for c in calls} == {"router-v1", "planner-v1", "report-v1"}
 
 
 def test_monthly_revenue_trend_is_a_line_chart(
@@ -194,7 +210,9 @@ def test_unsupported_question_is_rejected_before_any_query(
     error = response.json()["error"]
     assert error["code"] == "UNSUPPORTED_REQUEST"
     assert error["details"]["status"] == "planning_failed"
-    assert "analysis_executor" not in [s["node"] for s in error["details"]["steps"]]
+    # Rejected by intent routing, before the dataset is even read.
+    assert [s["node"] for s in error["details"]["steps"]] == ["orchestrator", "handle_failure"]
+    assert [c["task"] for c in error["details"]["llm_calls"]] == ["route"]
 
 
 def test_plan_invalid_for_this_dataset_is_rejected_by_the_validator(
@@ -205,10 +223,12 @@ def test_plan_invalid_for_this_dataset_is_rejected_by_the_validator(
 
     assert response.status_code == 422
     error = response.json()["error"]
-    assert error["code"] == "INVALID_ANALYSIS_PLAN"
+    # Default AGENT_MAX_PLANNING_ATTEMPTS=2: one repair round, then a final error.
+    assert error["code"] == "PLANNING_ATTEMPTS_EXHAUSTED"
     details = error["details"]
     assert details["status"] == "validation_failed"
     assert details["node"] == "analysis_validator"
+    assert [c["attempt"] for c in details["llm_calls"] if c["task"] == "plan"] == [1, 2]
     assert {(i["path"], i["code"]) for i in details["issues"]} >= {
         ("group_by[0].column", "unknown_column"),
         ("aggregations[0].column", "unknown_column"),
@@ -367,3 +387,47 @@ def test_unexpected_node_failure_is_a_generic_500(
     assert set(error["details"]) == {"workflow_id"}  # for support; nothing internal
     assert "stack detail" not in response.text
     assert "Traceback" not in response.text
+
+
+# --- LLM configuration over HTTP ---------------------------------------------------------------
+
+
+def _client(settings: Settings, database: Database, storage: S3ObjectStorage, **kw: Any) -> Any:
+    return TestClient(create_app(settings, database, storage, **kw))
+
+
+def test_provider_timeout_is_a_504_with_safe_details(
+    db_settings: Settings, database: Database, storage: S3ObjectStorage, sample_data_dir: Path
+) -> None:
+    fake = FakeLLMProvider(script={"route": [LLMTimeoutError()]})
+    with _client(db_settings, database, storage, llm_provider=fake) as client:
+        headers = register_and_login(client, "timeout@example.com")
+        dataset = upload(
+            client, headers, (sample_data_dir / "sales.csv").read_bytes(), filename="sales.csv"
+        )
+        response = ask(client, headers, dataset.json()["dataset"]["id"], "total revenue")
+
+    assert response.status_code == 504
+    error = response.json()["error"]
+    assert (error["code"], error["details"]["status"]) == ("LLM_TIMEOUT", "failed")
+    assert error["message"] == "The language model did not respond in time."
+    [call] = error["details"]["llm_calls"]
+    assert (call["task"], call["status"], call["error_code"]) == ("route", "error", "LLM_TIMEOUT")
+
+
+def test_deterministic_planner_needs_no_llm(
+    db_settings: Settings, database: Database, storage: S3ObjectStorage, sample_data_dir: Path
+) -> None:
+    settings = db_settings.model_copy(update={"agent_planner": "deterministic"})
+    with _client(settings, database, storage) as client:
+        assert client.app.state.llm_provider is None
+        headers = register_and_login(client, "no-llm@example.com")
+        dataset = upload(
+            client, headers, (sample_data_dir / "sales.csv").read_bytes(), filename="sales.csv"
+        )
+        response = ask(client, headers, dataset.json()["dataset"]["id"], "top customers")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["planner"], body["intent"], body["llm_calls"]) == ("deterministic", "analysis", [])
+    assert body["report_data"]["narrative"]["source"] == "fact_only"

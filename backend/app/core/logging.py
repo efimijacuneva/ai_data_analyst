@@ -134,6 +134,9 @@ class ConsoleFormatter(logging.Formatter):
         return line
 
 
+QUIET_LOGGERS = ("anthropic", "openai", "httpx", "httpx2", "httpcore", "httpcore2")
+
+
 def configure_logging(level: LogLevel, fmt: LogFormat) -> None:
     """Route all logging (including uvicorn's) to stdout in the chosen format."""
     handler = logging.StreamHandler(sys.stdout)
@@ -152,3 +155,9 @@ def configure_logging(level: LogLevel, fmt: LogFormat) -> None:
         uvicorn_logger = logging.getLogger(name)
         uvicorn_logger.handlers.clear()
         uvicorn_logger.propagate = True
+
+    # LLM SDKs and their HTTP clients log request details (URLs, options, headers) at
+    # DEBUG/INFO. Pinned to WARNING whatever LOG_LEVEL is: prompts, completions and
+    # API keys never reach the logs through them.
+    for name in QUIET_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)

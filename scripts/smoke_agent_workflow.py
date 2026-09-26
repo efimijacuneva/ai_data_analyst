@@ -1,4 +1,4 @@
-"""Phase 5 smoke test for the LangGraph analysis workflow (no LLM, no API key).
+"""Phase 5/6 smoke test for the LangGraph analysis workflow (no API key needed).
 
 Standard library only (Python 3.10+):
 
@@ -6,7 +6,9 @@ Standard library only (Python 3.10+):
 
 Uploads sample datasets, runs the workflow with registered example questions, and prints
 the generated AnalysisPlan, AnalysisResult, VisualizationSpec and ReportData. Then shows
-an unsupported question, a plan the validator rejects, and a cross-user request.
+an unsupported question, a plan the validator rejects, and a cross-user request. Works
+with the default offline LLM provider (LLM_PROVIDER=fake) and AGENT_PLANNER=deterministic;
+for a real provider use smoke_llm_workflow.py.
 Exit code 0 means every check passed.
 """
 
@@ -46,7 +48,7 @@ def main() -> int:
     check("200 succeeded", status == 200 and body.get("status") == "succeeded", str(status))
     if status == 200:
         print("   nodes:", " -> ".join(s["node"] for s in body["steps"]))
-        show("AnalysisPlan (from the deterministic planner)", body["analysis_plan"])
+        show(f"AnalysisPlan (planner={body['planner']})", body["analysis_plan"])
         result = body["analysis_result"]
         show("AnalysisResult.columns", result["columns"])
         for row in result["rows"]:
@@ -55,6 +57,7 @@ def main() -> int:
         report = body["report_data"]
         show("ReportData.key_metrics", report["key_metrics"])
         show("ReportData.provenance.sql", report["provenance"]["sql"])
+        show("ReportData.narrative", report.get("narrative"))
         check("bar chart of revenue by category", body["visualization_spec"]["chart_type"] == "bar")
         check("top category is Electronics", result["rows"][0][0] == "Electronics")
 
@@ -66,13 +69,15 @@ def main() -> int:
     print("10. Rejections")
     status, body = ask(base, owner, sales, "which region should we expand into?")
     code = (body or {}).get("error", {}).get("code")
-    check("unsupported question -> 422 UNSUPPORTED_REQUEST (no LLM until Phase 6)",
+    check("unsupported question -> 422 UNSUPPORTED_REQUEST",
           status == 422 and code == "UNSUPPORTED_REQUEST", f"{status} {code}")
 
     status, body = ask(base, owner, customers, "total revenue by category")
     error = (body or {}).get("error", {})
-    check("sales plan on customers data -> 422 INVALID_ANALYSIS_PLAN from the validator",
-          status == 422 and error.get("code") == "INVALID_ANALYSIS_PLAN", f"{status} {error.get('code')}")
+    # INVALID_ANALYSIS_PLAN with one attempt; PLANNING_ATTEMPTS_EXHAUSTED after repair rounds.
+    check("sales plan on customers data -> 422 rejected by the validator",
+          status == 422 and error.get("code") in {"INVALID_ANALYSIS_PLAN", "PLANNING_ATTEMPTS_EXHAUSTED"},
+          f"{status} {error.get('code')}")
     if error.get("details"):
         show("issues", error["details"]["issues"])
         nodes = [s["node"] for s in error["details"]["steps"]]

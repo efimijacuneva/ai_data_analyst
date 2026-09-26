@@ -59,6 +59,7 @@ HAPPY_PATH = [
     "analysis_executor",
     "visualization_planner",
     "report_preparation",
+    "report_narrative",
     "complete",
 ]
 BAD_PLAN: dict[str, Any] = {"select": ["no_such_column"], "limit": 5}
@@ -291,6 +292,14 @@ def test_execution_failures(error: AppError, code: str, http_status: int) -> Non
     assert state.report_data is None
 
 
+def test_dataset_deleted_between_planning_and_execution_is_not_found() -> None:
+    state = run_workflow(execution_tool=FakeExecutionTool(error=DatasetNotFoundError()))
+
+    assert state.status == "failed"
+    assert state.fatal_error is not None
+    assert (state.fatal_error.kind, state.fatal_error.http_status) == ("not_found", 404)
+
+
 def test_visualization_failure_is_not_fatal(monkeypatch: pytest.MonkeyPatch) -> None:
     def broken(*args: Any) -> None:
         raise VisualizationError("no chart")
@@ -379,6 +388,9 @@ def test_compiled_topology() -> None:
     assert ("analysis_validator", "analysis_planner") in edges
     assert ("analysis_validator", "handle_failure") in edges
     assert ("visualization_planner", "report_preparation") in edges
+    assert ("analysis_planner", "analysis_planner") in edges  # repair of an unusable answer
+    assert ("report_preparation", "report_narrative") in edges
+    assert ("report_narrative", "complete") in edges
     assert ("complete", "__end__") in edges
     assert ("handle_failure", "__end__") in edges
     # There is no path into the executor except from the validator.

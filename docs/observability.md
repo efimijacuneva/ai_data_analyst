@@ -35,6 +35,16 @@ Three signals, each answering a different question:
   duration), `workflow_node_failed` (exception type only) and `workflow_completed` (status,
   planner, attempts, node count, error code, duration). **Never the question text**, plan values
   or results. Each workflow response also carries `steps` with per-node timings.
+- LLM calls (Phase 6): `llm_call_completed` per call (success or failure) with task
+  (`route`/`plan`/`report`), provider, model, prompt version, attempt, status, error code,
+  latency and `usage {input, output, total}` tokens as reported by the provider (`null` when it
+  reports none). `workflow_completed` adds the intent, the number of LLM calls and
+  `llm_usage_total`; `application_startup` logs the planner mode, provider and model. The same
+  `LLMCallRecord`s are returned in the workflow response (`llm_calls`) and in failure details.
+  **Intentionally not logged:** prompts, completions, the question, plan or result values, API
+  keys and authorization headers. The `anthropic`, `openai`, `httpx`, `httpx2`, `httpcore` and
+  `httpcore2` loggers are pinned to WARNING whatever `LOG_LEVEL` is, so SDK debug output (which
+  includes request details) never reaches the logs.
 - Database errors: SQLAlchemy runs with `hide_parameters=True`, and PostgreSQL `DETAIL:` lines
   (which contain row values) are replaced with `[REDACTED]` in every formatted traceback.
 - Errors: full stack traces go to the logs (internal). Clients get only
@@ -66,7 +76,9 @@ flowchart TD
 ```
 
 - **Generations** record model name, input/output, token usage and latency as reported by
-  the provider. Cost is computed by Langfuse from its model price table, or from the usage we
+  the provider. Phase 6 already produces this metadata per call as `LLMCallRecord` (task,
+  provider, model, prompt version, attempt, status, latency, `usage{input, output, total}`
+  matching Langfuse's `usage_details`); Phase 8 only has to forward it. Cost is computed by Langfuse from its model price table, or from the usage we
   send. Nothing is fabricated: when a provider does not return usage, the field stays empty.
 - **Retries** appear as separate generations with a `retry` attribute. **Errors** mark the span level as `ERROR`.
 - The `fake` provider still produces real traces (model name `fake`) when Langfuse is enabled,

@@ -13,7 +13,8 @@ from app.agents.nodes import WorkflowContext
 from app.agents.planner import PlanningRequest
 from app.agents.state import WorkflowState
 from app.agents.tools import AnalysisExecutionInput, DatasetContextInput
-from app.agents.workflow import AnalysisWorkflow
+from app.agents.workflow import AnalysisWorkflow, build_agent_components
+from app.llm.base import LLMProvider
 from app.services.analysis.errors import PlanIssue
 from app.services.analysis.plan import AnalysisPlan
 from app.services.analysis.results import (
@@ -138,6 +139,7 @@ def run_workflow(
     execution_tool: FakeExecutionTool | None = None,
     max_planning_attempts: int = 1,
     question: str = "total revenue by category",
+    **components: Any,  # router / report_writer / llm_calls
 ) -> WorkflowState:
     context = WorkflowContext(
         dataset_context_tool=context_tool or FakeContextTool(),
@@ -146,7 +148,45 @@ def run_workflow(
         validate_plan=schema_validator,
         max_planning_attempts=max_planning_attempts,
         clock=lambda: dt.datetime(2026, 1, 1, tzinfo=dt.UTC),
+        **components,
     )
     return AnalysisWorkflow(context).run(
         owner_id=USER_ID, dataset_id=DATASET_ID, question=question, request_id="req-1"
     )
+
+
+def run_llm_workflow(
+    provider: LLMProvider,
+    *,
+    max_planning_attempts: int = 2,
+    narrative: bool = True,
+    context_tool: FakeContextTool | None = None,
+    execution_tool: FakeExecutionTool | None = None,
+    question: str = "total revenue by category",
+) -> WorkflowState:
+    """The production wiring (build_agent_components) around a scripted provider."""
+    components = build_agent_components(
+        make_settings(agent_report_narrative=narrative), provider=provider
+    )
+    return run_workflow(
+        planner=components.planner,
+        router=components.router,
+        report_writer=components.report_writer,
+        llm_calls=components.llm_calls,
+        context_tool=context_tool,
+        execution_tool=execution_tool,
+        max_planning_attempts=max_planning_attempts,
+        question=question,
+    )
+
+
+def plan_reply(plan: dict[str, Any]) -> dict[str, Any]:
+    return {"decision": "plan", "plan": plan, "reason": None}
+
+
+ROUTE_ANALYSIS: dict[str, Any] = {"intent": "analysis", "reason": "A grouped total."}
+GOOD_NARRATIVE: dict[str, Any] = {
+    "summary": "Revenue was highest for Games at 179.97 and lowest for Toys at 20.00.",
+    "key_points": ["Books generated 52.50.", "The analysis returned 3 groups."],
+    "caveats": [],
+}

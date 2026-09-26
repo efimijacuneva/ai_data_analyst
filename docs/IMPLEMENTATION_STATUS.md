@@ -10,7 +10,7 @@ Legend: ✅ done and verified · 🟡 in progress · ⬜ not started · ⏸ wait
 | 3. Dataset management | ✅ | 290 passed (unit 172, API 86, integration 32), 98% branch coverage; ruff + mypy strict clean | SeaweedFS chosen after research (ADR-005); `datasets` + immutable `dataset_versions` (migration 0003 + trigger); upload validation and sniffing; Arrow ingestion to Parquet; profiling; owner-scoped endpoints with cross-user tests; failure compensation; sample data |
 | 4. Analytical engine | ✅ | 460 passed (unit 319, API 109, integration 32; +170 in Phase 4 incl. 300 property-generated cases), 98% branch coverage; ruff + mypy strict clean | AnalysisPlan DSL, schema-aware compiler (quoted identifiers, named params), sandboxed DuckDB over Arrow, result/time/memory limits, JSON-safe results, `POST /datasets/{id}/query`, smoke script. No migration needed |
 | 5. Agent system | ✅ | 578 passed (unit 416, API 130, integration 32; +118 in Phase 5), 98% branch coverage; ruff + mypy strict clean | LangGraph workflow (9 nodes, pure routing, bounded repair loop), typed state, Planner protocol + deterministic planner, owner-bound typed tools, layered validation, AnalysisEngine-only execution, VisualizationSpec, ReportData, `POST /datasets/{id}/workflow`, architecture tests, smoke script. No migration |
-| 6. LLM integration | ⬜ | – | LLMProvider, Anthropic / OpenAI-compatible / fake, structured outputs, retries |
+| 6. LLM integration | ✅ | 809 passed (unit 645, API 132, integration 32; +231 in Phase 6), 98.6% branch coverage; ruff + mypy strict clean | LLMProvider (Anthropic, OpenAI-compatible, offline fake + demo responder), config-driven selection, strict structured output (`AnalysisPlan`, derived constrained-decoding schema), versioned prompts with delimited untrusted data, LLM intent routing (fail closed), bounded plan repair, grounded narrative with one regeneration and fact-only fallback, safe error mapping, bounded timeouts/retries, per-call usage records, opt-in real-provider smoke script. No migration |
 | 7. ML | ⬜ | – | pipelines, training, evaluation, MLflow tracking and registry, inference |
 | 8. Langfuse | ⬜ | – | traces, spans, generations, scores, eval set |
 | 9. Background processing | ⬜ | – | Redis, Celery worker, retries, status tracking |
@@ -36,8 +36,8 @@ Legend: ✅ done and verified · 🟡 in progress · ⬜ not started · ⏸ wait
 - [x] DuckDB analytical execution works
 - [ ] Analysis API works
 - [ ] Background worker works
-- [x] LangGraph workflow works (deterministic planner; LLM planner in Phase 6)
-- [ ] LLM provider abstraction works
+- [x] LangGraph workflow works (LLM routing/planning/narrative; deterministic mode kept)
+- [x] LLM provider abstraction works (fake verified live; Anthropic/OpenAI-compatible verified through their SDKs over a mocked transport; a real-provider run is the owner's opt-in smoke test)
 - [ ] ML pipeline works
 - [ ] MLflow tracking works
 - [ ] Model logging works
@@ -172,3 +172,34 @@ Legend: ✅ done and verified · 🟡 in progress · ⬜ not started · ⏸ wait
 - Small Phase 4 message fix found by the smoke test: an aggregate sort error could end with
   "Available: ." when every output was invalid; it now says so explicitly.
 - Reminder: Phase 4 had not been committed when Phase 5 started (last commit = Phase 3).
+
+### Phase 6: LLM provider integration, structured planning, grounded reasoning (2026-09-25)
+
+- New dependencies: `anthropic` 1.8.0 and `openai` 3.19.2 (official SDKs; both use `httpx2`,
+  already present) plus two small transitive packages (`jiter`, `docstring-parser`).
+  No MLflow, Redis, Celery, Langfuse, frontend or AWS packages. No migration.
+- SDK behaviour probed before design: Anthropic 1.x `messages.create` has no sampling
+  parameters and takes structured output via `output_config.format`; both SDKs retry only
+  connection errors, 408/409/429 and 5xx (503 with `max_retries=2` → 3 requests, 401 → 1),
+  honour `retry-after-ms`, and can be driven offline with `httpx2.MockTransport`.
+- Found and fixed during the phase (all with tests): the schema deriver initially detected
+  only self-recursion (a mutual cycle would have produced a recursive provider schema) and
+  emitted `null` for a recursive field without an alternative; a truncated answer gave the
+  repair prompt no feedback; the "no secret-named state field" rule and the log redaction
+  (keys containing "token") conflicted with token-usage fields, resolved by Langfuse's
+  `usage{input, output, total}` shape instead of weakening either rule.
+- Verified live against the rebuilt stack (API on port 8001, `LLM_PROVIDER=fake`, no key):
+  `smoke_agent_workflow.py` all checks passed (grounded narrative `source=llm`, validator
+  rejection now `PLANNING_ATTEMPTS_EXHAUSTED` after one repair round, the executor never
+  reached, cross-user 404); `smoke_llm_workflow.py` exits 2 without a real provider, 1 for a
+  question the demo model cannot answer, 0 with `--allow-fake` on a demo question. The API logs
+  held only call metadata (usage counts, prompt versions, status): no question text, prompt,
+  completion, result value or token.
+- Runtime image rebuilt (537 MB, uid 10001, no tests); starts key-less with
+  `APP_ENV=production` and the fake provider; `LLM_PROVIDER=anthropic` without a key fails at
+  startup with `requires LLM_API_KEY`. `alembic check`: no changes (head 0003).
+- **Not done here (owner's opt-in):** a call to a real provider. Put `LLM_PROVIDER`,
+  `LLM_MODEL` and `LLM_API_KEY` in the local `.env` and run `scripts/smoke_llm_workflow.py`.
+- **Local `.env` note:** Phase 5's `.env.example` suggested `AGENT_PLANNER=deterministic` and
+  `AGENT_MAX_PLANNING_ATTEMPTS=1`. If your `.env` still has them, the LLM path stays off; the
+  new defaults are `llm` and `2` (see `.env.example`).

@@ -15,6 +15,7 @@ consequences. **Accepted** means the decision is final unless new information ap
 | Redis | Celery message broker / result backend | 010 |
 | Celery | Background jobs with retries and time limits for long analyses | 010 |
 | LangGraph | Explicit, stateful, testable multi-step agent workflow | 008, 024 |
+| Anthropic / OpenAI SDKs | Official clients behind one `LLMProvider` interface; timeouts, bounded retries, typed errors | 009, 025 |
 | MLflow | Experiment tracking, model artifacts and model registry | 011 |
 | Langfuse | LLM/agent traces, token usage, cost, latency, evaluation scores | 012 |
 | Docker | Same runtime everywhere: laptop, CI, AWS | 002 |
@@ -181,13 +182,27 @@ ships the LangSmith client, whose tracing is pinned off) and small helpers. No L
 packages.
 
 ## ADR-009: `LLMProvider` abstraction with a deterministic fake
-**Status:** Accepted · Phase 6 (the agent-side seam, the `Planner` protocol, exists since Phase 5; an LLM planner will use `LLMProvider` behind it)
+**Status:** Accepted · **Implemented in Phase 6** (details and the parsing/grounding rules in ADR-025)
 
-A small interface: `generate_structured(messages, schema: type[BaseModel]) -> (BaseModel, Usage)`
-and `generate_text(...)`. It is implemented for Anthropic and for OpenAI-compatible APIs, and
-selected with `LLM_PROVIDER`. A `FakeLLMProvider` returns scripted outputs for tests and
-offline demos. Providers return token usage so tracing can report real numbers. Retries with
-backoff apply to transient errors, and schema-validation failures trigger a bounded re-ask.
+One small interface, `LLMProvider.complete(StructuredRequest) -> LLMResponse`: the request
+carries the task, a versioned system prompt, the delimited user message, a JSON schema and an
+output cap; the response carries the raw JSON text, a normalised stop reason and token usage.
+Parsing and validation happen once, provider-independently (`app/llm/structured.py`), so a
+provider only moves text. Implementations: `AnthropicProvider` (official `anthropic` SDK,
+Messages API, `output_config.format`) and `OpenAICompatibleProvider` (official `openai` SDK,
+Chat Completions, configurable `LLM_BASE_URL`, `response_format` json_schema or json_object),
+selected with `LLM_PROVIDER` in `app/llm/factory.py` only. `FakeLLMProvider` (the default)
+returns scripted replies for tests and, with the demo responder, answers the registered example
+questions offline, so the stack starts and demos without a key.
+
+*Changed from the original sketch:* a single `complete` instead of `generate_structured` +
+`generate_text` (the narrative is structured output too), and retries live in the SDKs
+(transient errors only) while the bounded re-ask lives in the graph, so the two do not compound.
+
+*Alternatives:* LangChain chat-model wrappers (rejected: a large dependency surface for one call
+shape, and less control over errors, retries and what is logged); raw HTTP (rejected: the
+official SDKs already provide typed errors, retry/backoff and timeouts); a single provider
+(rejected: the brief requires provider independence).
 
 ## ADR-010: Redis + Celery for background work
 **Status:** Accepted · Phase 9
@@ -404,8 +419,8 @@ property tests of the compiler/sandbox boundary.
 1. **Planner protocol returns an `AnalysisPlan`.** The graph depends only on
    `Planner.create_plan(PlanningRequest) -> AnalysisPlan`. Phase 5 ships a catalog-based
    `DeterministicPlanner` that deliberately does not understand language (unknown questions
-   are `UNSUPPORTED_REQUEST`). Phase 6 plugs an LLM in via `build_planner(settings)`, and no
-   other code changes.
+   are `UNSUPPORTED_REQUEST`). Phase 6 plugged the LLM planner in through
+   `build_agent_components(settings)` without changing any node, route or tool.
 2. **Tools are owner-bound and typed.** Tools are built per request with the authenticated
    user's id; their input models carry no identity, SQL, code, path or key fields. The
    execution tool accepts only an `AnalysisPlan` and delegates to `AnalysisEngine.run`. Static
@@ -425,10 +440,66 @@ property tests of the compiler/sandbox boundary.
    `checkpoint_serializer()` derives an explicit deserialization allowlist from the state model
    tree for when Phase 9 adds persistent, resumable runs (LangGraph warns that unregistered
    types will be blocked; the allowlist makes that explicit now).
-7. **Repair loop off by default.** `AGENT_MAX_PLANNING_ATTEMPTS=1` (maximum 3). A deterministic
-   planner cannot repair a plan; Phase 6 raises it for the LLM, which receives the validator's
-   issues as `feedback`.
+7. **Repair loop bounded.** `AGENT_MAX_PLANNING_ATTEMPTS` (maximum 3). Phase 5 defaulted to 1
+   (a deterministic planner cannot repair a plan); Phase 6 sets the default to **2** for the LLM,
+   which receives the previous plan and the validator's issues (ADR-025).
 
 *Alternatives:* letting the LLM call the engine with SQL (rejected, ADR-007); passing the user
 id through tool inputs (rejected: a model could change it); persisting state in PostgreSQL now
 (deferred: it belongs with the worker and the analyses tables in Phase 9).
+
+## ADR-025: LLM structured output, prompt isolation, grounded narrative and retry layering
+**Status:** Accepted · Phase 6
+
+**Context.** Phase 6 lets a model route questions, write `AnalysisPlan`s and explain results.
+Model output is untrusted in the same way as user input: it can be malformed, invented, or
+steered by text hidden in the data (prompt injection).
+
+**Decisions.**
+1. **Three closed outputs.** `RouteDecision` (intent allowlist), `PlannerOutput` (an
+   `AnalysisPlan` or a reasoned `cannot_plan`), `NarrativeOutput`. All strict and
+   `extra="forbid"`; none has a field for SQL, code, paths, identities or secrets (tested). No
+   tool calling: structured output is enough, so no application function is exposed.
+2. **No second plan format.** The provider's constrained-decoding schema is derived from
+   `AnalysisPlan` (recursion unrolled to the DSL's depth limit, unsupported keywords dropped).
+   The strict Pydantic model, the schema-aware validator, the compiler and the DuckDB sandbox
+   stay the security boundary; the derived schema only improves first-answer validity.
+   `AnalysisPlan` is unchanged.
+3. **Isolation of untrusted text.** Static, versioned system prompts; untrusted content only in
+   allowlisted, JSON-encoded, `<>&`-escaped data blocks; explicit data-not-instructions rules.
+   The model never sees ids, storage keys, credentials or rows beyond bounded profile values.
+4. **Routing before data access**, on the question alone, mapped through the graph's own
+   `ROUTES` table; anything that is not a valid decision fails closed.
+5. **Bounded repair.** Unusable answers and invalid plans go back to the planner with the
+   previous plan and structured issues while attempts remain
+   (`AGENT_MAX_PLANNING_ATTEMPTS`, default 2, maximum 3), then `PLANNING_ATTEMPTS_EXHAUSTED`.
+   `cannot_plan`, refusals and provider errors are not re-asked.
+6. **Grounded narrative with a deterministic fallback.** The writer sees one facts payload; a
+   lexical checker verifies numbers (with rounding tolerance), dates, category names and rejects
+   causal/predictive/correlational/prescriptive claims against the same payload. One
+   regeneration with the issues; then the fact-only narrative and a non-fatal warning. The
+   answer never depends on the narrative.
+7. **Retry layering.** Transient transport errors: SDK retries (`LLM_MAX_RETRIES` ≤ 3, backoff,
+   `retry-after`). Bad answers: graph attempts. Grounding: one regeneration. Authentication and
+   other 4xx: never. Worst case = `(1 + A + 2) × (1 + R)` requests, each bounded by
+   `LLM_TIMEOUT_SECONDS`.
+8. **Safe errors and logs.** SDK exceptions are mapped to fixed-message `LLMError` classes
+   (`from None`); prompts, completions, questions and keys are never logged; SDK/HTTP loggers
+   are pinned to WARNING. Per-call `LLMCallRecord` (provider, model, prompt version, attempt,
+   status, latency, `usage{input, output, total}`) goes to the state, the API response and the
+   logs, in the shape Phase 8 sends to Langfuse.
+9. **Provider specifics stay in providers.** No sampling parameters for Anthropic (current
+   Claude models reject them; `LLM_TEMPERATURE` with `anthropic` fails at startup); effort is
+   optional. OpenAI-compatible services get `max_tokens` and non-strict `json_schema` (or
+   `json_object`) for the widest compatibility.
+
+*Alternatives:* free-text answers parsed with regexes (rejected: unverifiable); letting the
+model call tools that run queries (rejected: ADR-007); an LLM-as-judge grounding check (rejected
+for now: non-deterministic, costs another call, and itself injectable; the lexical check is
+conservative and testable); accepting the first narrative with a disclaimer (rejected: the
+brief requires not trusting generated text).
+
+*Limitations:* the grounding check is lexical and English-oriented (it cannot verify that a
+correct number is attributed to the right category); provider-side limits on schema complexity
+are only exercised by the opt-in real-provider smoke test; the synchronous endpoint holds the
+request for the whole LLM round trip until the Phase 9 worker.

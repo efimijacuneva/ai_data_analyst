@@ -1,8 +1,9 @@
-"""Phase 5: run the LangGraph analysis workflow synchronously (test/demo endpoint).
+"""Run the LangGraph analysis workflow synchronously (Phase 5/6 test/demo endpoint).
 
 Not the product API: the persistent, asynchronous ``/api/v1/analyses`` resource
-arrives with the worker in Phase 9 and will run this same workflow. Until Phase 6 the
-planner is deterministic and only understands registered example questions.
+arrives with the worker in Phase 9 and will run this same workflow. Routing, planning
+and the narrative use the configured LLM provider (LLM_PROVIDER; the default "fake"
+provider is an offline demo model that knows the registered example questions).
 """
 
 import uuid
@@ -18,6 +19,7 @@ from app.agents.visualization import VisualizationSpec
 from app.api.dependencies import AnalysisWorkflowDep, CurrentUser
 from app.core.errors import AppError
 from app.core.logging import request_id_var
+from app.llm.structured import LLMCallRecord
 from app.schemas.errors import ErrorResponse
 from app.services.analysis.plan import AnalysisPlan
 from app.services.analysis.results import AnalysisResult
@@ -35,6 +37,7 @@ class WorkflowRequest(BaseModel):
 class WorkflowRunResponse(BaseModel):
     workflow_id: uuid.UUID
     status: WorkflowStatus
+    intent: str | None
     planner: str | None
     planning_attempts: int
     analysis_plan: AnalysisPlan | None
@@ -44,6 +47,7 @@ class WorkflowRunResponse(BaseModel):
     report_data: ReportData | None
     warnings: list[str]
     steps: list[StepRecord]
+    llm_calls: list[LLMCallRecord]
 
 
 class WorkflowFailedError(AppError):
@@ -66,6 +70,7 @@ class WorkflowFailedError(AppError):
                     state.analysis_plan.model_dump(mode="json") if state.analysis_plan else None
                 ),
                 "steps": [step.model_dump() for step in state.steps],
+                "llm_calls": [call.model_dump() for call in state.llm_calls],
             }
         super().__init__(error.message, code=error.code, details=details)
         self.status_code = error.http_status
@@ -77,20 +82,28 @@ def _error(description: str) -> dict[str, Any]:
 
 @router.post(
     "/{dataset_id}/workflow",
-    summary="Run the LangGraph analysis workflow (Phase 5, deterministic planner)",
+    summary="Run the LangGraph analysis workflow (LLM planning, grounded report)",
     description=(
-        "question -> orchestrator -> dataset context -> planner -> validator -> "
-        "AnalysisEngine -> visualization spec -> report data. Until Phase 6 only registered "
-        "example questions are understood (e.g. 'total revenue by category')."
+        "question -> intent routing -> dataset context -> LLM planner (AnalysisPlan, never "
+        "SQL) -> validator (bounded repair) -> AnalysisEngine -> visualization spec -> report "
+        "data -> grounded narrative. With the default offline provider (LLM_PROVIDER=fake) "
+        "only registered example questions are understood (e.g. 'total revenue by category')."
     ),
     responses={
         401: _error("Not authenticated."),
         404: _error("Dataset or version not found (or owned by another user)."),
         422: _error(
-            "Unsupported question (UNSUPPORTED_REQUEST), invalid plan (INVALID_ANALYSIS_PLAN) "
-            "or an engine limit (RESULT_TOO_LARGE, QUERY_TIMEOUT, ...). `details` holds the "
-            "workflow id, failing node, issues, plan and executed steps."
+            "Unsupported question (UNSUPPORTED_REQUEST, INTENT_NOT_RECOGNIZED), no valid plan "
+            "(INVALID_ANALYSIS_PLAN, PLANNING_ATTEMPTS_EXHAUSTED, LLM_MALFORMED_OUTPUT, "
+            "LLM_REFUSED) or an engine limit (RESULT_TOO_LARGE, QUERY_TIMEOUT, ...). `details` "
+            "holds the workflow id, failing node, issues, plan, executed steps and LLM calls."
         ),
+        502: _error("The LLM provider rejected the request (LLM_REQUEST_FAILED)."),
+        503: _error(
+            "LLM provider unavailable, rate limited or misconfigured (LLM_UNAVAILABLE, "
+            "LLM_RATE_LIMITED, LLM_AUTHENTICATION_FAILED, LLM_NOT_CONFIGURED)."
+        ),
+        504: _error("The LLM provider did not answer in time (LLM_TIMEOUT)."),
     },
 )
 def run_workflow(
@@ -108,6 +121,7 @@ def run_workflow(
     return WorkflowRunResponse(
         workflow_id=state.workflow_id,
         status=state.status,
+        intent=state.intent,
         planner=state.planner_name,
         planning_attempts=state.planning_attempts,
         analysis_plan=state.analysis_plan,
@@ -117,4 +131,5 @@ def run_workflow(
         report_data=state.report_data,
         warnings=state.warnings,
         steps=state.steps,
+        llm_calls=state.llm_calls,
     )

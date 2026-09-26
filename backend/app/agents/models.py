@@ -14,7 +14,15 @@ MAX_TOP_VALUES = 5
 MAX_CONTEXT_VALUE_LENGTH = 50
 
 ErrorKind = Literal[
-    "request", "not_found", "planning", "validation", "execution", "visualization", "internal"
+    "request",
+    "not_found",
+    "provider",  # LLM provider unavailable or misconfigured (Phase 6)
+    "planning",
+    "validation",
+    "execution",
+    "visualization",
+    "report",  # the narrative fell back to fact-only text (never fatal)
+    "internal",
 ]
 
 

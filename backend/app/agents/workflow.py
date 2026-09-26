@@ -11,16 +11,23 @@ Wiring (who gets which dependency) lives here, not in the nodes:
 import logging
 import time
 import uuid
+from dataclasses import dataclass
 
 from sqlalchemy.orm import Session
 
+from app.agents.demo import demo_responder
 from app.agents.graph import RECURSION_LIMIT, CompiledWorkflow, default_graph
+from app.agents.narrative import FactOnlyReportWriter, LLMReportWriter, ReportWriter
 from app.agents.nodes import WorkflowContext
-from app.agents.planner import Planner, demo_planner
+from app.agents.planner import LLMPlanner, Planner, demo_planner
+from app.agents.routing import IntentRouter, LLMIntentRouter, StaticIntentRouter
 from app.agents.state import WorkflowState
 from app.agents.tools import EngineAnalysisExecutionTool, ServiceDatasetContextTool
 from app.core.config import Settings
 from app.core.logging import bind_context
+from app.llm.base import LLMProvider
+from app.llm.factory import build_llm_provider
+from app.llm.structured import LLMCallRecorder
 from app.services.analysis.errors import PlanIssue
 from app.services.analysis.plan import AnalysisPlan
 from app.services.analysis.service import AnalysisEngine, validate_plan
@@ -30,11 +37,43 @@ from app.services.storage.base import ObjectStorage
 logger = logging.getLogger(__name__)
 
 
-def build_planner(settings: Settings) -> Planner:
-    """The Phase 6 swap point: select an LLM-backed planner from settings here."""
+@dataclass(frozen=True)
+class AgentComponents:
+    planner: Planner
+    router: IntentRouter
+    report_writer: ReportWriter
+    llm_calls: LLMCallRecorder
+
+
+def build_agent_components(
+    settings: Settings, *, provider: LLMProvider | None = None
+) -> AgentComponents:
+    """Select planner/router/report writer from settings (the only place that does).
+
+    ``AGENT_PLANNER=deterministic`` uses no model at all. Otherwise one provider
+    (built by app.llm.factory from LLM_PROVIDER; the offline demo responder backs the
+    fake provider) serves routing, planning and, if enabled, the narrative.
+    """
+    recorder = LLMCallRecorder()
     if settings.agent_planner == "deterministic":
-        return demo_planner()
-    raise ValueError(f"Unknown planner {settings.agent_planner!r}")  # pragma: no cover
+        return AgentComponents(
+            planner=demo_planner(),
+            router=StaticIntentRouter(),
+            report_writer=FactOnlyReportWriter(),
+            llm_calls=recorder,
+        )
+    llm = provider or build_llm_provider(settings, fake_responder=demo_responder)
+    tokens = settings.llm_max_output_tokens
+    return AgentComponents(
+        planner=LLMPlanner(llm, max_output_tokens=tokens, recorder=recorder),
+        router=LLMIntentRouter(llm, max_output_tokens=tokens, recorder=recorder),
+        report_writer=(
+            LLMReportWriter(llm, max_output_tokens=tokens, recorder=recorder)
+            if settings.agent_report_narrative
+            else FactOnlyReportWriter()
+        ),
+        llm_calls=recorder,
+    )
 
 
 def create_workflow_context(
@@ -43,13 +82,14 @@ def create_workflow_context(
     storage: ObjectStorage,
     settings: Settings,
     owner_id: uuid.UUID,
-    planner: Planner | None = None,
+    provider: LLMProvider | None = None,
 ) -> WorkflowContext:
     def schema_validator(
         plan: AnalysisPlan, column_schema: list[dict[str, str]]
     ) -> list[PlanIssue]:
         return validate_plan(plan, column_schema, settings)
 
+    components = build_agent_components(settings, provider=provider)
     return WorkflowContext(
         dataset_context_tool=ServiceDatasetContextTool(
             DatasetService(session, storage, settings), owner_id
@@ -57,9 +97,12 @@ def create_workflow_context(
         execution_tool=EngineAnalysisExecutionTool(
             AnalysisEngine(session, storage, settings), owner_id
         ),
-        planner=planner or build_planner(settings),
+        planner=components.planner,
         validate_plan=schema_validator,
         max_planning_attempts=settings.agent_max_planning_attempts,
+        router=components.router,
+        report_writer=components.report_writer,
+        llm_calls=components.llm_calls,
     )
 
 
@@ -101,6 +144,9 @@ class AnalysisWorkflow:
                 "status": final.status,
                 "planner": final.planner_name,
                 "planning_attempts": final.planning_attempts,
+                "intent": final.intent,
+                "llm_calls": len(final.llm_calls),
+                "llm_usage_total": sum(c.usage.total or 0 for c in final.llm_calls),
                 "nodes": len(final.steps),
                 "error_code": final.fatal_error.code if final.fatal_error else None,
                 "duration_ms": round((time.perf_counter() - started) * 1000, 2),

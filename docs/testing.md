@@ -9,7 +9,10 @@
   DuckDB and a real S3-compatible store. Mocks are used only at true external boundaries (the
   LLM API; AWS in unit tests).
 - **Deterministic.** The `fake` LLM provider returns scripted structured outputs, and random
-  seeds are fixed. The suite never needs network access or API keys.
+  seeds are fixed. The suite never needs network access or API keys. The Anthropic and
+  OpenAI-compatible providers are tested by running the **real SDK clients** over an in-memory
+  `httpx2.MockTransport` (no network, an obviously fake key), so request shape, response
+  parsing, SDK retries and error classes are exercised without a provider.
 - **Failures are fixed, not hidden.** Tests are never deleted, weakened or skipped to go green.
 
 ## 2. Test layers
@@ -19,7 +22,7 @@
 | Unit | `backend/tests/unit/` | nothing | plan validation, SQL compiler, profiling stats, target detection, grounding check, config parsing, password hashing |
 | Integration | `backend/tests/integration/` | Postgres, S3 emulator, Redis | repositories + migrations, upload to storage, DuckDB execution on Parquet, MLflow logging, Celery task with eager + real broker |
 | API | `backend/tests/api/` | Postgres (via the app) | HTTP contracts, status codes, error format, auth failures, cross-user authorization (404) |
-| Agent | `backend/tests/unit/agents/` | fake LLM | routing per intent, retry on invalid plan, failure paths, end-to-end graph on sample data |
+| Agent / LLM | `backend/tests/unit/test_agent_*.py`, `test_llm_*.py`, `test_grounding.py` | fake LLM provider, mocked HTTP transport | intent routing, planning and bounded repair, provider errors, structured-output parsing, schema derivation, grounding and fallback, prompt injection, architecture invariants |
 | ML | `backend/tests/integration/ml/` | MLflow (local file or server) | pipeline trains, no leakage (preprocessing inside pipeline), metrics and model actually logged and loadable |
 | Frontend | `frontend/` | Node (in Docker) | typecheck, build, key component tests |
 | E2E smoke | `scripts/` | full compose stack | Scenarios A/B/C from the README |
@@ -62,7 +65,45 @@ make check         # lint + typecheck + tests
 These run `docker compose run --rm api pytest --cov` inside the dev image. `TEST_DATABASE_URL`
 is injected by Compose.
 
-Current suite (Phase 5): **578 tests** (unit 416, API 130, integration 32), 98% branch coverage.
+Current suite (Phase 6): **809 tests** (unit 645, API 132, integration 32), 98.6% branch
+coverage (reported as 99%). Phase 6 added 231:
+
+- `test_llm_providers.py` (37): Anthropic and OpenAI-compatible providers through the real SDKs
+  over a mock transport: request shape (system prompt caching, `output_config`/`response_format`,
+  no tools, no sampling parameters for Anthropic), configurable base URL, usage metadata, stop
+  reasons, timeout, connection failure, 401/403/429/5xx/529/4xx mapping, **no key or upstream
+  text in errors or logs**, bounded SDK retries (transient retried, auth not), malformed answers.
+- `test_llm_core.py` (52): configuration (fake needs no key; missing model/key/base URL,
+  temperature with Anthropic, bounds; key never echoed), factory selection, fake provider,
+  structured output (valid plan, missing field, invalid enum, wrong type, unknown field,
+  SQL smuggled into a plan, inconsistent envelope, too-deep expression, malformed/fenced/empty
+  JSON, truncation, oversize, refusal), call records and safe logging, schema derivation
+  (closed, non-recursive, refs resolve, depth unrolled; mutual recursion refused), data blocks,
+  app startup with and without an LLM.
+- `test_grounding.py` (39): supported statements pass (rounding, currency, percentages of
+  ratios, dates and their parts); invented metrics, wrong numbers, computed shares/differences,
+  unknown categories, unknown dates and causal/predictive/correlational/prescriptive claims are
+  flagged; the fact-only narrative always passes.
+- `test_agent_llm.py` (39): the graph through the provider abstraction with the fake provider:
+  successful planning and grounded report, unsupported request (`cannot_plan`), repair of
+  invalid plans and unusable answers, exhausted attempts, provider errors on routing and
+  planning, refusals, routing that fails closed, narrative regeneration and fact-only fallback,
+  **prompt injection** through column names, values, dataset name and question, a scripted
+  "compromised" model, and injected filter values that stay bound data; the offline demo model.
+- `test_llm_architecture.py` (48): SDKs confined to their provider modules; only the factory
+  picks a provider and only config/factory read `LLM_PROVIDER`; graph code imports protocols
+  only; LLM-facing modules import no data, storage, process or filesystem module; no model
+  output has an SQL/code/identity/secret field; no tool-calling surface; a model-produced value
+  reaches SQL only as a bound parameter.
+- Existing agent/API tests updated for the new node (`report_narrative`), the default
+  `PLANNING_ATTEMPTS_EXHAUSTED` code and the LLM metadata; new API tests for a provider timeout
+  (504) and the deterministic (no-LLM) mode; every successful API workflow asserts a narrative
+  that passed grounding on the real sample data. Architecture tests over agent modules grew with
+  the new modules.
+
+The real-provider smoke test (`scripts/smoke_llm_workflow.py`) is **opt-in** and outside the
+suite (pytest collects only `backend/tests/`).
+
 Phase 5 added 118: 30 graph tests with fake tools (happy path; planner, validation,
 not-found, execution and unexpected failures; the bounded repair loop; routing tables; the
 compiled topology; the executor's own guard; checkpointer compatibility), 39 component tests

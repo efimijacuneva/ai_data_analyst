@@ -11,12 +11,13 @@ For predictive questions ("Predict customer churn"), the platform trains and eva
 scikit-learn/XGBoost models, tracks them in MLflow, and reports the metrics. Every agent step
 and LLM call is traced in Langfuse.
 
-> **Project status:** Phases 1–4 are complete: backend foundation, authentication, dataset
+> **Project status:** Phases 1–6 are complete: backend foundation, authentication, dataset
 > management (validated CSV/XLSX upload, S3 via SeaweedFS locally, immutable versions, Parquet,
-> profiling) and the **deterministic analytical engine** (AnalysisPlan DSL → compiler →
-> sandboxed DuckDB) and the **LangGraph agent workflow** (orchestrator → context → planner →
-> validator → engine → visualization spec → report data), currently with a deterministic
-> planner. The LLM planner arrives in Phase 6. See [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md).
+> profiling), the **deterministic analytical engine** (AnalysisPlan DSL → compiler → sandboxed
+> DuckDB), the **LangGraph agent workflow**, and **LLM integration**: provider-agnostic
+> (Anthropic, OpenAI-compatible, offline fake) intent routing, structured `AnalysisPlan`
+> planning with bounded repair, and a grounding-checked narrative. ML (Phase 7) is next. See
+> [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md).
 
 ## Architecture at a glance
 
@@ -51,7 +52,7 @@ Full details: [docs/architecture.md](docs/architecture.md).
 | Pandas, PyArrow, Parquet | ingestion, profiling, typed columnar storage |
 | DuckDB | sandboxed analytical execution |
 | LangGraph | explicit, testable multi-agent workflow |
-| LLMProvider abstraction | provider-agnostic, with a deterministic fake for tests |
+| LLMProvider abstraction | provider-agnostic (Anthropic, OpenAI-compatible), with a deterministic fake for tests and key-less demos |
 | scikit-learn, XGBoost, MLflow | ML training, evaluation, tracking, registry |
 | Langfuse | LLM/agent traces, tokens, cost, evaluations |
 | Redis, Celery | background jobs with retries |
@@ -131,7 +132,23 @@ Upload a demo dataset (after logging in): see [docs/api.md](docs/api.md#4-datase
 the files in [sample_data/](sample_data/). Query it with an AnalysisPlan:
 [docs/analytics-engine.md](docs/analytics-engine.md). An end-to-end check using only the
 standard library: `python scripts/smoke_analysis_engine.py --base-url http://localhost:8000`.
-The agent workflow (no LLM key needed): `python scripts/smoke_agent_workflow.py --base-url http://localhost:8000`.
+The agent workflow (no LLM key needed; the default `LLM_PROVIDER=fake` is an offline demo model
+that knows the registered example questions): `python scripts/smoke_agent_workflow.py --base-url http://localhost:8000`.
+
+**Using a real LLM (optional, costs provider credits).** Put the provider settings in your local
+`.env` only (it is git-ignored; never commit a key), then restart the API:
+
+```bash
+# .env
+LLM_PROVIDER=anthropic          # or openai_compatible (then also LLM_BASE_URL=https://.../v1)
+LLM_MODEL=claude-opus-5         # any model id your provider offers
+LLM_API_KEY=<your key>
+```
+
+`docker compose up -d --force-recreate api`, then run the opt-in check
+`python scripts/smoke_llm_workflow.py --base-url http://localhost:8000` (prints the plan, the
+computed result, the chart spec, the grounded narrative and token usage). Details:
+[docs/agents.md](docs/agents.md).
 
 **Common commands.** `make <target>` on Linux/macOS, or `.\scripts\dev.ps1 <target>` in
 Windows PowerShell:

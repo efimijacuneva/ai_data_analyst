@@ -3,7 +3,7 @@
 > **Status:** Contract design (Phase 0). Implemented so far: `/health`, `/ready` (Phase 1),
 > `/api/v1/auth/*` (Phase 2), `/api/v1/datasets/*` (Phase 3), the analytical engine's
 > `/api/v1/datasets/{id}/query` (Phase 4) and the agent workflow's
-> `/api/v1/datasets/{id}/workflow` (Phase 5). Each endpoint lists its implementing phase.
+> `/api/v1/datasets/{id}/workflow` (Phases 5–6). Each endpoint lists its implementing phase.
 > Once the backend runs, the live, authoritative spec is at `/docs` (Swagger UI) and
 > `/openapi.json`.
 
@@ -105,17 +105,24 @@ runs a structured **AnalysisPlan** (no SQL is accepted) and returns
 `{columns, rows, row_count, truncated, row_limit, query: {sql, parameters}, execution}`.
 DSL reference, semantics, limits and examples: [analytics-engine.md](analytics-engine.md).
 
-## 6. Agent workflow (Phase 5)
+## 6. Agent workflow (Phases 5–6)
 
 `POST /api/v1/datasets/{dataset_id}/workflow` with `{"question": "...", "version_id"?: "<uuid>"}`
 runs the LangGraph workflow synchronously and returns
-`{workflow_id, status, planner, planning_attempts, analysis_plan, validation, analysis_result,
-visualization_spec, report_data, warnings, steps}`. Until Phase 6 only registered example
-questions are understood (see [agents.md](agents.md#5-planner-boundary-plannerpy-the-phase-6-seam)).
-Failures: `422` `UNSUPPORTED_REQUEST` / `INVALID_ANALYSIS_PLAN` / `PLAN_NOT_STRUCTURED` /
+`{workflow_id, status, intent, planner, planning_attempts, analysis_plan, validation,
+analysis_result, visualization_spec, report_data, warnings, steps, llm_calls}`.
+`report_data.narrative` is the grounding-checked explanation (`source: llm | fact_only`), and
+`llm_calls` lists every LLM call's provider, model, prompt version, attempt, status, latency and
+token usage. With the default offline provider (`LLM_PROVIDER=fake`) only the registered example
+questions are understood (see [agents.md](agents.md#36-registered-demo-questions)); with a real
+provider any descriptive question about the dataset can be planned.
+Failures: `422` `UNSUPPORTED_REQUEST` / `INTENT_NOT_RECOGNIZED` / `INVALID_ANALYSIS_PLAN` /
+`PLANNING_ATTEMPTS_EXHAUSTED` / `LLM_MALFORMED_OUTPUT` / `LLM_REFUSED` / `PLAN_NOT_STRUCTURED` /
 `INVALID_REQUEST` / engine codes, with `details` = `{workflow_id, status, node, issues,
-analysis_plan, steps}`; `404` for missing or foreign datasets (no details); `500` exposes only
-the workflow id.
+analysis_plan, steps, llm_calls}`; `502`/`503`/`504` for LLM provider failures
+(`LLM_REQUEST_FAILED`, `LLM_UNAVAILABLE`, `LLM_RATE_LIMITED`, `LLM_AUTHENTICATION_FAILED`,
+`LLM_NOT_CONFIGURED`, `LLM_TIMEOUT`); `404` for missing or foreign datasets (no details); `500`
+exposes only the workflow id.
 
 ## 7. Endpoints
 
@@ -132,7 +139,7 @@ the workflow id.
 | GET | `/api/v1/datasets/{dataset_id}/versions/{version_id}` | 200 | one version: schema + profile | 3 |
 | DELETE | `/api/v1/datasets/{dataset_id}` | 204 | delete metadata and stored objects | 3 |
 | POST | `/api/v1/datasets/{dataset_id}/query` | 200 | run an AnalysisPlan on the latest (or given) version (engine only) | 4 |
-| POST | `/api/v1/datasets/{dataset_id}/workflow` | 200 | run the LangGraph workflow for a question (deterministic planner until Phase 6) | 5 |
+| POST | `/api/v1/datasets/{dataset_id}/workflow` | 200 | run the LangGraph workflow for a question (LLM routing, planning and grounded narrative) | 5–6 |
 | POST | `/api/v1/analyses` | **202** | `{dataset_id, dataset_version_id?, question}` → `{analysis_id, status: "queued"}` | 5 / 9 |
 | GET | `/api/v1/analyses` | 200 | history (filter by dataset, status) | 5 |
 | GET | `/api/v1/analyses/{analysis_id}` | 200 | analysis details + steps | 5 |

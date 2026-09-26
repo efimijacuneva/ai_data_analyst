@@ -19,12 +19,14 @@ from app.agents.models import (
 )
 from app.agents.report import ReportData
 from app.agents.visualization import VisualizationSpec
+from app.llm.structured import LLMCallRecord
 from app.services.analysis.plan import AnalysisPlan
 from app.services.analysis.results import AnalysisResult
 
 MAX_QUESTION_LENGTH = 2000
 
 Route = Literal["analysis"]  # Phase 7 adds "ml"
+Intent = Literal["analysis", "unsupported"]
 WorkflowStatus = Literal[
     "running", "succeeded", "planning_failed", "validation_failed", "execution_failed", "failed"
 ]
@@ -45,7 +47,8 @@ class WorkflowState(BaseModel):
     user_question: str = Field(min_length=1, max_length=MAX_QUESTION_LENGTH)
 
     # produced by the nodes, in order
-    route: Route | None = None
+    intent: Intent | None = None  # the router's validated classification
+    route: Route | None = None  # the graph's decision (nodes.ROUTES)
     dataset_context: DatasetContext | None = None
     planner_name: str | None = None
     planning_attempts: int = 0
@@ -62,6 +65,9 @@ class WorkflowState(BaseModel):
     errors: Annotated[list[WorkflowError], operator.add] = Field(default_factory=list)
     warnings: Annotated[list[str], operator.add] = Field(default_factory=list)
     steps: Annotated[list[StepRecord], operator.add] = Field(default_factory=list)
+    # Usage metadata of every LLM call (never prompt or completion text); Phase 8 feeds
+    # these records to Langfuse.
+    llm_calls: Annotated[list[LLMCallRecord], operator.add] = Field(default_factory=list)
 
     @property
     def visited_nodes(self) -> list[str]:

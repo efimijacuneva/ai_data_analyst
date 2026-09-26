@@ -40,8 +40,21 @@ x-backend-environment: &backend-environment
   ANALYSIS_QUERY_TIMEOUT_SECONDS: ${ANALYSIS_QUERY_TIMEOUT_SECONDS:-10}
   ANALYSIS_MEMORY_LIMIT_MB: ${ANALYSIS_MEMORY_LIMIT_MB:-512}
   ANALYSIS_THREADS: ${ANALYSIS_THREADS:-2}
-  AGENT_PLANNER: ${AGENT_PLANNER:-deterministic}
-  AGENT_MAX_PLANNING_ATTEMPTS: ${AGENT_MAX_PLANNING_ATTEMPTS:-1}
+  AGENT_PLANNER: ${AGENT_PLANNER:-llm}
+  AGENT_MAX_PLANNING_ATTEMPTS: ${AGENT_MAX_PLANNING_ATTEMPTS:-2}
+  AGENT_REPORT_NARRATIVE: ${AGENT_REPORT_NARRATIVE:-true}
+  # LLM provider (Phase 6). "fake" = offline demo model, no key. A real key lives only
+  # in .env (git-ignored) and is passed through here, never written in this file.
+  LLM_PROVIDER: ${LLM_PROVIDER:-fake}
+  LLM_MODEL: ${LLM_MODEL:-}
+  LLM_API_KEY: ${LLM_API_KEY:-}
+  LLM_BASE_URL: ${LLM_BASE_URL:-}
+  LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-60}
+  LLM_MAX_RETRIES: ${LLM_MAX_RETRIES:-2}
+  LLM_MAX_OUTPUT_TOKENS: ${LLM_MAX_OUTPUT_TOKENS:-4096}
+  LLM_TEMPERATURE: ${LLM_TEMPERATURE:-}
+  LLM_EFFORT: ${LLM_EFFORT:-}
+  LLM_OPENAI_RESPONSE_FORMAT: ${LLM_OPENAI_RESPONSE_FORMAT:-json_schema}
   # langchain-core (a LangGraph dependency) ships the LangSmith client; keep its
   # third-party tracing off. LLM/agent observability is Langfuse (Phase 8).
   LANGSMITH_TRACING: "false"

@@ -79,18 +79,47 @@ class Settings(BaseSettings):
     analysis_memory_limit_mb: int = Field(default=512, ge=64, le=16_384)
     analysis_threads: int = Field(default=2, ge=1, le=32)
 
-    # --- Agent workflow (Phase 5) ---------------------------------------------------
-    # "deterministic": the catalog planner (no LLM). Phase 6 adds LLM-backed planners.
-    agent_planner: Literal["deterministic"] = "deterministic"
-    # Plan -> validate rounds. 1 = no repair loop (a deterministic planner cannot repair);
-    # Phase 6 raises it so an LLM can fix a rejected plan using the validator's feedback.
-    agent_max_planning_attempts: int = Field(default=1, ge=1, le=3)
+    # --- Agent workflow (Phases 5-6) -------------------------------------------------
+    # "llm": route, plan and narrate through the configured LLM provider (the "fake"
+    # provider needs no API key). "deterministic": the Phase 5 catalog planner, no LLM.
+    agent_planner: Literal["llm", "deterministic"] = "llm"
+    # Plan -> validate rounds. 2 = one repair attempt using the validator's feedback.
+    agent_max_planning_attempts: int = Field(default=2, ge=1, le=3)
+    # LLM-written narrative for the report (grounding-checked, fact-only fallback).
+    agent_report_narrative: bool = True
+
+    # --- LLM provider (Phase 6; see docs/agents.md) -------------------------------------
+    llm_provider: Literal["fake", "anthropic", "openai_compatible"] = "fake"
+    llm_model: str | None = Field(default=None, max_length=200)
+    llm_api_key: SecretStr | None = None
+    llm_base_url: str | None = Field(default=None, max_length=500)
+    # Per HTTP request. The SDKs retry only transient failures (connection, 408/409/429/5xx).
+    llm_timeout_seconds: float = Field(default=60.0, gt=0, le=300)
+    llm_max_retries: int = Field(default=2, ge=0, le=3)
+    # API ceiling per call (includes any model reasoning tokens); outputs are small.
+    llm_max_output_tokens: int = Field(default=4096, ge=256, le=16_000)
+    # OpenAI-compatible only: current Claude models reject sampling parameters.
+    llm_temperature: float | None = Field(default=None, ge=0, le=2)
+    # Anthropic only (output_config.effort); unset = model default.
+    llm_effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
+    # OpenAI-compatible: "json_schema" (schema-constrained) or "json_object" (JSON mode).
+    llm_openai_response_format: Literal["json_schema", "json_object"] = "json_schema"
 
     @property
     def max_upload_bytes(self) -> int:
         return self.max_upload_size_mb * 1024 * 1024
 
-    @field_validator("s3_endpoint_url", "aws_access_key_id", "aws_secret_access_key", mode="before")
+    @field_validator(
+        "s3_endpoint_url",
+        "aws_access_key_id",
+        "aws_secret_access_key",
+        "llm_model",
+        "llm_api_key",
+        "llm_base_url",
+        "llm_temperature",
+        "llm_effort",
+        mode="before",
+    )
     @classmethod
     def _empty_as_none(cls, value: object) -> object:
         # `AWS_ACCESS_KEY_ID=` in an env file means "not set", not "empty key".
@@ -114,6 +143,29 @@ class Settings(BaseSettings):
         if not value.startswith(_SUPPORTED_DB_SCHEME):
             raise ValueError(f"DATABASE_URL must start with '{_SUPPORTED_DB_SCHEME}'")
         return value
+
+    @model_validator(mode="after")
+    def _llm_configuration(self) -> Self:
+        """Fail at startup (not on the first question) if the chosen provider is incomplete."""
+        if self.llm_provider == "fake":
+            return self
+        missing = [
+            name
+            for name, value in (
+                ("LLM_MODEL", self.llm_model),
+                ("LLM_API_KEY", self.llm_api_key),
+                (
+                    "LLM_BASE_URL",
+                    self.llm_base_url if self.llm_provider == "openai_compatible" else "-",
+                ),
+            )
+            if value is None
+        ]
+        if missing:
+            raise ValueError(f"LLM_PROVIDER={self.llm_provider} requires {', '.join(missing)}")
+        if self.llm_provider == "anthropic" and self.llm_temperature is not None:
+            raise ValueError("LLM_TEMPERATURE is not supported by the anthropic provider")
+        return self
 
     @model_validator(mode="after")
     def _production_safety(self) -> Self:

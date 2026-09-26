@@ -1,11 +1,15 @@
 """Analysis workflow topology (LangGraph).
 
     START -> orchestrator -> dataset_context -> analysis_planner -> analysis_validator
+          analysis_planner --unusable answer, attempts left--> analysis_planner  (bounded)
           analysis_validator --valid--> analysis_executor -> visualization_planner
                              --invalid, attempts left--> analysis_planner  (bounded)
                              --invalid, no attempts--> handle_failure
-          visualization_planner -> report_preparation -> complete -> END
+          visualization_planner -> report_preparation -> report_narrative -> complete -> END
     Any node that sets ``fatal_error`` routes to handle_failure -> END.
+
+The orchestrator only yields a route from ``nodes.ROUTES``; no model output names a
+node.
 
 All routing is in the pure functions below (state -> next node), so it can be
 unit-tested without running the graph.
@@ -26,7 +30,8 @@ from app.agents.nodes import WorkflowContext
 from app.agents.state import WorkflowState
 
 FAILURE: Literal["handle_failure"] = "handle_failure"
-# Hard stop independent of routing: 9 nodes + at most 2 extra plan/validate rounds.
+# Hard stop independent of routing: 10 nodes on the happy path + at most 2 extra
+# plan/validate rounds (AGENT_MAX_PLANNING_ATTEMPTS <= 3) = 14 steps.
 RECURSION_LIMIT = 20
 
 CompiledWorkflow = CompiledStateGraph[WorkflowState, WorkflowContext, WorkflowState, WorkflowState]
@@ -40,8 +45,13 @@ def after_dataset_context(state: WorkflowState) -> Literal["analysis_planner", "
     return FAILURE if state.fatal_error else "analysis_planner"
 
 
-def after_planner(state: WorkflowState) -> Literal["analysis_validator", "handle_failure"]:
-    return FAILURE if state.fatal_error else "analysis_validator"
+def after_planner(
+    state: WorkflowState,
+) -> Literal["analysis_validator", "analysis_planner", "handle_failure"]:
+    if state.fatal_error:
+        return FAILURE
+    # No plan without a fatal error: the planner granted a repair attempt.
+    return "analysis_planner" if state.analysis_plan is None else "analysis_validator"
 
 
 def after_validator(
@@ -61,7 +71,11 @@ def after_executor(state: WorkflowState) -> Literal["visualization_planner", "ha
     )
 
 
-def after_report(state: WorkflowState) -> Literal["complete", "handle_failure"]:
+def after_report(state: WorkflowState) -> Literal["report_narrative", "handle_failure"]:
+    return FAILURE if state.fatal_error or state.report_data is None else "report_narrative"
+
+
+def after_narrative(state: WorkflowState) -> Literal["complete", "handle_failure"]:
     return FAILURE if state.fatal_error or state.report_data is None else "complete"
 
 
@@ -75,6 +89,7 @@ def build_analysis_graph(checkpointer: BaseCheckpointSaver[str] | None = None) -
         nodes.analysis_executor,
         nodes.visualization_planner,
         nodes.report_preparation,
+        nodes.report_narrative,
         nodes.complete,
         nodes.handle_failure,
     ):
@@ -88,6 +103,7 @@ def build_analysis_graph(checkpointer: BaseCheckpointSaver[str] | None = None) -
     builder.add_conditional_edges("analysis_executor", after_executor)
     builder.add_edge("visualization_planner", "report_preparation")
     builder.add_conditional_edges("report_preparation", after_report)
+    builder.add_conditional_edges("report_narrative", after_narrative)
     builder.add_edge("complete", END)
     builder.add_edge(FAILURE, END)
     return builder.compile(checkpointer=checkpointer)

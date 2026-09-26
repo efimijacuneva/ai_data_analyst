@@ -29,9 +29,10 @@
 | 9 | **SQL injection / LLM-generated SQL** | ✅ No SQL is accepted from anyone: plans are a typed DSL (enums, `extra=forbid`, strict types); the compiler is the only SQL author, with identifiers from the schema via `quote_identifier` and values as named parameters. Golden-SQL tests plus property tests over generated hostile names and values | 4 |
 | 10 | Analytics escaping the sandbox | ✅ Fresh in-memory DuckDB per query over a registered Arrow table; `enable_external_access=false`, extensions off, configuration locked, no disk spill; single-SELECT check (parser + prefix); memory, thread, time, row, column and plan-size limits. App Postgres unreachable. Tests attack it with `COPY`, `ATTACH`, `INSTALL`, `LOAD`, file readers, `glob`, the metadata URL, multi-statements, runaway and memory-hungry queries | 4 |
 | 11 | **Arbitrary code execution** | No `eval`/`exec`, no shell, no pickle from untrusted sources. The LLM can only return data, never code that runs | 4–7 |
-| 12 | **Prompt injection** | ✅ *(architecture, Phase 5)* Planners can only return an `AnalysisPlan`; every other output (e.g. SQL text) is `PLAN_NOT_STRUCTURED`. Tools are owner-bound with no identity/SQL/code inputs. Plans are validated three times (structure round-trip, schema rules, the engine). The planner's context is bounded metadata. *Phase 6:* delimited prompts, a grounding check, injection eval cases | 5–6, 8 |
-| 13 | Resource exhaustion | Upload size limit, query timeout, row caps, Celery time limits, bounded LLM retries and `max_tokens` | 3–9 |
-| 14 | Secret leakage | Secrets only via env / SSM. `.env` git-ignored. Log redaction filter. Settings errors never echo input (`hide_input_in_errors`). SQL errors hide bound parameters (`hide_parameters`), and PostgreSQL `DETAIL:` lines (row values) are scrubbed from logged tracebacks. Secret scan before each phase is reported | 0+ |
+| 12 | **Prompt injection** | ✅ *(architecture, Phase 5)* Planners can only return an `AnalysisPlan`; every other output (e.g. SQL text) is `PLAN_NOT_STRUCTURED`. Tools are owner-bound with no identity/SQL/code inputs. Plans are validated three times (structure round-trip, schema rules, the engine). The planner's context is bounded metadata. ✅ *Phase 6:* model output parsed strictly into closed models with no SQL/code/identity/secret fields; untrusted text only in allowlisted, JSON-encoded, `<>&`-escaped data blocks; versioned system prompts with data-not-instructions rules; routing through an allowlist that fails closed; grounding check on generated prose with a fact-only fallback. Tests inject "ignore previous instructions", SQL, fake system messages, secret requests and chart/code instructions through column names, values, dataset names and the question, and script a "compromised" model | 5–6, 8 |
+| 13 | Resource exhaustion | Upload size limit, query timeout, row caps, Celery time limits. ✅ *Phase 6:* per-request `LLM_TIMEOUT_SECONDS`, SDK retries ≤ 3 (transient only), planning attempts ≤ 3, one narrative regeneration, per-task output caps (512 / 4,096 / 2,048 tokens) and a 20,000-character answer limit | 3–9 |
+| 14 | Secret leakage | Secrets only via env / SSM. `.env` git-ignored. Log redaction filter. Settings errors never echo input (`hide_input_in_errors`). SQL errors hide bound parameters (`hide_parameters`), and PostgreSQL `DETAIL:` lines (row values) are scrubbed from logged tracebacks. Secret scan before each phase is reported. ✅ *Phase 6:* `LLM_API_KEY` is a `SecretStr` passed only to the SDK client; provider exceptions are replaced by fixed messages (`from None`), so an upstream error echoing the key never reaches logs or clients (tested); prompts, completions and questions are never logged; SDK/HTTP-client loggers pinned to WARNING | 0+ |
+| 21 | **LLM output controlling security decisions** | ✅ User, owner, dataset and version ids, storage keys, connections, keys and authorization come from trusted application state only; the model receives no identifiers and none of its output structures can carry one (tested over the model tree). Architecture tests confine provider SDKs to their modules and forbid data, storage, process and filesystem imports in LLM-facing code | 6 |
 | 15 | CORS abuse | Explicit origin allowlist from config. No `*` together with credentials | 1 |
 | 16 | Information disclosure in errors | Central exception handlers return `{error: {code, message}}`. Stack traces only in logs | 1 |
 | 17 | Over-privileged cloud access | IAM roles scoped to a single bucket, repositories and parameters. OIDC for CI. No long-lived keys | 12–14 |
@@ -43,7 +44,12 @@
 
 - Real secrets live only in a local `.env` (git-ignored) or in AWS SSM Parameter Store.
 - `.env.example` contains placeholders only.
-- Tests use generated throwaway secrets and the `fake` LLM provider.
+- Tests use generated throwaway secrets and the `fake` LLM provider; provider tests use a
+  mocked HTTP transport and an obviously fake key. No test calls a real provider; the real
+  provider smoke test (`scripts/smoke_llm_workflow.py`) is opt-in and never sees the key
+  (the server reads it from `.env`).
+- `LLM_API_KEY` exists only in the local `.env`; `docker-compose.yml` passes it through by
+  variable reference and `.env.example` leaves it empty.
 - The app refuses to start in `production` if `JWT_SECRET` is missing or too short (Phase 1/2).
 
 ## 4. Security review log
@@ -65,6 +71,9 @@
 | Uploaded CSVs must be UTF-8 (Latin-1/Windows-1252 exports are rejected) | Guessing encodings silently corrupts text | Document; revisit with explicit encoding selection if needed |
 | Upload parsing and profiling run inside the API request | No worker yet | Moves to Celery in Phase 9 |
 | Frontend token storage (`sessionStorage`) is XSS-exposed | Bearer tokens keep CSRF out of scope | Phase 10 adds a strict CSP; httpOnly cookies are the hardening path |
+| Prompts and dataset-derived context are sent to the configured LLM provider | Needed for planning; bounded to schema, profile statistics and ≤ 5 short frequent values per column, never rows or identifiers | Choose a provider/data-processing agreement fit for the data; `AGENT_PLANNER=deterministic` sends nothing |
+| The grounding check is lexical (English phrase lists, cannot verify number↔category attribution) | Deterministic and testable; failure mode is the fact-only narrative | Phase 8 evaluation scores |
+| No per-user LLM budget or rate limit | Single-tenant demo scale | Phase 11 (with login rate limiting) |
 
 ### Phase 3 review (2026-09-25)
 
@@ -97,3 +106,14 @@
 | A planner could return SQL text or an object built with `model_construct` (skipping validation) | the planner node requires an `AnalysisPlan` instance; the validator re-validates by round trip (tests for both) |
 | Tool inputs could let a model choose whose data to read | tools are bound to the authenticated owner at construction; input schemas have no identity fields (tested) |
 | Workflow logs | ids, node, status, durations, counts and error codes only; question text, plan values and results are never logged (tested and verified live) |
+
+### Phase 6 review (2026-09-25)
+
+| Finding | Fix |
+|---|---|
+| Log redaction masks any key containing "token", which would hide LLM usage counts | usage is recorded as `usage{input, output, total}` (Langfuse's shape) instead of weakening the redaction rule; the "no field named like a secret" state test still holds |
+| SDK error objects carry the upstream message, request and headers | providers map every SDK exception to a fixed-message `LLMError` raised `from None` (tested with an error body that echoes the key) |
+| The `anthropic`, `openai` and `httpx*` loggers log request details at DEBUG | pinned to WARNING in `configure_logging`, whatever `LOG_LEVEL` is (tested) |
+| A schema derived for constrained decoding could silently become recursive for mutually recursive models | derivation refuses mutual recursion and recursive fields without an alternative (tests); the strict Pydantic model stays the boundary |
+| A truncated answer gave the repair attempt no feedback | truncation now yields an `output_too_long` issue for the repair prompt (test) |
+| Workflow and LLM logs (live scan) | contain call metadata only; no question text, prompt, completion, result value or token |

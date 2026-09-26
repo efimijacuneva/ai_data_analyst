@@ -1,18 +1,20 @@
 """Graph nodes. Each has one responsibility and returns a partial state update.
 
-Where language models will plug in (Phase 6) is marked; everything else is
+Three nodes use a language model, always through a protocol from ``WorkflowContext``
+(never a concrete provider): the orchestrator (``IntentRouter``), the analysis
+planner (``Planner``) and the report narrative (``ReportWriter``). Everything else is
 deterministic. Nodes never touch SQL, DuckDB, Parquet or storage: they use the typed
 tools in ``WorkflowContext`` (see tools.py).
 
-Every node runs inside ``_node`` which records a StepRecord, logs safe metadata only,
-and turns unexpected exceptions into a structured internal error, so the graph can
-always route to a well-defined terminal state.
+Every node runs inside ``_node`` which records a StepRecord and the node's LLM call
+records, logs safe metadata only, and turns unexpected exceptions into a structured
+internal error, so the graph can always route to a well-defined terminal state.
 """
 
 import logging
 import time
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 
@@ -20,9 +22,16 @@ from langgraph.runtime import Runtime
 from pydantic import ValidationError
 
 from app.agents.models import ErrorKind, PlanIssueModel, StepRecord, ValidationResult, WorkflowError
-from app.agents.planner import Planner, PlanningError, PlanningRequest
-from app.agents.report import build_report_data
-from app.agents.state import WorkflowState
+from app.agents.narrative import (
+    FactOnlyReportWriter,
+    NarrativeGroundingError,
+    ReportWriter,
+    fact_only_narrative,
+)
+from app.agents.planner import Planner, PlanningError, PlanningRequest, UnsupportedRequestError
+from app.agents.report import GroundingIssue, ReportData, build_report_data
+from app.agents.routing import IntentRouter, StaticIntentRouter
+from app.agents.state import Route, WorkflowState
 from app.agents.tools import (
     AnalysisExecutionInput,
     AnalysisExecutionTool,
@@ -31,6 +40,8 @@ from app.agents.tools import (
 )
 from app.agents.visualization import VisualizationError, plan_visualization
 from app.core.errors import AppError, NotFoundError
+from app.llm.errors import LLMError, LLMOutputError, LLMProviderError
+from app.llm.structured import LLMCallRecorder
 from app.services.analysis.errors import InvalidPlanError, PlanIssue
 from app.services.analysis.plan import AnalysisPlan
 
@@ -49,6 +60,10 @@ class WorkflowContext:
     planner: Planner
     validate_plan: PlanValidator
     max_planning_attempts: int = 1
+    router: IntentRouter = field(default_factory=StaticIntentRouter)
+    report_writer: ReportWriter = field(default_factory=FactOnlyReportWriter)
+    # Shared with the LLM components above; drained into the state after every node.
+    llm_calls: LLMCallRecorder = field(default_factory=LLMCallRecorder)
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
 
 
@@ -88,6 +103,9 @@ def _node(name: str) -> Callable[[NodeBody], GraphNode]:
                     node=name,
                 )
                 update = {"fatal_error": error, "errors": [error]}
+            llm_calls = runtime.context.llm_calls.drain()
+            if llm_calls:
+                update = {**update, "llm_calls": llm_calls}
             status: Literal["ok", "error"] = (
                 "error" if update.get("fatal_error") is not None else "ok"
             )
@@ -137,19 +155,62 @@ def _from_app_error(node: str, kind: ErrorKind, exc: AppError) -> Update:
     return _fail(node, kind, exc.code, exc.message, int(exc.status_code))
 
 
+def _from_llm_error(node: str, exc: LLMError) -> Update:
+    """Provider failures keep their HTTP status (503/504/502); answers the model gave
+    but that are unusable (refusal, malformed, invalid) are request-level (422)."""
+    kind: ErrorKind = "provider" if isinstance(exc, LLMProviderError) else "planning"
+    issues = exc.issues if isinstance(exc, LLMOutputError) else []
+    return _fail(node, kind, exc.code, exc.message, int(exc.status_code), _issue_models(issues))
+
+
+def _issue_models(issues: Iterable[dict[str, str]]) -> list[PlanIssueModel]:
+    return [
+        PlanIssueModel(path=i.get("path") or "plan", code=i["code"], message=i["message"])
+        for i in issues
+    ]
+
+
 # --- 1. orchestrator ------------------------------------------------------------------------
+
+# Intent -> route. The graph owns this table: a model can only pick an intent from the
+# RouteDecision allowlist, and an intent without a route here fails closed.
+ROUTES: dict[str, Route] = {"analysis": "analysis"}  # Phase 7 adds "ml"
 
 
 @_node("orchestrator")
 def orchestrator(state: WorkflowState, context: WorkflowContext) -> Update:
-    """Check the request and choose the workflow path.
-
-    Phase 5 has one path ("analysis"). Phase 6 adds an LLM intent classifier here, and
-    Phase 7 the "ml" route; the rest of the graph is unaffected.
-    """
+    """Check the request and choose the workflow path (LLM intent routing, Phase 6)."""
     if not state.user_question.strip():
         return _fail("orchestrator", "request", "INVALID_REQUEST", "The question is empty.", 422)
-    return {"route": "analysis"}
+    try:
+        decision = context.router.route(state.user_question)
+    except LLMProviderError as exc:
+        return _from_llm_error("orchestrator", exc)
+    except LLMError:  # malformed, invalid or refused classification: fail closed
+        return _fail(
+            "orchestrator",
+            "planning",
+            "INTENT_NOT_RECOGNIZED",
+            "The request could not be classified as a supported analysis.",
+            422,
+        )
+    route = ROUTES.get(decision.intent)
+    if route is None:
+        unsupported = PlanIssueModel(
+            path="question", code="unsupported_intent", message=decision.reason
+        )
+        return {
+            "intent": decision.intent,
+            **_fail(
+                "orchestrator",
+                "planning",
+                UnsupportedRequestError.code,
+                UnsupportedRequestError.message,
+                422,
+                [unsupported],
+            ),
+        }
+    return {"intent": decision.intent, "route": route}
 
 
 # --- 2. dataset context ----------------------------------------------------------------------
@@ -177,33 +238,64 @@ def dataset_context(state: WorkflowState, context: WorkflowContext) -> Update:
 
 @_node("analysis_planner")
 def analysis_planner(state: WorkflowState, context: WorkflowContext) -> Update:
-    """Question + context -> AnalysisPlan. *** The Phase 6 LLM call happens here. ***"""
+    """Question + context -> AnalysisPlan (the LLM planning call happens here).
+
+    An unusable answer (malformed JSON, schema violation, oversized) is repairable like
+    an invalid plan: while attempts remain, the planner runs again with the issues.
+    """
     assert state.dataset_context is not None  # noqa: S101 - guaranteed by routing
     attempt = state.planning_attempts + 1
-    feedback = tuple(state.validation_result.issues) if state.validation_result else ()
+    rejected = state.validation_result is not None and not state.validation_result.valid
     request = PlanningRequest(
         question=state.user_question,
         context=state.dataset_context,
         attempt=attempt,
-        feedback=feedback,
+        feedback=tuple(state.validation_result.issues) if state.validation_result else (),
+        previous_plan=state.analysis_plan if rejected else None,
     )
     base: Update = {"planning_attempts": attempt, "planner_name": context.planner.name}
     try:
         produced: object = context.planner.create_plan(request)
+    except UnsupportedRequestError as exc:
+        reason = (
+            [PlanIssueModel(path="question", code="cannot_plan", message=exc.reason)]
+            if exc.reason
+            else []
+        )
+        return {
+            **base,
+            **_fail("analysis_planner", "planning", exc.code, str(exc), 422, reason),
+        }
     except PlanningError as exc:
         return {
             **base,
             **_fail("analysis_planner", "planning", exc.code, str(exc) or exc.message, 422),
         }
-    except ValidationError as exc:  # structurally invalid plan (e.g. malformed LLM JSON)
+    except LLMOutputError as exc:  # the model answered, but not with a usable plan
         return {
             **base,
-            **_fail(
+            "analysis_plan": None,
+            **_rejected_attempt(
                 "analysis_planner",
-                "validation",
+                context,
+                attempt,
+                exc.code,
+                exc.message,
+                _issue_models(exc.issues),
+            ),
+        }
+    except LLMError as exc:  # provider failure or refusal: not repairable by re-asking
+        return {**base, **_from_llm_error("analysis_planner", exc)}
+    except ValidationError as exc:  # structurally invalid plan (non-LLM planners)
+        return {
+            **base,
+            "analysis_plan": None,
+            **_rejected_attempt(
+                "analysis_planner",
+                context,
+                attempt,
                 "INVALID_ANALYSIS_PLAN",
                 "The planner produced a structurally invalid plan.",
-                422,
                 _pydantic_issues(exc),
             ),
         }
@@ -220,6 +312,27 @@ def analysis_planner(state: WorkflowState, context: WorkflowContext) -> Update:
             ),
         }
     return {**base, "analysis_plan": produced, "validation_result": None}
+
+
+def _rejected_attempt(
+    node: str,
+    context: WorkflowContext,
+    attempt: int,
+    code: str,
+    message: str,
+    issues: list[PlanIssueModel],
+) -> Update:
+    """Bounded repair: another planning round while attempts remain, else a final error."""
+    result = ValidationResult(valid=False, issues=issues, attempt=attempt)
+    if attempt < context.max_planning_attempts:
+        return {
+            "validation_result": result,
+            "warnings": [f"Plan attempt {attempt} was invalid; re-planning."],
+        }
+    if attempt > 1:
+        code = "PLANNING_ATTEMPTS_EXHAUSTED"
+        message = f"No valid analysis plan was produced in {attempt} attempts."
+    return {"validation_result": result, **_fail(node, "validation", code, message, 422, issues)}
 
 
 # --- 4. analysis validator -------------------------------------------------------------------
@@ -240,26 +353,18 @@ def analysis_validator(state: WorkflowState, context: WorkflowContext) -> Update
     except ValidationError as exc:
         plan, issues = state.analysis_plan, _pydantic_issues(exc)
 
-    result = ValidationResult(valid=not issues, issues=issues, attempt=state.planning_attempts)
-    if result.valid:
+    if not issues:
+        result = ValidationResult(valid=True, attempt=state.planning_attempts)
         return {"validation_result": result, "analysis_plan": plan}
-    if state.planning_attempts < context.max_planning_attempts:
-        # Bounded repair loop: back to the planner with the issues as feedback.
-        return {
-            "validation_result": result,
-            "warnings": [f"Plan attempt {state.planning_attempts} was invalid; re-planning."],
-        }
-    return {
-        "validation_result": result,
-        **_fail(
-            "analysis_validator",
-            "validation",
-            "INVALID_ANALYSIS_PLAN",
-            "The analysis plan is not valid for this dataset.",
-            422,
-            issues,
-        ),
-    }
+    # Bounded repair loop: back to the planner with the plan and its issues as feedback.
+    return _rejected_attempt(
+        "analysis_validator",
+        context,
+        state.planning_attempts,
+        "INVALID_ANALYSIS_PLAN",
+        "The analysis plan is not valid for this dataset.",
+        issues,
+    )
 
 
 # --- 5. analysis executor --------------------------------------------------------------------
@@ -324,7 +429,7 @@ def visualization_planner(state: WorkflowState, context: WorkflowContext) -> Upd
 
 @_node("report_preparation")
 def report_preparation(state: WorkflowState, context: WorkflowContext) -> Update:
-    """Assemble fact-only report data. *** Phase 6 adds the LLM narrative after this. ***"""
+    """Assemble the deterministic report data (facts only; the narrative comes next)."""
     assert state.dataset_context is not None  # noqa: S101 - guaranteed by routing
     assert state.analysis_plan is not None  # noqa: S101
     assert state.analysis_result is not None  # noqa: S101
@@ -344,15 +449,60 @@ def report_preparation(state: WorkflowState, context: WorkflowContext) -> Update
     return {"report_data": report}
 
 
+# --- 8. report narrative ---------------------------------------------------------------------
+
+NARRATIVE_FALLBACK_WARNING = (
+    "The generated narrative could not be verified against the results; "
+    "a fact-only summary is shown instead."
+)
+
+
+@_node("report_narrative")
+def report_narrative(state: WorkflowState, context: WorkflowContext) -> Update:
+    """Grounded narrative from the report facts. Non-fatal: falls back to fact-only text."""
+    assert state.report_data is not None  # noqa: S101 - guaranteed by routing
+    report = state.report_data
+    try:
+        narrative = context.report_writer.write(report)
+    except NarrativeGroundingError as exc:
+        return _narrative_fallback(report, exc.code, exc.issues, exc.attempts)
+    except LLMError as exc:  # provider failure, refusal, malformed/invalid answer
+        return _narrative_fallback(report, exc.code, [], 0)
+    return {"report_data": report.model_copy(update={"narrative": narrative})}
+
+
+def _narrative_fallback(
+    report: ReportData, code: str, issues: list[GroundingIssue], attempts: int
+) -> Update:
+    error = WorkflowError(
+        kind="report",
+        code=code,
+        message=NARRATIVE_FALLBACK_WARNING,
+        node="report_narrative",
+        fatal=False,
+        http_status=200,
+    )
+    narrative = fact_only_narrative(report, rejected=issues, llm_attempts=attempts)
+    return {
+        "report_data": report.model_copy(
+            update={"narrative": narrative, "warnings": [*report.warnings, error.message]}
+        ),
+        "errors": [error],
+        "warnings": [error.message],
+    }
+
+
 # --- terminal nodes ---------------------------------------------------------------------------
 
 _FAILURE_STATUS = {
     "request": "failed",
     "not_found": "failed",
+    "provider": "failed",
     "planning": "planning_failed",
     "validation": "validation_failed",
     "execution": "execution_failed",
     "visualization": "failed",
+    "report": "failed",
     "internal": "failed",
 }
 
