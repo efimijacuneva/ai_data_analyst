@@ -1,7 +1,7 @@
-"""Phase 7 smoke test for the ML engine and the ML route of the workflow (no API key).
+"""Smoke test for the ML engine and the ML route of the workflow (no API key).
 
 Standard library only (Python 3.10+). Needs the running stack including the local
-MLflow server (docker compose up -d):
+MLflow server, Redis and the worker (docker compose up -d):
 
     python scripts/smoke_ml_workflow.py --base-url http://localhost:8000
 
@@ -10,10 +10,10 @@ MLflow server (docker compose up -d):
    the candidates, the selection, the test metrics, the warnings and the MLflow run
 3. reads the model back, predicts three rows (deterministic inference)
 4. trains a regressor
-5. asks the workflow "predict churn" (offline demo model routes it to the ML path)
+5. submits "predict churn" as an ml job (the worker runs the workflow's ML route)
 6. shows rejections: unknown column, a class name instead of a model family, a
    prediction row with the wrong schema, and another user's model (404)
-7. checks that the analysis route still works
+7. checks that the analysis route still works (an analysis job)
 
 Exit code 0 means every check passed.
 """
@@ -24,6 +24,7 @@ import sys
 import time
 from pathlib import Path
 
+from job_client import run_job
 from smoke_analysis_engine import call, check, failures, login, upload_csv
 
 SAMPLES = Path(__file__).resolve().parent.parent / "sample_data"
@@ -42,7 +43,7 @@ def main() -> int:
     stamp = int(time.time())
 
     print("1. Authenticate and upload sample_data/churn.csv")
-    owner = login(base, f"phase7-owner-{stamp}@example.com")
+    owner = login(base, f"ml-owner-{stamp}@example.com")
     churn = upload_csv(base, owner, SAMPLES / "churn.csv")
 
     print("2. Train a classifier from an explicit MLPlan")
@@ -97,10 +98,13 @@ def main() -> int:
     if status == 201:
         show("selected / test metrics", [body["evaluation"]["selected_family"], body["evaluation"]["test_metrics"]])
 
-    print('5. Workflow: "predict churn" (ML route through the agent graph)')
-    status, body = call(base, "POST", f"/api/v1/datasets/{churn}/workflow", owner, {"question": "predict churn"})
-    check("workflow succeeded", status == 200 and body.get("status") == "succeeded", str(status))
-    if status == 200:
+    print('5. ml job: "predict churn" (ML route through the agent graph, run by the worker)')
+    status, job, body = run_job(base, owner, churn, "predict churn", job_type="ml")
+    check("ml job succeeded", status == "succeeded" and body.get("status") == "succeeded", status)
+    if status == "succeeded":
+        check("the job references the MLflow run and model",
+              job["mlflow_run_id"] == body["ml_result"]["tracking"]["run_id"]
+              and job["model_id"] == body["ml_result"]["model_id"])
         print("   nodes:", " -> ".join(s["node"] for s in body["steps"]))
         check("routed to ml", body["route"] == "ml" and body["intent"] == "ml")
         show("ml_plan (from the planner, validated)", body["ml_plan"])
@@ -120,16 +124,19 @@ def main() -> int:
     status, body = call(base, "POST", f"/api/v1/models/{model_id}/predictions", owner, {"rows": [{"tenure_months": "12"}]})
     check("wrong prediction schema -> 422 INVALID_PREDICTION_INPUT",
           status == 422 and body["error"]["code"] == "INVALID_PREDICTION_INPUT", str(status))
-    intruder = login(base, f"phase7-intruder-{stamp}@example.com")
+    intruder = login(base, f"ml-intruder-{stamp}@example.com")
     status, body = call(base, "GET", f"/api/v1/models/{model_id}", intruder)
     check("another user's model -> 404 MODEL_NOT_FOUND", status == 404 and body["error"]["code"] == "MODEL_NOT_FOUND", str(status))
     status, body = call(base, "POST", f"/api/v1/models/{model_id}/predictions", intruder, {"rows": rows[:1]})
     check("another user's model cannot predict -> 404", status == 404, str(status))
 
-    print("7. The analysis route is unchanged")
-    status, body = call(base, "POST", f"/api/v1/datasets/{churn}/workflow", owner,
-                        {"question": "average monthly charges by plan"})  # fmt: skip
-    check("analysis workflow succeeded", status == 200 and body.get("route") == "analysis", str(status))
+    status, job, body = run_job(base, owner, churn, "predict churn", job_type="analysis")
+    check("an ml question in an analysis job -> failed JOB_TYPE_MISMATCH (nothing trained)",
+          status == "failed" and job["error_code"] == "JOB_TYPE_MISMATCH", str(job.get("error_code")))
+
+    print("7. The analysis route is unchanged (an analysis job)")
+    status, job, body = run_job(base, owner, churn, "average monthly charges by plan")
+    check("analysis job succeeded", status == "succeeded" and body.get("route") == "analysis", status)
 
     print("\nRESULT:", "ALL CHECKS PASSED" if not failures else f"{len(failures)} FAILED: {failures}")
     return 0 if not failures else 1

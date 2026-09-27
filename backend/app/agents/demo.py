@@ -5,7 +5,7 @@ the request (exactly what a real model receives):
 
 * route   - "analysis" / "ml" for the registered example questions, else "unsupported";
 * plan    - the registered AnalysisPlan template for the question (``DEMO_CATALOG``);
-* ml_plan - the registered MLPlan for the question (``DEMO_ML_CATALOG``, Phase 7);
+* ml_plan - the registered MLPlan for the question (``DEMO_ML_CATALOG``);
 * report  - the fact-only narrative of the facts it was given.
 
 It is not language understanding, and it makes no network calls. Everything it

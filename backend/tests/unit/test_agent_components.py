@@ -171,7 +171,7 @@ def test_normalisation_is_only_case_whitespace_and_punctuation(variant: str) -> 
     ],
 )
 def test_anything_else_is_unsupported(question: str) -> None:
-    with pytest.raises(UnsupportedRequestError, match="Phase 6"):
+    with pytest.raises(UnsupportedRequestError, match="AGENT_PLANNER=llm"):
         demo_planner().create_plan(_request(question))
 
 

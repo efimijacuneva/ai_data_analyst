@@ -15,7 +15,7 @@ checker verifies generated text against *that same payload*:
   must occur in the facts' vocabulary (every string in the payload).
 * **unsupported claims** - causal, predictive, correlational and prescriptive phrasing
   is rejected: the engine computes descriptive results only. For an ML report
-  (Phase 7) the verb family "predict..." is allowed, because describing what a
+  the verb family "predict..." is allowed, because describing what a
   trained model predicts is the fact being reported; causal, future-tense ("will"),
   correlational and prescriptive claims stay forbidden.
 

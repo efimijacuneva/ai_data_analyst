@@ -34,6 +34,9 @@ _EXACT = {
     "ML_UNAVAILABLE": "ml_unavailable",
     "UNEXPECTED_NODE_FAILURE": "internal_error",
     "DATASET_DATA_UNAVAILABLE": "execution_failed",
+    "JOB_CANCELLED": "cancelled",
+    "JOB_TIMED_OUT": "timeout",
+    "JOB_TYPE_MISMATCH": "validation_error",
 }
 _PREFIXES = (
     ("MODEL_ARTIFACT", "artifact_error"),
@@ -51,6 +54,7 @@ _BY_KIND = {
     "not_found": "not_found",
     "request": "validation_error",
     "report": "grounding_failed",
+    "interrupted": "cancelled",
     "internal": "internal_error",
 }
 

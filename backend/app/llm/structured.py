@@ -7,7 +7,7 @@
       -> OutputModel.model_validate(...)    (strict; no guessing, no coercion)
 
 Every call produces an ``LLMCallRecord`` (safe usage metadata for logs, the workflow
-state and, from Phase 8, Langfuse). Prompts and completions are never logged.
+state and Langfuse). Prompts and completions are never logged.
 """
 
 import json
@@ -37,7 +37,7 @@ MAX_ISSUES = 20
 class LLMUsageRecord(BaseModel):
     """Token counts reported by the provider (None if it reported none).
 
-    Same shape as Langfuse's ``usage_details`` (input/output/total) for Phase 8.
+    Same shape as Langfuse's ``usage_details`` (input/output/total).
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -74,7 +74,7 @@ class LLMCallStart:
 
 
 class LLMCallListener(Protocol):
-    """Observer of LLM calls (Phase 8 tracing). Implementations must not raise; the
+    """Observer of LLM calls (tracing). Implementations must not raise; the
     recorder still isolates them, so an observer can never fail a call."""
 
     def llm_call_started(self, call: LLMCallStart) -> None: ...

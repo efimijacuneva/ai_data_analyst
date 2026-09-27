@@ -463,18 +463,28 @@ def test_data_block_tags_are_allowlisted() -> None:
 # --- application wiring ------------------------------------------------------------------------
 
 
-def test_app_starts_with_the_fake_provider_and_no_key() -> None:
+def _worker_provider(**overrides: Any) -> Any:
+    from app.workers.worker import create_worker
+    from tests.job_fakes import MemoryStorage
+
+    settings = make_settings(celery_broker_url="memory://", **overrides)
+    return create_worker(settings, storage=MemoryStorage()).runtime.runner._provider
+
+
+def test_worker_starts_with_the_fake_provider_and_no_key() -> None:
+    assert isinstance(_worker_provider(), FakeLLMProvider)
+
+
+def test_worker_builds_no_provider_for_the_deterministic_planner() -> None:
+    assert _worker_provider(agent_planner="deterministic") is None
+
+
+def test_the_api_process_holds_no_llm_provider() -> None:
     from app.main import create_app
 
     application = create_app(make_settings())
 
-    assert isinstance(application.state.llm_provider, FakeLLMProvider)
-
-
-def test_app_builds_no_provider_for_the_deterministic_planner() -> None:
-    from app.main import create_app
-
-    assert create_app(make_settings(agent_planner="deterministic")).state.llm_provider is None
+    assert not hasattr(application.state, "llm_provider")  # workflows run in workers
 
 
 def test_a_union_whose_every_alternative_is_cut_is_rejected() -> None:

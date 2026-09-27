@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 #
-# Backend image, used by the API and (from Phase 9) the Celery worker.
+# Backend image, used by the API and the Celery worker (same code, same user).
 #   target "dev"     - dev dependencies + tooling, source bind-mounted by Compose
 #   target "runtime" - production image: runtime dependencies only (default target)
 
@@ -20,9 +20,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     UV_PYTHON_DOWNLOADS=never \
     UV_LINK_MODE=copy \
     # MLflow 3 sends anonymous usage telemetry to its maintainers by default; the
-    # application never phones home, so it is switched off in every image (Phase 7).
+    # application never phones home, so it is switched off in every image.
     MLFLOW_DISABLE_TELEMETRY=true \
     DO_NOT_TRACK=true
+
+# The application package is importable from every process, whatever its entrypoint: the
+# Celery CLI only puts the working directory on sys.path while loading -A, and the ML
+# training processes (forkserver children) import app.* by name.
+ENV PYTHONPATH=/app
 
 RUN groupadd --system --gid 10001 app \
  && useradd --system --uid 10001 --gid app --home-dir /app --shell /usr/sbin/nologin app

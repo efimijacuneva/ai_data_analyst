@@ -1,6 +1,6 @@
 """Owner-scoped access to a dataset version's stored data, shared by the engines.
 
-The analytical engine (Phase 4) and the ML engine (Phase 7) read data the same way:
+The analytical engine and the ML engine read data the same way:
 resolve the version through an owner-scoped query, then download that version's
 Parquet copy, whose key must sit under the version's own prefix.
 """

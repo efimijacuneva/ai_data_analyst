@@ -1,4 +1,4 @@
-"""Provider-neutral tracing interface for LLM/agent workflows (Phase 8).
+"""Provider-neutral tracing interface for LLM/agent workflows.
 
 The workflow depends on these protocols, never on Langfuse. One ``WorkflowTrace`` per
 workflow run; it receives metadata events from three places that already exist:
@@ -33,6 +33,7 @@ class WorkflowTraceStart:
     dataset_id: uuid.UUID
     requested_version_id: uuid.UUID | None
     request_id: str | None
+    job_id: uuid.UUID | None = None  # the background job running this workflow
 
 
 class WorkflowTrace(LLMCallListener, Protocol):

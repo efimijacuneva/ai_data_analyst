@@ -1,8 +1,8 @@
 # Architecture
 
-> **Status:** Design document written in Phase 0. Sections are marked with the phase
-> in which they are implemented. See [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md)
-> for what actually exists today.
+> **Status:** the backend described here is implemented, including background jobs
+> ([jobs.md](jobs.md)). The frontend, cloud deployment and CI/CD are designed but not built;
+> see [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md).
 
 ## 1. Goals and non-goals
 
@@ -35,7 +35,7 @@ flowchart TB
     subgraph api_layer["API (FastAPI)"]
         auth[Auth: JWT + ownership checks]
         routes[REST routes /api/v1]
-        svc[Services: datasets, analyses, models, reports]
+        svc[Services: datasets, jobs, analysis engine, models]
     end
 
     subgraph async_layer["Background processing"]
@@ -86,39 +86,41 @@ flowchart TB
 
 ### Request lifecycle, in short
 
-1. The **API** authenticates the user, validates input, writes metadata to **PostgreSQL**,
-   stores files in **S3**, and for long work **enqueues** a Celery task and returns `202`.
-2. The **worker** runs the **LangGraph** workflow. The LLM turns the question into a
-   *structured plan* (validated Pydantic objects). Deterministic code runs the plan on
-   **DuckDB** (analytics) or **scikit-learn** (ML) and renders charts. The LLM may then
-   explain the computed facts; that text is grounding-checked and replaced by a fact-only
-   summary if it cannot be verified (Phase 6, [agents.md](agents.md)).
-3. Results, steps and artifacts are persisted (PostgreSQL rows + S3 objects). The client
-   polls `/status` and then reads `/result`.
+1. The **API** authenticates the user and validates input. A question becomes a **job**:
+   the question is stored in **S3**, a `queued` job row in **PostgreSQL**, the job id is
+   published to **Redis**, and the API returns `202` ([jobs.md](jobs.md)).
+2. A **Celery worker** claims the job (exactly once) and runs the **LangGraph** workflow for
+   the job's owner. The LLM turns the question into a *structured plan* (validated Pydantic
+   objects). Deterministic code runs the plan on **DuckDB** (analytics) or **scikit-learn**
+   (ML) and picks a chart. The LLM may then explain the computed facts; that text is
+   grounding-checked and replaced by a fact-only summary if it cannot be verified
+   ([agents.md](agents.md)).
+3. The outcome (result or failure details) is stored in S3 and the job's final state in
+   PostgreSQL. The client polls `GET /jobs/{id}` and then reads `GET /jobs/{id}/result`.
 4. Each workflow is one **Langfuse** trace (its id derived from the workflow id): every
    node, LLM call (generation), retry/repair and the outcome, as metadata only, exported in
-   the background so tracing can never fail or slow a request (Phase 8). Each ML run is
-   logged in **MLflow**; the trace carries the MLflow run id and the run carries the
+   the background so tracing can never fail or slow a job. Each ML run is logged in
+   **MLflow**; the trace and the job carry the MLflow run id and the run carries the
    workflow id ([observability.md](observability.md)).
 
 ## 3. Component responsibilities
 
-| Component | Responsibility | Why it exists | Phase |
+| Component | Responsibility | Why it exists | Status |
 |---|---|---|---|
-| FastAPI app | HTTP API, auth, validation, OpenAPI | Typed request/response contracts; async-capable; auto docs | 1–2 |
-| PostgreSQL | Users, dataset metadata, analyses, steps, models, reports | Relational integrity for application state | 1 |
-| S3 | Original files, Parquet copies, charts, reports, model artifacts | Large binary objects do not belong in a relational DB | 3 |
-| DuckDB | Analytical execution over one dataset version | Fast columnar SQL over Parquet, embedded, isolated from app DB | 4 |
-| LangGraph | Stateful multi-step agent workflow with branching and retries | Explicit, testable control flow instead of free-running agents | 5 |
-| LLMProvider | Provider-agnostic structured LLM calls (Anthropic, OpenAI-compatible, offline fake): intent routing, `AnalysisPlan` planning, grounded narrative | Swap providers by configuration; deterministic fake provider for tests and key-less demos; model output always validated before use (ADR-009, ADR-025) | 6 |
-| scikit-learn (+ skops) | Allowlisted classification/regression pipelines, evaluation, pickle-free model files | Standard, explainable tabular ML; deterministic and bounded (ADR-026) | 7 |
-| MLflow | Experiment tracking (runs, params, metrics, lineage tags) and model artifacts | ML lifecycle and reproducibility; separate from LLM observability (ADR-011) | 7 |
-| Langfuse | Per-workflow traces: nodes, LLM generations (tokens, latency, attempts), retries, error categories, MLflow link; metadata only, optional, non-fatal | LLM-specific observability that APM tools lack (ADR-012, ADR-027) | 8 |
-| Redis + Celery | Background job queue with retries | Analyses/training take longer than an HTTP request should | 9 |
-| React frontend | Upload, ask, track, inspect results | Usable demo for non-API users | 10 |
-| AWS (S3, ECR, IAM, EC2, CloudWatch) | Hosting | Realistic cloud deployment | 12 |
-| GitHub Actions | CI (lint, types, tests, build) and CD (ECR push, deploy) | Every change is verified before deploy | 13 |
-| Terraform | Declarative AWS infrastructure | Reproducible, reviewable infrastructure | 14 |
+| FastAPI app | HTTP API, auth, validation, OpenAPI | Typed request/response contracts; async-capable; auto docs | implemented |
+| PostgreSQL | Users, dataset metadata, jobs (durable state machine), model references | Relational integrity for application state | implemented |
+| S3 | Original files, Parquet copies, charts, reports, model artifacts | Large binary objects do not belong in a relational DB | implemented |
+| DuckDB | Analytical execution over one dataset version | Fast columnar SQL over Parquet, embedded, isolated from app DB | implemented |
+| LangGraph | Stateful multi-step agent workflow with branching and retries | Explicit, testable control flow instead of free-running agents | implemented |
+| LLMProvider | Provider-agnostic structured LLM calls (Anthropic, OpenAI-compatible, offline fake): intent routing, `AnalysisPlan` planning, grounded narrative | Swap providers by configuration; deterministic fake provider for tests and key-less demos; model output always validated before use (ADR-009, ADR-025) | implemented |
+| scikit-learn (+ skops) | Allowlisted classification/regression pipelines, evaluation, pickle-free model files | Standard, explainable tabular ML; deterministic and bounded (ADR-026) | implemented |
+| MLflow | Experiment tracking (runs, params, metrics, lineage tags) and model artifacts | ML lifecycle and reproducibility; separate from LLM observability (ADR-011) | implemented |
+| Langfuse | Per-workflow traces: nodes, LLM generations (tokens, latency, attempts), retries, error categories, MLflow link; metadata only, optional, non-fatal | LLM-specific observability that APM tools lack (ADR-012, ADR-027) | implemented |
+| Redis + Celery | Job queue (job ids only) and workers that run the workflow; bounded retries; execution only, state stays in PostgreSQL | Workflows take longer than an HTTP request should (ADR-010, ADR-028) | implemented |
+| React frontend | Upload, ask, track, inspect results | Usable demo for non-API users | planned |
+| AWS (S3, ECR, IAM, EC2, CloudWatch) | Hosting | Realistic cloud deployment | planned |
+| GitHub Actions | CI (lint, types, tests, build) and CD (ECR push, deploy) | Every change is verified before deploy | planned |
+| Terraform | Declarative AWS infrastructure | Reproducible, reviewable infrastructure | planned |
 
 ## 4. Backend layering
 
@@ -140,36 +142,34 @@ Rules that keep the code base clean:
 - `agents/` orchestrates. It calls `services/` for real work and `llm/` for language work.
 - `core/` imports only from `schemas/` (plain Pydantic models that import nothing from the app), so there are no circular dependencies.
 
-Planned module map (created in the phase noted, not as empty placeholders):
+Module map (modules exist only once implemented; no empty placeholders):
 
-| Package | Key modules | Phase |
+| Package | Key modules | Status |
 |---|---|---|
-| `core/` | `config.py`, `logging.py`, `middleware.py`, `errors.py`, `security.py` | 1–2 |
-| `db/` | `base.py`, `database.py`, `models/*.py`, `repositories/*.py`; migrations in `backend/migrations/` | 1–3 |
-| `api/` | `routes/health.py`, `auth.py`, `datasets.py`, `analyses.py`, `models.py`, `reports.py`, `dependencies.py` | 1–9 |
-| `services/storage` | `base.py` (ObjectStorage protocol, key validation), `keys.py`, `s3.py`, `init_bucket.py` | 3 |
-| `services/data` | `formats.py`, `errors.py`, `uploads.py` (receive and sniff), `ingestion.py`, `profiling.py`; use cases in `services/datasets.py` | 3 |
-| `services/analysis` | `plan.py` (DSL), `types.py`, `compiler.py`, `executor.py` (DuckDB sandbox), `results.py`, `service.py` (`AnalysisEngine`), `errors.py` | 4 |
-| `agents/` | `state.py`, `models.py`, `planner.py` (Planner protocol, LLM and deterministic planners), `routing.py` (intent routing), `outputs.py` (the only model-produced structures), `prompts.py` (versioned prompts), `narrative.py` + `grounding.py` (grounded report), `demo.py` (offline demo model), `tools.py` (owner-bound tools), `nodes.py`, `graph.py` (topology + routing), `visualization.py`, `report.py`, `workflow.py` (wiring). ML route in Phase 7 | 5–7 |
-| `llm/` | `base.py` (LLMProvider protocol), `factory.py` (the only provider switch), `providers/anthropic.py`, `providers/openai_compatible.py`, `providers/fake.py`, `structured.py` (parsing, call records), `schema.py` (constrained-decoding schema derivation), `prompting.py` (data blocks), `errors.py` | 6 |
-| `services/ml` | `plan.py` (MLPlan DSL), `validation.py`, `preparation.py`, `estimators.py` (allowlist + pipelines), `metrics.py`, `training.py`, `isolation.py` (killable training process), `artifacts.py` (skops + hash), `tracking.py` (MLflow), `results.py`, `service.py` (`MLService`: train, predict) | 7 |
-| `observability/` | `base.py` (Tracer/WorkflowTrace protocols, no-op), `redaction.py` (metadata allowlist, SDK mask), `errors.py` (error categories), `langfuse_tracer.py` (the only Langfuse SDK user), `factory.py`; the agent side is `agents/observation.py` (guarded node/trace helpers) | 8 |
-| `workers/` | `celery_app.py`, `tasks.py` | 9 |
+| `core/` | `config.py`, `logging.py`, `middleware.py`, `errors.py`, `security.py` | implemented |
+| `db/` | `base.py`, `database.py`, `models/*.py`, `repositories/*.py`; migrations in `backend/migrations/` | implemented |
+| `api/` | `routes/health.py`, `auth.py`, `datasets.py`, `analysis.py` (engine), `jobs.py`, `models.py`, `dependencies.py` | implemented |
+| `services/storage` | `base.py` (ObjectStorage protocol, key validation), `keys.py`, `s3.py`, `init_bucket.py` | implemented |
+| `services/data` | `formats.py`, `errors.py`, `uploads.py` (receive and sniff), `ingestion.py`, `profiling.py`; use cases in `services/datasets.py` | implemented |
+| `services/analysis` | `plan.py` (DSL), `types.py`, `compiler.py`, `executor.py` (DuckDB sandbox), `results.py`, `service.py` (`AnalysisEngine`), `errors.py` | implemented |
+| `agents/` | `state.py`, `models.py`, `planner.py` (Planner protocol, LLM and deterministic planners), `routing.py` (intent routing), `outputs.py` (the only model-produced structures), `prompts.py` (versioned prompts), `narrative.py` + `grounding.py` (grounded report), `demo.py` (offline demo model), `tools.py` (owner-bound tools), `nodes.py`, `graph.py` (topology + routing), `visualization.py`, `report.py`, `workflow.py` (wiring), `outcome.py` (the published job outcome); the ML route | implemented |
+| `llm/` | `base.py` (LLMProvider protocol), `factory.py` (the only provider switch), `providers/anthropic.py`, `providers/openai_compatible.py`, `providers/fake.py`, `structured.py` (parsing, call records), `schema.py` (constrained-decoding schema derivation), `prompting.py` (data blocks), `errors.py` | implemented |
+| `services/ml` | `plan.py` (MLPlan DSL), `validation.py`, `preparation.py`, `estimators.py` (allowlist + pipelines), `metrics.py`, `training.py`, `isolation.py` (killable training process), `artifacts.py` (skops + hash), `tracking.py` (MLflow), `results.py`, `service.py` (`MLService`: train, predict) | implemented |
+| `observability/` | `base.py` (Tracer/WorkflowTrace protocols, no-op), `redaction.py` (metadata allowlist, SDK mask), `errors.py` (error categories), `langfuse_tracer.py` (the only Langfuse SDK user), `factory.py`; the agent side is `agents/observation.py` (guarded node/trace helpers) | implemented |
+| `workers/` | `celery_app.py` (configuration, task names, queues), `queue.py` (publishing: job id only), `tasks.py` (the two thin tasks), `runner.py` (`JobRunner`: claim, run the workflow, record), `worker.py` + `main.py` (worker process), `reconcile.py`; job use cases in `services/jobs.py`, state machine in `db/repositories/jobs.py` | implemented |
 
 ## 5. Data model
 
-Implemented with SQLAlchemy 2.0 + Alembic (Phases 1–7). All primary keys are UUIDs and
-all timestamps are `timestamptz` in UTC.
+Implemented with SQLAlchemy 2.0 + Alembic (migrations 0001–0005). All primary keys are
+UUIDs and all timestamps are `timestamptz` in UTC.
 
 ```mermaid
 erDiagram
     users ||--o{ datasets : owns
-    users ||--o{ analyses : requests
+    users ||--o{ jobs : submits
     datasets ||--|{ dataset_versions : has
-    dataset_versions ||--o{ analyses : "analysed by"
-    analyses ||--o{ analysis_steps : "consists of"
-    analyses ||--o{ artifacts : produces
-    analyses ||--o| reports : "summarised by"
+    datasets ||--o{ jobs : "asked about"
+    dataset_versions ||--o{ jobs : "pinned to"
     users ||--o{ ml_models : owns
     datasets ||--o{ ml_models : "models of"
     dataset_versions ||--o{ ml_models : "trained on"
@@ -211,50 +211,29 @@ erDiagram
         timestamptz profiled_at
         timestamptz created_at
     }
-    analyses {
+    jobs {
         uuid id PK
-        uuid owner_id FK
-        uuid dataset_version_id FK
-        text question
-        string status "queued, running, completed, failed"
-        jsonb plan
-        jsonb result
-        string error_code
+        uuid owner_id FK "immutable"
+        uuid dataset_id FK
+        uuid dataset_version_id FK "pinned at submission"
+        string job_type "analysis, ml"
+        string status "queued, running, succeeded, failed, cancelled"
+        uuid workflow_id UK "Langfuse trace id and MLflow tag derive from it"
+        string request_id
         string celery_task_id
-        string trace_id "Langfuse (derived from the workflow id)"
+        string worker_hostname
+        int retry_count
+        bool cancellation_requested
+        string error_code
+        string error_message_safe
+        string result_reference "object key of the stored outcome"
+        uuid model_id "ml jobs"
+        string mlflow_run_id "ml jobs"
         timestamptz created_at
+        timestamptz enqueued_at
         timestamptz started_at
         timestamptz completed_at
-    }
-    analysis_steps {
-        uuid id PK
-        uuid analysis_id FK
-        int step_order
-        string agent
-        string status
-        jsonb input
-        jsonb output
-        string error
-        int duration_ms
-    }
-    artifacts {
-        uuid id PK
-        uuid analysis_id FK
-        uuid owner_id FK
-        string kind "chart, table, report, model"
-        string object_key
-        string content_type
-        bigint size_bytes
-        jsonb metadata
-    }
-    reports {
-        uuid id PK
-        uuid analysis_id FK "unique"
-        uuid owner_id FK
-        string title
-        text summary
-        jsonb content
-        string object_key
+        timestamptz updated_at
     }
     ml_models {
         uuid id PK
@@ -283,27 +262,31 @@ erDiagram
 
 Design notes:
 
-- **`owner_id` is denormalised** onto every user-facing resource (datasets, analyses,
-  artifacts, reports, experiments, models). Every lookup is then
+- **`owner_id` is denormalised** onto every user-facing resource (datasets, jobs, models). Every lookup is then
   `WHERE id = :id AND owner_id = :current_user`, and a missing or foreign resource returns
   `404`. This makes authorization bugs structurally hard to write (see [security.md](security.md)).
-- **Dataset versions are immutable.** Re-uploading creates a new version, so analyses and
+- **Dataset versions are immutable.** Re-uploading creates a new version, so jobs and
   models stay reproducible against the exact data they used. A database trigger enforces this
   (ADR-021). Versions carry no `owner_id` of their own; every query reaches them through
   their dataset's `owner_id`.
 - **Large content lives in S3.** PostgreSQL stores object keys, hashes and compact JSON
   summaries (profile, plan, result tables capped in size).
-- **ML (Phase 7):** MLflow owns experiments, runs and model files (in S3 via the MLflow
+- **Jobs** hold state and references only: the question and the outcome (plans, results,
+  chart specs, report) are JSON documents in S3 under the dataset's prefix. The status column
+  follows an explicit state machine enforced by conditional updates and a trigger, which also
+  keeps owner and identity immutable (migration 0005, [jobs.md](jobs.md)). Separate
+  artifact/report tables are not needed: charts are specs inside the outcome document.
+- **ML:** MLflow owns experiments, runs and model files (in S3 via the MLflow
   server); `ml_models` keeps only ownership, the exact dataset version, the feature schema,
   metrics and the run id plus artifact hash. Rows are immutable (trigger, migration 0004).
   The planned `ml_experiments` table was not needed: MLflow's parent/child runs record the
-  candidates.
-- Indexes: `(owner_id, created_at DESC)` on list endpoints, `analyses.status`,
-  `analysis_steps(analysis_id, step_order)` unique, `dataset_versions(dataset_id, version_number)` unique.
+  candidates. `ml_models.workflow_id` is unique when set (one model per workflow run).
+- Indexes: `(owner_id, created_at)` on list endpoints, `jobs.status`, `jobs.dataset_id`,
+  `jobs.celery_task_id`, unique `jobs.workflow_id`, `dataset_versions(dataset_id, version_number)` unique.
 
 ## 6. Delivery pipeline (CI/CD)
 
-Implemented in Phase 13.
+Planned, not implemented yet.
 
 ```mermaid
 flowchart LR

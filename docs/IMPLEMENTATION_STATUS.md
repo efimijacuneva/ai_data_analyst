@@ -1,25 +1,27 @@
 # Implementation Status
 
-Legend: ✅ done and verified · 🟡 in progress · ⬜ not started · ⏸ waiting for owner approval
+Legend: ✅ implemented and verified · 🟡 in progress · ⬜ not started · ⏸ waiting for owner approval
 
-| Phase | Status | Tests | Notes |
-| ----- | ------ | ----- | ----- |
-| 0. Architecture & project initialization | ✅ | Repo hygiene checks: `.env` ignored, secret scan clean, 36 relative doc links/anchors resolve, 12 Mermaid blocks (rendered with mermaid-cli in Phase 1 after fixing 3 syntax errors) | Structure, docs, ADRs, `.env.example`. Git was already initialized by the owner. No app code yet. |
-| 1. Backend foundation | ✅ | 41 passed (unit 20, API 15, integration 6), 98% branch coverage; ruff + mypy strict clean | FastAPI factory, settings, JSON logging + redaction, request IDs, error contract, SQLAlchemy + Alembic baseline, `/health` `/ready`, dev/runtime Dockerfile, Compose (postgres, migrate, api), Makefile + dev.ps1 |
-| 2. Authentication | ✅ | 108 passed (unit 57, API 45, integration 6), 99% branch coverage; ruff + mypy strict clean | `users` table (migration 0002), Argon2id + rehash, JWT (pinned HS256, 8 required claims), register/login/me, `CurrentUser` dependency, owner-scoping rule. 3 security issues found and fixed during the phase |
-| 3. Dataset management | ✅ | 290 passed (unit 172, API 86, integration 32), 98% branch coverage; ruff + mypy strict clean | SeaweedFS chosen after research (ADR-005); `datasets` + immutable `dataset_versions` (migration 0003 + trigger); upload validation and sniffing; Arrow ingestion to Parquet; profiling; owner-scoped endpoints with cross-user tests; failure compensation; sample data |
-| 4. Analytical engine | ✅ | 460 passed (unit 319, API 109, integration 32; +170 in Phase 4 incl. 300 property-generated cases), 98% branch coverage; ruff + mypy strict clean | AnalysisPlan DSL, schema-aware compiler (quoted identifiers, named params), sandboxed DuckDB over Arrow, result/time/memory limits, JSON-safe results, `POST /datasets/{id}/query`, smoke script. No migration needed |
-| 5. Agent system | ✅ | 578 passed (unit 416, API 130, integration 32; +118 in Phase 5), 98% branch coverage; ruff + mypy strict clean | LangGraph workflow (9 nodes, pure routing, bounded repair loop), typed state, Planner protocol + deterministic planner, owner-bound typed tools, layered validation, AnalysisEngine-only execution, VisualizationSpec, ReportData, `POST /datasets/{id}/workflow`, architecture tests, smoke script. No migration |
-| 6. LLM integration | ✅ | 809 passed (unit 645, API 132, integration 32; +231 in Phase 6), 98.6% branch coverage; ruff + mypy strict clean | LLMProvider (Anthropic, OpenAI-compatible, offline fake + demo responder), config-driven selection, strict structured output (`AnalysisPlan`, derived constrained-decoding schema), versioned prompts with delimited untrusted data, LLM intent routing (fail closed), bounded plan repair, grounded narrative with one regeneration and fact-only fallback, safe error mapping, bounded timeouts/retries, per-call usage records, opt-in real-provider smoke script. No migration |
-| 7. ML | ✅ | 1128 passed (unit 930, API 166, integration 32; +319 in Phase 7), 99.0% branch coverage; ruff + mypy strict clean | Versioned MLPlan DSL + schema-aware validation, deterministic preparation with documented hard rules/warnings, allowlisted scikit-learn pipelines (preprocessing fitted on train only), seeded stratified 70/15/15 split, baseline + metric-based selection, test split used once, isolated training process (timeout kill, memory limit), MLflow server (Postgres + S3 emulator, proxied artifacts), skops artifacts with SHA-256 verification, owner-scoped `ml_models` (migration 0004, immutable), inference API, ML route in LangGraph, ML charts, ML report facts + grounded narrative, smoke script |
-| 8. Langfuse | ✅ | 1224 passed (unit 1023, API 169, integration 32; +96 in Phase 8), 99.0% branch coverage; ruff + mypy strict clean | Provider-neutral `Tracer`/`WorkflowTrace` interface (no-op default) with one Langfuse adapter (SDK 4.15.6); one trace per workflow (id from `workflow_id`); node observations (span/guardrail/tool) and LLM generations reusing `LLMCallRecord` via a recorder listener; planner repair and grounding regeneration as `retry_kind`; error categories; MLflow run/experiment/model ids on the trace; allowlisted metadata only, SDK mask, own tracer provider; never fatal (guarded, background export, bounded shutdown); optional self-hosted Langfuse 4.46.0 profile with its own Postgres, secrets from `.env` only, UI on 127.0.0.1. No migration. Evaluation scores and the eval set are not implemented yet |
-| 9. Background processing | ⬜ | – | Redis, Celery worker, retries, status tracking |
-| 10. Frontend | ⬜ | – | React + Vite, nginx |
-| 11. Testing & hardening | ⬜ | – | coverage gaps, rate limiting, security review |
-| 12. AWS | ⏸ | – | requires owner approval before any cloud action |
-| 13. CI/CD | ⬜ | – | GitHub Actions CI + CD (OIDC, ECR) |
-| 14. Terraform | ⬜ | – | S3, ECR, IAM, EC2, CloudWatch, SSM |
-| 15. Final end-to-end validation | ⬜ | – | Scenarios A/B/C, acceptance checklist |
+## Components
+
+| Component | Status | Verification | Notes |
+| --------- | ------ | ------------ | ----- |
+| Project structure and documentation | ✅ | `.env` ignored, secret scan clean, doc links/anchors resolve, Mermaid diagrams render with mermaid-cli | Structure, docs, ADRs, `.env.example`. Git initialized by the owner |
+| Backend foundation | ✅ | 41 tests at introduction (unit 20, API 15, integration 6), 98% branch coverage | FastAPI factory, settings, JSON logging + redaction, request IDs, error contract, SQLAlchemy + Alembic baseline, `/health` `/ready`, dev/runtime Dockerfile, Compose, Makefile + dev.ps1 |
+| Authentication and authorization | ✅ | 108 tests at introduction, 99% branch coverage | `users` (migration 0002), Argon2id + rehash, JWT (pinned HS256, 8 required claims), register/login/me, `CurrentUser`, owner-scoping rule. 3 security issues found and fixed |
+| Dataset management | ✅ | 290 tests at introduction, 98% branch coverage | SeaweedFS chosen after research (ADR-005); `datasets` + immutable `dataset_versions` (migration 0003 + trigger); upload validation and sniffing; Arrow ingestion to Parquet; profiling; owner-scoped endpoints with cross-user tests; failure compensation; sample data |
+| Analytical engine | ✅ | +170 tests incl. 300 property-generated cases | AnalysisPlan DSL, schema-aware compiler (quoted identifiers, named params), sandboxed DuckDB over Arrow, result/time/memory limits, JSON-safe results, `POST /datasets/{id}/query`, smoke script |
+| Agent workflow (LangGraph) | ✅ | +118 tests | Graph with pure routing and a bounded repair loop, typed state, Planner protocol + deterministic planner, owner-bound typed tools, layered validation, AnalysisEngine-only execution, VisualizationSpec, ReportData, architecture tests |
+| LLM integration | ✅ | +231 tests, 98.6% branch coverage | LLMProvider (Anthropic, OpenAI-compatible, offline fake + demo responder), strict structured output, versioned prompts with delimited untrusted data, LLM intent routing (fail closed), bounded plan repair, grounded narrative with one regeneration and fact-only fallback, safe error mapping, bounded timeouts/retries, per-call usage records |
+| ML engine and MLflow | ✅ | +319 tests, 99.0% branch coverage | MLPlan DSL + validation, deterministic preparation, allowlisted scikit-learn pipelines (preprocessing fitted on train only), seeded stratified 70/15/15 split, baseline + validation-based selection, single test evaluation, isolated training process (timeout kill, memory limit), MLflow server, skops artifacts with SHA-256 verification, owner-scoped `ml_models` (migration 0004), inference API, ML route, ML charts and grounded report |
+| LLM/agent observability (Langfuse) | ✅ | +96 tests | Provider-neutral tracing interface with one Langfuse adapter; one trace per workflow; node and LLM observations; retry kinds; error categories; MLflow link; metadata only; never fatal; optional self-hosted profile. Evaluation scores and an evaluation set are not implemented |
+| Background jobs (Redis + Celery) | ✅ | 1413 tests in the suite (unit 1106, API 206, integration 101), 99% branch coverage; ruff + mypy strict clean | Durable `jobs` table (migration 0005) with an explicit state machine, Redis broker, Celery worker (threads pool), job-id-only payloads, single-claim idempotency, bounded retries, cooperative cancellation, soft/hard limits, PostgreSQL-backed reconciliation, owner-scoped `/jobs` API replacing the synchronous workflow endpoint. See [jobs.md](jobs.md) |
+| Frontend | ⬜ | – | React + Vite, nginx |
+| Hardening | ⬜ | – | rate limiting, remaining coverage gaps, full security review |
+| AWS deployment | ⏸ | – | requires owner approval before any cloud action |
+| CI/CD | ⬜ | – | GitHub Actions CI + CD (OIDC, ECR) |
+| Terraform | ⬜ | – | S3, ECR, IAM, EC2, CloudWatch, SSM |
+| End-to-end acceptance | ⬜ | – | acceptance scenarios, checklist below |
 
 ## Acceptance checklist
 
@@ -29,26 +31,26 @@ Legend: ✅ done and verified · 🟡 in progress · ⬜ not started · ⏸ wait
 - [x] PostgreSQL works
 - [x] Alembic migrations work
 - [x] Authentication works
-- [x] Authorization works (cross-user tests for every dataset endpoint; re-verified as new resources arrive)
+- [x] Authorization works (cross-user tests for datasets, jobs and models)
 - [x] Dataset upload works
-- [ ] S3 integration works (S3 API verified against SeaweedFS; AWS S3 itself verified in Phase 12)
+- [ ] S3 integration works (S3 API verified against SeaweedFS; AWS S3 itself not yet)
 - [x] Dataset profiling works
 - [x] DuckDB analytical execution works
-- [ ] Analysis API works
-- [ ] Background worker works
+- [x] Analysis API works (questions as background jobs: submit, status, result, cancel)
+- [x] Background worker works (Redis + Celery, verified live incl. duplicate delivery, worker kill and broker outage)
 - [x] LangGraph workflow works (LLM routing/planning/narrative; deterministic mode kept)
 - [x] LLM provider abstraction works (fake verified live; Anthropic/OpenAI-compatible verified through their SDKs over a mocked transport; a real-provider run is the owner's opt-in smoke test)
 - [x] ML pipeline works (classification + regression, verified live on the sample data)
 - [x] MLflow tracking works (local server: runs, nested candidate runs, params, metrics, tags)
 - [x] Model logging works (MLflow model format, skops, stored in the S3 emulator, reloaded and hash-verified)
-- [ ] Visualization works
-- [ ] Reports work
+- [ ] Visualization works (chart specs are produced; there is no renderer without the frontend)
+- [ ] Reports work (report data and grounded narrative are produced; no report documents/endpoint yet)
 - [x] Langfuse traces work (local self-hosted Langfuse 4.46.0: analysis and ML workflows traced, linked to MLflow, verified live)
 - [ ] Frontend works
-- [ ] Unit tests pass (passing so far; re-verified every phase)
-- [ ] Integration tests pass
-- [ ] API tests pass
-- [ ] Docker Compose works (Phase 1 services verified; complete when all services exist)
+- [ ] Unit tests pass (passing at the last run; final sign-off with the acceptance run)
+- [ ] Integration tests pass (as above)
+- [ ] API tests pass (as above)
+- [ ] Docker Compose works (the backend stack is verified: postgres, s3, redis, mlflow, migrate, storage-init, api, worker; the frontend service does not exist yet)
 - [ ] CI works
 - [x] Docker image builds
 - [ ] ECR configuration works
@@ -58,9 +60,9 @@ Legend: ✅ done and verified · 🟡 in progress · ⬜ not started · ⏸ wait
 - [ ] Documentation complete
 - [ ] End-to-end demo completed
 
-## Phase log
+## Change log
 
-### Phase 0: Architecture & project initialization (2026-09-24)
+### Project initialization (2026-09-24)
 
 - Inspected the directory: empty apart from an existing `.git` (branch `main`, no commits, `origin` set).
 - Local tooling found: Python 3.10.11 (project targets 3.12), Docker 28.1 + Compose v2.35
@@ -68,10 +70,10 @@ Legend: ✅ done and verified · 🟡 in progress · ⬜ not started · ⏸ wait
   (Docker as the reference runtime).
 - Created: backend package skeleton, top-level folders with README notes, `.gitignore`,
   `.gitattributes`, `.editorconfig`, `.env.example`, README and all docs with Mermaid diagrams.
-- Open decisions for the owner: ADR-015 (AWS topology, Phase 12), ADR-018 (uv, Phase 1),
-  ADR-005 emulator image (Phase 3).
+- Decisions left open for the owner at the time: ADR-015 (AWS topology), ADR-018 (uv, since
+  approved), the ADR-005 emulator image (since chosen).
 
-### Phase 1: Backend foundation (2026-09-24)
+### Backend foundation (2026-09-24)
 
 - ADR-018 (uv) approved by the owner; ADR-019 records the foundation conventions.
 - Dependencies are locked in `backend/uv.lock` (resolved in a container, so no host installs).
@@ -82,25 +84,25 @@ Legend: ✅ done and verified · 🟡 in progress · ⬜ not started · ⏸ wait
   at revision `0001`; the `_test` and `mlflow` databases exist.
 - Runtime image verified: 209 MB, runs as non-root `app` (uid 10001), no dev tools or tests
   inside, starts with `APP_ENV=production`, Docker HEALTHCHECK healthy.
-- Fixed during the phase (root causes, not workarounds): Starlette deprecated `httpx` for its
-  test client, so we switched to `httpx2`; set Alembic `path_separator = os`; renamed
-  `backend/alembic` to `backend/migrations` (it shadowed the installed package); 3 Mermaid
-  syntax errors found by rendering (all 12 diagrams now render with mermaid-cli).
+- Fixed (root causes, not workarounds): Starlette deprecated `httpx` for its test client, so we
+  switched to `httpx2`; set Alembic `path_separator = os`; renamed `backend/alembic` to
+  `backend/migrations` (it shadowed the installed package); 3 Mermaid syntax errors found by
+  rendering.
 - Local note: host port 8000 is used by another project on this machine, so the local `.env`
   sets `API_PORT=8001`.
 
-### Phase 2: Authentication and authorization (2026-09-24)
+### Authentication and authorization (2026-09-24)
 
 - New dependencies: `pwdlib[argon2]` 0.3.1, `pyjwt` 2.15, `email-validator` 2.3.
 - Migration `0002` creates `users` (UUID PK, unique lower-case email enforced by CHECK,
-  Argon2id hash, `is_active`, timestamps). Applied to the app DB and checked with `\d users`.
+  Argon2id hash, `is_active`, timestamps).
 - Endpoints: `POST /api/v1/auth/register` (201), `POST /api/v1/auth/login` (200),
   `GET /api/v1/auth/me` (200). All documented in OpenAPI with the bearer security scheme.
 - Verified live: register 201, duplicate (different case) 409, weak password 422, wrong
   password 401 with `WWW-Authenticate: Bearer`, login returns a token with all 8 claims, `/me`
   200 with the token and 401 without or with a tampered one, stored hash `$argon2id$v=19$m=65536,t=3,p=4$`.
   No email, password, token or hash in the API logs.
-- Found and fixed during the phase (all covered by regression tests):
+- Found and fixed (all covered by regression tests):
   1. Settings validation errors echoed the offending value (for example a too-short JWT
      secret), so `hide_input_in_errors=True` was added.
   2. A concurrent duplicate registration hit the unique constraint during *flush* (outside the
@@ -108,9 +110,8 @@ Legend: ✅ done and verified · 🟡 in progress · ⬜ not started · ⏸ wait
   3. Database error text carried row values (email, hash): `hide_parameters=True`, plus
      scrubbing of PostgreSQL `DETAIL:` lines in log formatters.
 - Test isolation changed to truncate-before-each-test (see testing.md) now that tables exist.
-- Not yet possible: cross-user authorization tests (no owned resources until Phase 3).
 
-### Phase 3: Dataset management, storage, ingestion and profiling (2026-09-24/25)
+### Dataset management, storage, ingestion and profiling (2026-09-24/25)
 
 - **Emulator research before implementation** (ADR-005): MinIO community archived (Apr 2026),
   LocalStack needs an account token (since 2026.03), RustFS still alpha, Garage AGPL with manual
@@ -120,7 +121,7 @@ Legend: ✅ done and verified · 🟡 in progress · ⬜ not started · ⏸ wait
   python-multipart 0.0.32; dev: boto3-stubs[s3], types-openpyxl.
 - Migration `0003`: `datasets`, `dataset_versions` (7 check constraints, unique
   `(dataset_id, version_number)`, cascading FKs, `(owner_id, created_at)` index) and the
-  immutability trigger. The app DB is at `0003`.
+  immutability trigger.
 - Compose: `s3` (SeaweedFS, credentials mandatory, healthcheck `/healthz`) and the one-shot
   `storage-init`. `.env` got locally generated emulator credentials (not printed).
 - Verified live (smoke test through the API): the 3 sample files uploaded and profiled
@@ -130,156 +131,133 @@ Legend: ✅ done and verified · 🟡 in progress · ⬜ not started · ⏸ wait
   52 MB gave 413; objects under `datasets/{id}/versions/{vid}/original/source.*` and `data.parquet`;
   anonymous S3 GET 403; delete removed all objects. No cell values, emails, passwords or tokens
   in the API logs.
-- Found and fixed during the phase: see the Phase 3 review in [security.md](security.md). Also
+- Found and fixed: see the dataset management review in [security.md](security.md). Also
   `created` is a reserved `LogRecord` attribute (bucket-init crash), and S3 retries made
-  readiness slow when storage is down (now `S3_MAX_ATTEMPTS`).
-- Also fixed: the Phase 2 curl example in api.md had lost its line continuations.
+  readiness slow when storage is down (now `S3_MAX_ATTEMPTS`). The authentication curl example
+  in api.md had lost its line continuations (fixed).
 
-### Phase 4: Analytical engine (2026-09-25)
+### Analytical engine (2026-09-25)
 
 - New dependencies: `duckdb` 1.5.5 (runtime) and `hypothesis` 6.168.1 (dev, property tests).
-  No new migration; the engine runs over the immutable Phase 3 versions.
+  No new migration; the engine runs over the immutable dataset versions.
 - The sandbox behaviour was verified empirically before design (ADR-023): Arrow registration
   with external access disabled; file, network, extension, `COPY` and `ATTACH` refusal;
   configuration lock; interrupt. It showed that multi-statement strings run every statement and
   that `CREATE TABLE` is allowed in memory, which led to the single-SELECT check.
 - Found during testing and fixed: DuckDB parses `PRAGMA version` as a SELECT (added a prefix
   check); memory-cap failure took ~28 s due to spilling (now `temp_directory=''`, ~0.2 s);
-  dead code (`CompiledQuery.fetch_limit`, `DatasetSchema.contains_folded`) removed after the
-  coverage review.
-- Verified live with `scripts/smoke_analysis_engine.py` (run from the host with the system
-  Python 3.10): revenue by category (Electronics first, 6 rows, SQL shown), 12 monthly rows for
-  2024, 6 rejected plans with correct codes, the injected value matched 0 rows, and the intruder
-  got 404. The API logs held no values, tokens or passwords; `columns_loaded: 1` confirms
-  column pruning.
-- `sample_data/` is mounted read-only into the `api` container for the engine tests; the
-  `ANALYSIS_*` settings are passed through Compose.
+  dead code removed after the coverage review.
+- Verified live with `scripts/smoke_analysis_engine.py`: revenue by category (Electronics
+  first, 6 rows, SQL shown), 12 monthly rows for 2024, 6 rejected plans with correct codes, the
+  injected value matched 0 rows, and the intruder got 404. The API logs held no values, tokens
+  or passwords; `columns_loaded: 1` confirms column pruning.
 
-### Phase 5: LangGraph agent orchestration (2026-09-25)
+### Agent workflow (LangGraph) (2026-09-25)
 
 - New dependency: `langgraph` 1.2.12. Its transitive dependencies include `langchain-core`
   1.6 and the `langsmith` client (tracing pinned off). The resolver also moved `websockets`
-  17.1 → 16.1.1 (a uvicorn extra) to satisfy LangGraph. No LLM provider packages.
+  17.1 → 16.1.1 (a uvicorn extra) to satisfy LangGraph.
 - LangGraph was probed before design: Pydantic state and typed runtime context work; a raw
   dict input with unknown keys is accepted silently (so the workflow always validates state
   itself); checkpoint deserialization needs a type allowlist (added `checkpoint_serializer()`).
 - Planner seam and tools as in ADR-024; `validate_plan` added to the analysis service so the
   validator reuses the engine's rules (no duplication).
-- Verified live with `scripts/smoke_agent_workflow.py` from the host (no LLM key): revenue by
-  category (plan, result, bar spec, key metrics, SQL provenance), a 24-month line chart, an
-  unsupported question (422), a validator rejection that never reached the executor, and the
-  intruder's 404. The API logs held no question text, values, tokens or passwords.
-- Small Phase 4 message fix found by the smoke test: an aggregate sort error could end with
+- Verified live with `scripts/smoke_agent_workflow.py` (no LLM key): revenue by category (plan,
+  result, bar spec, key metrics, SQL provenance), a 24-month line chart, an unsupported
+  question, a validator rejection that never reached the executor, and the intruder's 404.
+- An engine message fix found by the smoke test: an aggregate sort error could end with
   "Available: ." when every output was invalid; it now says so explicitly.
-- Reminder: Phase 4 had not been committed when Phase 5 started (last commit = Phase 3).
 
-### Phase 6: LLM provider integration, structured planning, grounded reasoning (2026-09-25)
+### LLM provider integration, structured planning, grounded reasoning (2026-09-25)
 
-- New dependencies: `anthropic` 1.8.0 and `openai` 3.19.2 (official SDKs; both use `httpx2`,
-  already present) plus two small transitive packages (`jiter`, `docstring-parser`).
-  No MLflow, Redis, Celery, Langfuse, frontend or AWS packages. No migration.
+- New dependencies: `anthropic` 1.8.0 and `openai` 3.19.2 (official SDKs; both use `httpx2`)
+  plus two small transitive packages (`jiter`, `docstring-parser`). No migration.
 - SDK behaviour probed before design: Anthropic 1.x `messages.create` has no sampling
   parameters and takes structured output via `output_config.format`; both SDKs retry only
   connection errors, 408/409/429 and 5xx (503 with `max_retries=2` → 3 requests, 401 → 1),
   honour `retry-after-ms`, and can be driven offline with `httpx2.MockTransport`.
-- Found and fixed during the phase (all with tests): the schema deriver initially detected
-  only self-recursion (a mutual cycle would have produced a recursive provider schema) and
-  emitted `null` for a recursive field without an alternative; a truncated answer gave the
-  repair prompt no feedback; the "no secret-named state field" rule and the log redaction
-  (keys containing "token") conflicted with token-usage fields, resolved by Langfuse's
-  `usage{input, output, total}` shape instead of weakening either rule.
-- Verified live against the rebuilt stack (API on port 8001, `LLM_PROVIDER=fake`, no key):
-  `smoke_agent_workflow.py` all checks passed (grounded narrative `source=llm`, validator
-  rejection now `PLANNING_ATTEMPTS_EXHAUSTED` after one repair round, the executor never
-  reached, cross-user 404); `smoke_llm_workflow.py` exits 2 without a real provider, 1 for a
-  question the demo model cannot answer, 0 with `--allow-fake` on a demo question. The API logs
-  held only call metadata (usage counts, prompt versions, status): no question text, prompt,
-  completion, result value or token.
-- Runtime image rebuilt (537 MB, uid 10001, no tests); starts key-less with
-  `APP_ENV=production` and the fake provider; `LLM_PROVIDER=anthropic` without a key fails at
-  startup with `requires LLM_API_KEY`. `alembic check`: no changes (head 0003).
-- **Not done here (owner's opt-in):** a call to a real provider. Put `LLM_PROVIDER`,
-  `LLM_MODEL` and `LLM_API_KEY` in the local `.env` and run `scripts/smoke_llm_workflow.py`.
-- **Local `.env` note:** Phase 5's `.env.example` suggested `AGENT_PLANNER=deterministic` and
+- Found and fixed (all with tests): the schema deriver initially detected only
+  self-recursion and emitted `null` for a recursive field without an alternative; a truncated
+  answer gave the repair prompt no feedback; the "no secret-named state field" rule and the log
+  redaction (keys containing "token") conflicted with token-usage fields, resolved by
+  Langfuse's `usage{input, output, total}` shape instead of weakening either rule.
+- Verified live (`LLM_PROVIDER=fake`, no key): `smoke_agent_workflow.py` all checks passed;
+  `smoke_llm_workflow.py` exits 2 without a real provider, 1 for a question the demo model
+  cannot answer, 0 with `--allow-fake` on a demo question. Logs held only call metadata.
+- Runtime image 537 MB, uid 10001; `LLM_PROVIDER=anthropic` without a key fails at startup
+  with `requires LLM_API_KEY`.
+- **Owner's opt-in:** a call to a real provider. Put `LLM_PROVIDER`, `LLM_MODEL` and
+  `LLM_API_KEY` in the local `.env` and run `scripts/smoke_llm_workflow.py`.
+- **Local `.env` note:** an earlier `.env.example` suggested `AGENT_PLANNER=deterministic` and
   `AGENT_MAX_PLANNING_ATTEMPTS=1`. If your `.env` still has them, the LLM path stays off; the
-  new defaults are `llm` and `2` (see `.env.example`).
+  defaults are `llm` and `2`.
 
-### Phase 7: ML engine, training, evaluation and MLflow (2026-09-26)
+### ML engine, training, evaluation and MLflow (2026-09-26)
 
 - New dependencies: `scikit-learn` 1.9.1, `mlflow-skinny` 3.16.1, `pandas` 3.0.6, `skops`
   0.16.0 (runtime); `pandas-stubs` (dev). Transitive: numpy 2.5.3, scipy 1.18.1, joblib,
-  threadpoolctl, cloudpickle, and MLflow's client dependencies (databricks-sdk, google-auth,
-  cryptography, gitpython, opentelemetry, protobuf, ...). No existing package version changed.
-  No Redis, Celery, Langfuse, frontend or AWS packages.
+  threadpoolctl, cloudpickle, and MLflow's client dependencies. No existing package version changed.
 - Migration `0004`: `ml_models` (owner, dataset, version, feature schema, metrics, evaluation,
-  MLflow run id, artifact SHA-256), rows immutable by trigger. Applied locally; `alembic check`
-  clean.
-- Compose: new `mlflow` service (image `infrastructure/docker/mlflow/Dockerfile`: official
-  `ghcr.io/mlflow/mlflow:v3.16.1` + pinned psycopg2-binary 2.9.13 and boto3 1.43.102, non-root),
-  backend store = the existing `mlflow` Postgres database, artifacts = `s3://$AWS_S3_BUCKET/mlflow/`
-  in SeaweedFS, proxied by the server; UI on `127.0.0.1:${MLFLOW_PORT:-5000}`.
+  MLflow run id, artifact SHA-256), rows immutable by trigger.
+- Compose: `mlflow` service (official `ghcr.io/mlflow/mlflow:v3.16.1` + pinned psycopg2-binary
+  2.9.13 and boto3 1.43.102, non-root), backend store = the `mlflow` Postgres database,
+  artifacts = `s3://$AWS_S3_BUCKET/mlflow/` in SeaweedFS, proxied by the server; UI on
+  `127.0.0.1:${MLFLOW_PORT:-5000}`.
 - Probed before design: `mlflow-skinny` works against a SQLite store (the file store is refused
   by 3.16); `save_model` shells out to `uv export` unless requirements are explicit; skops needs
   an explicit trusted-types list; `RLIMIT_DATA` must follow the loading of native libraries;
   sklearn reports undefined metrics with warnings; pandas 3 returns `StringDtype` for Arrow strings.
-- Found and fixed during the phase: OpenBLAS thread start-up failing under the memory limit on
-  a 20-CPU host (thread pools capped before the limit); joblib/loky refusing parallelism in the
-  daemonic training process (threading backend); `after_orchestrator` still hard-coded the
-  analysis route (an `ml` route would have ended in `handle_failure` without an error code;
-  caught by a test); a PyJWT typing change triggered by the new `cryptography` dependency;
-  MLflow's default-on usage telemetry (disabled in both images via `MLFLOW_DISABLE_TELEMETRY` /
-  `DO_NOT_TRACK`; before that, development runs created `backend/.config/mlflow/telemetry.json`,
-  now removed).
-- Verified live (API on port 8001, `LLM_PROVIDER=fake`, no key): `smoke_ml_workflow.py` all
-  checks passed (classifier and regressor trained in the isolated process in ~13 s with three
-  candidates; predictions deterministic; the workflow's "predict churn" ran
-  `ml_planner → ml_validator → ml_trainer → … → grounded narrative`; unknown column, class-name
-  injection, wrong prediction schema and cross-user access all rejected; the analysis route
-  unchanged). `smoke_analysis_engine.py`, `smoke_agent_workflow.py` and
-  `smoke_llm_workflow.py --allow-fake` still pass. MLflow REST shows 6 parent runs with 18
-  nested candidate runs, the `ada.*` lineage tags and `model.skops` artifacts in SeaweedFS.
-  API/MLflow logs held no feature values, predictions, tokens or questions.
-- Runtime image rebuilt: 946 MB (537 MB in Phase 6; scikit-learn/SciPy/pandas/MLflow),
-  uid 10001, no tests; starts key-less in production mode with ML reported as disabled
-  (no `MLFLOW_TRACKING_URI`).
-- Local note: the API needs `docker compose up -d mlflow` (or the whole stack) for training
-  and prediction; without it the ML endpoints answer 503 and everything else works.
+- Found and fixed: OpenBLAS thread start-up failing under the memory limit on a 20-CPU host
+  (thread pools capped before the limit); joblib/loky refusing parallelism in the daemonic
+  training process (threading backend); `after_orchestrator` still hard-coded the analysis
+  route (caught by a test); a PyJWT typing change triggered by the new `cryptography`
+  dependency; MLflow's default-on usage telemetry (disabled in both images).
+- Verified live: `smoke_ml_workflow.py` all checks passed (classifier and regressor trained in
+  the isolated process in ~13 s with three candidates; deterministic predictions; the ML route;
+  rejections). MLflow REST showed parent runs with nested candidate runs, the `ada.*` lineage
+  tags and `model.skops` artifacts in SeaweedFS. Logs held no feature values, predictions,
+  tokens or questions. Runtime image 946 MB.
 
-### Phase 8: Langfuse LLM & agent observability (2026-09-26)
+### LLM/agent observability with Langfuse (2026-09-26)
 
-- New dependency: `langfuse` 4.15.6 (`>=4.15,<5`, the current OpenTelemetry-based SDK).
-  Transitive: the OpenTelemetry OTLP/HTTP exporter packages 1.45.0, googleapis-common-protos,
-  backoff, wrapt. No existing package version changed. No migration (the trace id is derived
-  from the workflow id, so nothing new is stored).
-- Code: `app/observability/` (`base.py` interface and no-op, `redaction.py`, `errors.py`,
-  `langfuse_tracer.py`, `factory.py`), `app/agents/observation.py` (guarded helpers). Wired
-  through the existing seams only: `LLMCallRecorder` got an optional listener and a
-  `started` notification; the node wrapper calls two helpers; `AnalysisWorkflow.run` opens and
-  closes the trace; `create_app` builds the tracer and shuts it down. Graph topology and
-  business logic unchanged.
+- New dependency: `langfuse` 4.15.6 (the OpenTelemetry-based SDK). Transitive: the OTLP/HTTP
+  exporter packages 1.45.0, googleapis-common-protos, backoff, wrapt. No migration (the trace id
+  is derived from the workflow id).
+- Code: `app/observability/` (interface and no-op, redaction, error categories, Langfuse
+  adapter, factory), `app/agents/observation.py` (guarded helpers). Wired through existing
+  seams only; graph topology and business logic unchanged.
 - Compose: optional `observability` profile (`langfuse-web`, `langfuse-worker` 4.46.0,
   ClickHouse 25.12, Redis 7.4, digest-pinned MinIO, own Postgres 17, `langfuse-config-check`);
-  telemetry off; only the UI published, on `127.0.0.1:${LANGFUSE_PORT:-3000}`. The default
-  stack is unchanged. `.env.example`: `LANGFUSE_ENABLED`, keys, sample rate, timeout, and the
-  profile's secrets (empty); the old `LANGFUSE_HOST` became `LANGFUSE_BASE_URL`.
+  telemetry off; only the UI published, on `127.0.0.1:${LANGFUSE_PORT:-3000}`.
 - Probed before design: `start_observation(as_type="event")` opens a separate trace (so events
   use `create_event`); float metadata arrives as strings; clients with the same public key
-  share one pipeline; server v4 runs "events-only" (legacy `/api/public/traces` 404, reads via
-  `/api/public/v2/observations`); `${VAR:?}` in Compose breaks every profile, not only the
-  one that uses it.
-- Found and fixed during the phase: a non-fatal node error code overwritten on span end;
-  the lifespan's tracer shutdown was unguarded (a failing backend broke app shutdown);
-  `service.name` was `unknown_service` on the server (now set via the OTel resource).
-- Verified live (API on port 8001, `LLM_PROVIDER=fake`, no LLM key; local Langfuse with
-  throwaway keys, since removed): `smoke_agent_workflow.py` and `smoke_ml_workflow.py` passed
-  all checks with tracing on; 8 workflows produced 8 traces; the ML trace has the expected
-  hierarchy (agent root, spans, `llm.route`/`llm.ml_plan`/`llm.report` generations with model
-  and usage, `ml_validator` guardrail, `ml_trainer` tool, `grounding` and `workflow.result`
-  events) and its `mlflow_run_id` is a FINISHED MLflow run whose `ada.workflow_id` tag equals
-  the trace's workflow id. Stored observations: no input/output, no question, prompt,
-  completion, data value, email, token or key. API and Langfuse logs: same result.
-- Runtime image rebuilt: 955 MB (946 MB in Phase 7), uid 10001, no tests; starts in production
-  mode without Langfuse credentials (`observability: disabled`; with `LANGFUSE_ENABLED=true`
-  but no keys: `observability_disabled`, reason `incomplete_configuration`).
-- Not in this phase: Langfuse evaluation scores and the evaluation set (the metadata they
-  need is now in every trace), prompt management in Langfuse, Redis/Celery (Phase 9).
+  share one pipeline; server v4 runs "events-only"; `${VAR:?}` in Compose breaks every profile.
+- Found and fixed: a non-fatal node error code overwritten on span end; an unguarded tracer
+  shutdown; `service.name` reported as `unknown_service`.
+- Verified live with throwaway keys (since removed): smoke scripts passed with tracing on; the
+  ML trace had the expected hierarchy and its `mlflow_run_id` resolved to the MLflow run whose
+  `ada.workflow_id` equals the trace's workflow id. No content in stored observations or logs.
+
+### Background jobs with Redis and Celery (2026-09-26/27)
+
+- New dependencies: `celery[redis]` 5.6.3 (kombu 5.6.2, redis-py 6.4.0, billiard, vine, amqp);
+  dev: `celery-types`. No existing package version changed.
+- Migration `0005`: `jobs` (state machine, trigger for transitions and immutable identity,
+  check constraints, indexes) and a partial unique index on `ml_models.workflow_id`.
+- Compose: `redis` (no published port, append-only persistence) and `worker` (same image,
+  non-root, healthy on a Celery control ping). The API no longer builds an LLM provider or a
+  tracer; workers do.
+- The synchronous `POST /datasets/{id}/workflow` endpoint was replaced by `POST
+  /datasets/{id}/jobs` with `/jobs` status, result and cancel endpoints (ADR-028).
+- Probed before design: prefork pool children are daemonic and cannot start the ML training
+  process (also not with a reset daemon flag), so the worker uses the threads pool and the job
+  layer enforces the time limits.
+- Found and fixed: the `ml` queue bound to the `analysis` exchange; Celery's CLI hiding
+  application logs; training processes unable to import the application under the Celery CLI
+  (`PYTHONPATH=/app`); publishing inside the request blocking ~16 s with the broker down
+  (publishing now happens after the response). In the pre-commit review: the retry budget used
+  the message's own counter, so a republished message could restart it (the persisted
+  `retry_count` is now authoritative); a corrupt stored result gave a generic 500 (now
+  `503 JOB_RESULT_UNAVAILABLE`).
+- Verified live: see [jobs.md](jobs.md#14-verification) (queueing, cancellation, duplicate
+  delivery, worker `SIGKILL`, Redis outage, runtime image as a worker).

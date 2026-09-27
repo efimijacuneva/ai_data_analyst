@@ -16,12 +16,13 @@ MAX_CONTEXT_VALUE_LENGTH = 50
 ErrorKind = Literal[
     "request",
     "not_found",
-    "provider",  # LLM provider unavailable or misconfigured (Phase 6)
+    "provider",  # LLM provider unavailable or misconfigured
     "planning",
     "validation",
     "execution",
     "visualization",
     "report",  # the narrative fell back to fact-only text (never fatal)
+    "interrupted",  # stopped from outside between two nodes (job cancelled or timed out)
     "internal",
 ]
 

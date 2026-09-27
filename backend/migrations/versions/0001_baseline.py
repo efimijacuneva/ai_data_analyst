@@ -1,4 +1,4 @@
-"""Baseline revision: establishes Alembic version tracking. Tables arrive in later phases.
+"""Baseline revision: establishes Alembic version tracking. Tables are created by later revisions.
 
 Revision ID: 0001
 Revises:

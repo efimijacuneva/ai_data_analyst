@@ -163,7 +163,7 @@ def run_llm_workflow(
     context_tool: FakeContextTool | None = None,
     execution_tool: FakeExecutionTool | None = None,
     question: str = "total revenue by category",
-    **extra: Any,  # e.g. tracer (Phase 8)
+    **extra: Any,  # e.g. tracer
 ) -> WorkflowState:
     """The production wiring (build_agent_components) around a scripted provider."""
     components = build_agent_components(

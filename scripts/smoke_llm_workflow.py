@@ -1,18 +1,18 @@
-"""Phase 6 OPT-IN smoke test against a REAL LLM provider (costs provider credits).
+"""OPT-IN smoke test against a REAL LLM provider (costs provider credits).
 
-Not part of the test suite. The API server does the LLM calls with the provider
-configured in YOUR local .env; this script never sees, reads or prints an API key.
+Not part of the test suite. The worker does the LLM calls with the provider configured
+in YOUR local .env; this script never sees, reads or prints an API key.
 
-    # .env (git-ignored), then restart the api container:
+    # .env (git-ignored), then restart the api and worker containers:
     #   LLM_PROVIDER=anthropic        (or openai_compatible + LLM_BASE_URL)
     #   LLM_MODEL=<model id>
     #   LLM_API_KEY=<your key>
-    docker compose up -d --force-recreate api
+    docker compose up -d --force-recreate api worker
     python scripts/smoke_llm_workflow.py --base-url http://localhost:8000
 
-Standard library only (Python 3.10+). Steps: authenticate, upload a sample dataset, ask
-a natural-language question (not one of the offline demo questions), run the LangGraph
-workflow, print the AnalysisPlan, the deterministic AnalysisResult, the
+Standard library only (Python 3.10+). Steps: authenticate, upload a sample dataset, submit
+a natural-language question (not one of the offline demo questions) as an analysis job,
+wait for the worker to run the LangGraph workflow, print the AnalysisPlan, the deterministic AnalysisResult, the
 VisualizationSpec, the grounded report and the provider/model/usage metadata.
 
 Exit code: 0 = succeeded with a grounding-checked LLM narrative; 1 = the workflow
@@ -25,33 +25,17 @@ import argparse
 import json
 import sys
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Any
 
+from job_client import run_job
 from smoke_analysis_engine import login, upload_csv
 
 SAMPLES = Path(__file__).resolve().parent.parent / "sample_data"
 DEFAULT_QUESTION = "Which product categories brought in the most revenue? Show the top 5."
 # Route + up to 3 planning attempts + 2 narrative attempts, each bounded by
-# LLM_TIMEOUT_SECONDS x (1 + LLM_MAX_RETRIES) on the server.
-REQUEST_TIMEOUT_SECONDS = 900
-
-
-def ask(base: str, token: str, dataset: str, question: str) -> tuple[int, Any]:
-    request = urllib.request.Request(
-        f"{base}/api/v1/datasets/{dataset}/workflow",
-        data=json.dumps({"question": question}).encode(),
-        method="POST",
-    )
-    request.add_header("Content-Type", "application/json")
-    request.add_header("Authorization", f"Bearer {token}")
-    try:
-        with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
-            return response.status, json.loads(response.read())
-    except urllib.error.HTTPError as error:
-        return error.code, json.loads(error.read() or b"null")
+# LLM_TIMEOUT_SECONDS x (1 + LLM_MAX_RETRIES) in the worker.
+JOB_TIMEOUT_SECONDS = 1500
 
 
 def section(title: str, value: Any) -> None:
@@ -83,27 +67,26 @@ def main() -> int:
     base = args.base_url.rstrip("/")
 
     print("1. Authenticate (new throwaway user)")
-    token = login(base, f"phase6-llm-{int(time.time())}@example.com")
+    token = login(base, f"llm-smoke-{int(time.time())}@example.com")
     print(f"2. Upload sample_data/{args.dataset}")
     dataset = upload_csv(base, token, SAMPLES / args.dataset)
     print(f"3. Question: {args.question!r}")
-    print("4. Running the workflow (the server calls the LLM provider) ...")
+    print("4. Submitting an analysis job (the worker calls the LLM provider) ...")
     started = time.perf_counter()
-    status, body = ask(base, token, dataset, args.question)
-    print(f"   HTTP {status} in {time.perf_counter() - started:.1f}s")
+    status, job, body = run_job(base, token, dataset, args.question, timeout=JOB_TIMEOUT_SECONDS)
+    print(f"   job {status} in {time.perf_counter() - started:.1f}s")
 
-    error = (body or {}).get("error") or {}
-    details = error.get("details") or {}
-    calls = body["llm_calls"] if status == 200 else details.get("llm_calls") or []
+    calls = body.get("llm_calls") or []
     if {c["provider"] for c in calls} <= {"fake"} and not args.allow_fake:
         print("\nThe server is not using a real provider (LLM_PROVIDER=fake or AGENT_PLANNER=deterministic).")
-        print("Configure a real provider in .env and restart the api container, or pass --allow-fake.")
+        print("Configure a real provider in .env and restart the worker, or pass --allow-fake.")
         return 2
 
-    if status != 200:
-        section("Workflow failed", {k: error.get(k) for k in ("code", "message")} | {
-            "status": details.get("status"), "node": details.get("node"),
-            "issues": details.get("issues"), "analysis_plan": details.get("analysis_plan"),
+    if status != "succeeded":
+        section("Workflow failed", {k: body.get(k) for k in ("code", "message")} | {
+            "job_status": status, "error_code": job.get("error_code"),
+            "status": body.get("status"), "node": body.get("node"),
+            "issues": body.get("issues"), "analysis_plan": body.get("analysis_plan"),
         })
         usage_table(calls)
         print("\nRESULT: FAILED (workflow did not succeed)")

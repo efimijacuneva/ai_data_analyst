@@ -2,7 +2,7 @@
 
     START -> orchestrator -> dataset_context
           dataset_context --route analysis--> analysis_planner -> analysis_validator
-                          --route ml-------> ml_planner -> ml_validator          (Phase 7)
+                          --route ml-------> ml_planner -> ml_validator
           *_planner --unusable answer, attempts left--> *_planner             (bounded)
           analysis_validator --valid--> analysis_executor -> visualization_planner
           ml_validator       --valid--> ml_trainer        -> visualization_planner
@@ -147,8 +147,9 @@ def build_analysis_graph(checkpointer: BaseCheckpointSaver[str] | None = None) -
 
 @lru_cache(maxsize=1)
 def default_graph() -> CompiledWorkflow:
-    """Compiled once per process. No checkpointer: state lives only for one invocation
-    (persistent, resumable runs arrive with the Celery worker in Phase 9)."""
+    """Compiled once per process. No checkpointer: state lives only for one invocation.
+    Durability is at the job level (app/workers): a job is retried as a whole, with the
+    same workflow id, never resumed mid-graph."""
     return build_analysis_graph()
 
 
@@ -173,8 +174,8 @@ def checkpoint_serializer() -> JsonPlusSerializer:
     """Serializer for a checkpointer that may only revive our own state types.
 
     Checkpoints are deserialized, so an explicit allowlist is required: anything else
-    in a (tampered) checkpoint is refused. Used from Phase 9 with a persistent saver;
-    Phase 5 runs without a checkpointer.
+    in a (tampered) checkpoint is refused. Ready for a persistent saver; the workflow
+    currently runs without a checkpointer.
     """
     allowed = sorted((t.__module__, t.__qualname__) for t in state_types())
     return JsonPlusSerializer(allowed_msgpack_modules=allowed)

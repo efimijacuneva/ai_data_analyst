@@ -2,7 +2,7 @@
 
 Each record gives the context, the decision, the alternatives considered and the
 consequences. **Accepted** means the decision is final unless new information appears.
-**Proposed** means it will be confirmed in the phase noted.
+**Proposed** means it will be confirmed when that part is built.
 
 ## Why each technology? (summary)
 
@@ -12,8 +12,8 @@ consequences. **Accepted** means the decision is final unless new information ap
 | PostgreSQL | Relational application state with integrity constraints | 004 |
 | S3 (SeaweedFS locally) | Durable, cheap storage for large files (datasets, charts, models, reports) | 005 |
 | DuckDB | Fast, embeddable, sandboxable SQL over Parquet for analysis | 007, 023 |
-| Redis | Celery message broker / result backend | 010 |
-| Celery | Background jobs with retries and time limits for long analyses | 010 |
+| Redis | Celery message broker (job ids only; no result backend) | 010, 028 |
+| Celery | Executes background jobs; state, retries and limits are owned by the job layer | 010, 028 |
 | LangGraph | Explicit, stateful, testable multi-step agent workflow | 008, 024 |
 | Anthropic / OpenAI SDKs | Official clients behind one `LLMProvider` interface; timeouts, bounded retries, typed errors | 009, 025 |
 | MLflow | Experiment tracking and model artifacts for the ML engine | 011, 026 |
@@ -28,7 +28,7 @@ consequences. **Accepted** means the decision is final unless new information ap
 ---
 
 ## ADR-001: Repository layout (monorepo)
-**Status:** Accepted · Phase 0
+**Status:** Accepted · implemented
 
 **Context.** The brief proposes a layout with a nested `ai-data-analyst/` folder, a top-level
 `ml/` package, and a single root `Dockerfile`.
@@ -37,7 +37,7 @@ consequences. **Accepted** means the decision is final unless new information ap
 - The repository root **is** the project, with no extra nested folder. The Git repo already exists at this root.
 - ML training/evaluation/inference code lives in `backend/app/services/ml/`, **not** in a top-level `ml/` folder.
 - Each deployable gets its own Dockerfile: `backend/Dockerfile` (used by the API and the worker) and `frontend/Dockerfile`. `docker-compose.yml` stays at the root.
-- No empty placeholder modules. Modules are created in the phase that implements them.
+- No empty placeholder modules. Modules are created when they are implemented.
 
 **Why.** The Celery worker imports and runs the ML code, so the ML code must be part of the
 installable backend package. A separate top-level `ml/` would need its own packaging or
@@ -48,7 +48,7 @@ contexts small.
 notebooks are ever added, they would go in a separate `notebooks/` folder that the app does not import.
 
 ## ADR-002: Python 3.12 in Docker as the reference runtime
-**Status:** Accepted · Phase 0
+**Status:** Accepted · implemented
 
 **Context.** The development machine has Python 3.10 only, no Node.js and no Terraform. Global
 installs are not allowed.
@@ -67,7 +67,7 @@ code. Dependency injection (`Depends`) keeps auth and sessions testable.
 *Alternatives:* Django REST Framework (heavier, ORM-coupled), Flask (manual validation and docs).
 
 ## ADR-004: PostgreSQL + SQLAlchemy 2.0 (sync) + Alembic; UUID keys
-**Status:** Accepted · Phase 1
+**Status:** Accepted · implemented
 
 **Decision.** Use **synchronous** SQLAlchemy 2.0 with the `psycopg` (v3) driver in both the API
 and the worker. FastAPI runs sync endpoints in its thread pool. Alembic owns every schema
@@ -83,7 +83,7 @@ of concurrent connections.
 can be generated before the insert (for example, the S3 key is known before the row exists).
 
 ## ADR-005: S3 for files, behind an `ObjectStorage` interface; SeaweedFS as the local emulator
-**Status:** Accepted · Phase 3 (emulator chosen after research on 2026-09-24, before implementation)
+**Status:** Accepted · implemented (emulator chosen after research on 2026-09-24, before implementation)
 
 **Decision.** All file bytes go to S3 through a small `ObjectStorage` protocol with a single
 boto3 implementation (`S3ObjectStorage`). Locally, `S3_ENDPOINT_URL` points boto3 at a
@@ -117,8 +117,8 @@ the smoke test asserts that anonymous access is refused.
 **Consequences.** SeaweedFS is a local-development and CI dependency only. Nothing in the
 application is SeaweedFS-specific: path-style addressing is enabled only when a custom
 endpoint is set. S3 features SeaweedFS lacks (object lock, advanced lifecycle rules) are not
-used by the app. Langfuse needs its own S3-compatible store; the Phase 0 plan was to point it
-at this SeaweedFS instance. *Phase 8 revision:* Langfuse keeps the MinIO of its official
+used by the app. Langfuse needs its own S3-compatible store; the original plan was to point it
+at this SeaweedFS instance. *Revision (observability):* Langfuse keeps the MinIO of its official
 compose file (a digest-pinned Chainguard image, inside the optional profile only), so the
 optional observability stack shares no store, bucket or credentials with the application and
 matches upstream's tested configuration; SeaweedFS remains the application's store.
@@ -132,7 +132,7 @@ SeaweedFS S3 API and credentials ([wiki](https://github.com/seaweedfs/seaweedfs/
 ([docker-compose.yml](https://github.com/langfuse/langfuse/blob/main/docker-compose.yml)).
 
 ## ADR-006: Store a normalised Parquet copy per dataset version
-**Status:** Accepted · implemented in Phase 3
+**Status:** Accepted · implemented
 
 Keep the original upload unchanged (audit, sha256 recorded) plus a typed, zstd-compressed Parquet
 copy used by DuckDB, the profiler and ML. Parsing happens once, at upload. Both objects live under
@@ -140,7 +140,7 @@ the version's own prefix (`datasets/{dataset_id}/versions/{version_id}/original/
 `…/data.parquet`). Dataset versions are immutable (ADR-021).
 
 ## ADR-007: The LLM emits a validated plan DSL; our code compiles it to DuckDB SQL
-**Status:** Accepted · **implemented in Phase 4** (the **core safety decision**). Details: [analytics-engine.md](analytics-engine.md)
+**Status:** Accepted · **implemented** (the **core safety decision**). Details: [analytics-engine.md](analytics-engine.md)
 
 **Context.** The brief requires "generate SQL or analytical operations" while forbidding
 arbitrary LLM SQL and code execution.
@@ -161,17 +161,17 @@ values. DuckDB runs it in-memory with external access disabled and time, memory 
 improvising. The DSL grows deliberately, one reviewed operation at a time. The compiled SQL is
 returned with each result for auditability.
 
-**As implemented (Phase 4).** Values are *named* parameters (`$p1…`), so clause order never
+**As implemented.** Values are *named* parameters (`$p1…`), so clause order never
 matters for correctness. Derived arithmetic supports nested expression trees (bounded depth and
 size) rather than only two columns. Schema-aware validation reports every problem at once with
-stable codes and JSON paths, which is designed for the Phase 5 planner's repair loop.
+stable codes and JSON paths, which is designed for the planner's repair loop.
 
 ## ADR-008: LangGraph with mostly-deterministic nodes
-**Status:** Accepted · **implemented in Phase 5** (LangGraph 1.2). Details: [agents.md](agents.md)
+**Status:** Accepted · **implemented** (LangGraph 1.2). Details: [agents.md](agents.md)
 
 LangGraph gives an explicit state machine: typed state, conditional edges and bounded loops,
-which is easy to unit-test node by node and to trace. Only the planner (and, in Phase 6, the
-intent classifier and report writer) will call an LLM. Context loading, validation, execution,
+which is easy to unit-test node by node and to trace. Only the planner, the intent classifier and
+the report writer call an LLM. Context loading, validation, execution,
 charting and report assembly are plain Python.
 *Alternatives:* a hand-rolled loop (loses the explicit graph, checkpointing and visualisation),
 autonomous tool-calling agents (non-deterministic control flow, harder to secure and test).
@@ -185,7 +185,7 @@ ships the LangSmith client, whose tracing is pinned off) and small helpers. No L
 packages.
 
 ## ADR-009: `LLMProvider` abstraction with a deterministic fake
-**Status:** Accepted · **Implemented in Phase 6** (details and the parsing/grounding rules in ADR-025)
+**Status:** Accepted · **implemented** (details and the parsing/grounding rules in ADR-025)
 
 One small interface, `LLMProvider.complete(StructuredRequest) -> LLMResponse`: the request
 carries the task, a versioned system prompt, the delimited user message, a JSON schema and an
@@ -208,7 +208,7 @@ official SDKs already provide typed errors, retry/backoff and timeouts); a singl
 (rejected: the brief requires provider independence).
 
 ## ADR-010: Redis + Celery for background work
-**Status:** Accepted · Phase 9
+**Status:** Accepted · implemented
 
 Analyses and training take seconds to minutes, so `POST /analyses` returns `202` and a worker does the work.
 Celery provides retries with backoff for transient errors, soft and hard time limits,
@@ -218,8 +218,13 @@ broker and result backend. It is simple and cheap, and the same service can cach
 but fewer features), SQS (would be the AWS-native choice; the local emulation cost isn't worth it here).
 PostgreSQL remains the source of truth for analysis status. Celery's result backend is not used for that.
 
+*Implementation (ADR-028):* no result backend at all; the worker uses the **threads** pool
+(ML training starts its own killable process, which a daemonic prefork child cannot do), so
+Celery's prefork-only time limits are replaced by limits enforced in the job layer; retries
+are decided by the job runner, not by `autoretry_for`.
+
 ## ADR-011: MLflow tracking server with a Postgres backend and S3 artifacts
-**Status:** Accepted · **Implemented in Phase 7**
+**Status:** Accepted · **implemented**
 
 A real tracking server (not local `mlruns/` files) so that the API, the worker and the MLflow
 UI all see the same runs. MLflow uses its own database (`mlflow`) in the same Postgres
@@ -229,7 +234,7 @@ processes need only the tracking URL, no S3 credentials. The official image lack
 PostgreSQL and S3 drivers, so `infrastructure/docker/mlflow/Dockerfile` adds pinned
 `psycopg2-binary` and `boto3` and runs as a non-root user; configuration comes from
 environment variables (no password on the command line). Locally the server is bound to
-127.0.0.1 with a host-header allowlist and no authentication (Phase 12 adds auth for AWS).
+127.0.0.1 with a host-header allowlist and no authentication (authentication is planned for a cloud deployment).
 
 *Changed from the original sketch:* the MLflow **Model Registry is not used**. Registered
 model names are global across all users of a tracking server, which would leak model names
@@ -239,7 +244,7 @@ MLflow run id is its link to the experiment record (ADR-026). The client is `mlf
 temporary SQLite store, the file store being refused by MLflow 3.16.
 
 ## ADR-012: Langfuse, self-hosted as an optional Compose profile; no-op when disabled
-**Status:** Accepted · Phase 8
+**Status:** Accepted · implemented
 
 Langfuse v3 needs web and worker containers, PostgreSQL, ClickHouse, Redis and S3-compatible
 blob storage. Bundling all of that into the default stack doubles its footprint. So it runs
@@ -247,7 +252,7 @@ under `docker compose --profile observability`, following the official compose f
 app's tracing wrapper does nothing when `LANGFUSE_ENABLED=false`. Langfuse Cloud is an
 alternative, but only with the owner's approval, since it sends data to a third party.
 
-*Phase 8 implementation:* Langfuse server **v4** (4.46.0, the current major; same component
+*Implementation:* Langfuse server **v4** (4.46.0, the current major; same component
 set as v3), with its own PostgreSQL (never the application's). Deviations from the official
 compose file: no default secrets (`${VAR:-}` plus a `langfuse-config-check` one-shot service
 that refuses to start the profile until every secret is set, because a `${VAR:?}` reference
@@ -256,7 +261,7 @@ published and only on `127.0.0.1`, headless initialisation of the organisation, 
 and one user from `.env`. The tracing design is ADR-027.
 
 ## ADR-013: Authentication and authorization
-**Status:** Accepted · implemented in Phase 2
+**Status:** Accepted · implemented
 
 - **Passwords:** Argon2id via `pwdlib`, because `passlib` is unmaintained. argon2-cffi defaults
   follow the RFC 9106 low-memory profile. `verify_and_update` rehashes on login when parameters
@@ -275,11 +280,11 @@ and one user from `.env`. The tracing design is ADR-027.
   which makes the unique constraint effectively case-insensitive without the `citext` extension.
 - **Authorization:** resource ownership is enforced in the repository layer (`owner_id` scoping),
   and foreign resources return `404`. The `CurrentUser` dependency is the only way routes get the caller.
-- **Frontend** (Phase 10): the token is kept in memory plus `sessionStorage`. This trade-off is
+- **Frontend** (planned): the token is kept in memory plus `sessionStorage`. This trade-off is
   documented; httpOnly cookies with CSRF protection are the hardening path.
 
 ## ADR-014: React + TypeScript + Vite frontend, built in Docker, served by nginx
-**Status:** Accepted · Phase 10
+**Status:** Accepted · not implemented yet
 
 A typed SPA that talks only to the documented API. It is built in a multi-stage Docker image
 (Node for the build stage, nginx for serving), so no local Node install is needed.
@@ -287,20 +292,20 @@ A typed SPA that talks only to the documented API. It is built in a multi-stage 
 client/API separation).
 
 ## ADR-015: AWS: single EC2 host running Compose, images from ECR
-**Status:** **Proposed** · to be confirmed in Phase 12
+**Status:** **Proposed** · to be confirmed with the cloud deployment
 
 See [aws.md](aws.md). It uses the same images, IAM role pattern, S3 and CloudWatch as an
 ECS design, with far fewer moving parts and lower cost. The upgrade path to RDS, ElastiCache
 and ECS Fargate is documented. Requires the owner's approval before any resource is created.
 
 ## ADR-016: GitHub Actions with OIDC
-**Status:** Accepted · Phase 13
+**Status:** Accepted · not implemented yet
 
 CI on every push and PR (lint, types, tests with service containers, image build). CD only
 on `main` after CI passes, authenticating to AWS via OIDC. No AWS keys are stored in GitHub.
 
 ## ADR-017: Terraform with S3 remote state
-**Status:** Accepted · Phase 14
+**Status:** Accepted · not implemented yet
 
 A flat root module plus small modules only where they remove real duplication. Remote state in
 S3 with native lockfile locking (`use_lockfile`, Terraform ≥ 1.10), so no DynamoDB table is needed.
@@ -308,7 +313,7 @@ No secrets in variables. Secret *values* are set out-of-band in SSM. `terraform 
 runs in CI via the official container.
 
 ## ADR-018: Python dependency management with uv
-**Status:** Accepted (approved by the owner) · Phase 1
+**Status:** Accepted (approved by the owner) · implemented
 
 `backend/pyproject.toml` (PEP 621) is the single source of dependencies and tool
 configuration (ruff, mypy, pytest, coverage). **uv** (pinned image `ghcr.io/astral-sh/uv:0.12.18`)
@@ -325,7 +330,7 @@ docker run --rm -v "$PWD/backend:/work" -w /work ghcr.io/astral-sh/uv:0.12.18-py
 ```
 
 ## ADR-019: Backend foundation conventions
-**Status:** Accepted · Phase 1
+**Status:** Accepted · implemented
 
 - **App factory** (`create_app(settings, database)`, started with `uvicorn --factory`):
   importing the module has no side effects, and tests build isolated apps with their own settings and database.
@@ -343,18 +348,18 @@ docker run --rm -v "$PWD/backend:/work" -w /work ghcr.io/astral-sh/uv:0.12.18-py
 - **Tests fail loudly** if `TEST_DATABASE_URL` is missing instead of skipping, and refuse any
   database whose name does not end in `_test`.
 - **Warnings are errors** in pytest (`filterwarnings = error`). This already caught two
-  upcoming breakages during Phase 1: Starlette's test client moving from `httpx` to `httpx2`,
+  upcoming breakages during the backend foundation work: Starlette's test client moving from `httpx` to `httpx2`,
   and Alembic's `path_separator` deprecation.
 
 ## ADR-020: Arrow-native ingestion and profiling (no pandas in the upload path)
-**Status:** Accepted · Phase 3
+**Status:** Accepted · implemented
 
 **Context.** The brief lists pandas for data work. Upload parsing and profiling must be typed,
 memory-bounded and robust to messy files.
 
 **Decision.** Parse CSV with `pyarrow.csv`, stream XLSX rows with openpyxl (read-only), and
-compute the profile with `pyarrow.compute`. pandas is not a dependency in Phase 3. It will
-arrive with scikit-learn in Phase 7, where its API is the natural fit.
+compute the profile with `pyarrow.compute`. pandas is not used for ingestion or
+profiling; it arrived later with scikit-learn (ML engine), where its API is the natural fit.
 
 **Why.** Arrow gives explicit column types (no object-dtype ambiguity), a compact columnar
 memory layout, and direct Parquet output with no conversion step. Its compute kernels
@@ -368,7 +373,7 @@ values are `Any` at the boundary. One pitfall found and handled: Arrow infers `d
 `date`/`datetime` mix and silently drops the time, so such columns are promoted to datetime first.
 
 ## ADR-021: Immutable dataset versions and failure-safe upload ordering
-**Status:** Accepted · Phase 3
+**Status:** Accepted · implemented
 
 - **Immutability in the database.** A `BEFORE UPDATE` trigger on `dataset_versions` (migration
   `0003`) rejects changes to anything except the profiling fields. It applies to ORM and raw
@@ -378,8 +383,8 @@ values are `Any` at the boundary. One pitfall found and handled: Arrow infers `d
   insert and commit. On failure after the storage writes, the prefix is deleted
   (compensation). Deletes run in reverse order (rows, then objects). The worst case is an
   orphaned object, never a row pointing at missing data.
-- **Profiling runs in the request** in Phase 3 (bounded by the size and row limits). It moves to
-  the Celery worker in Phase 9; `profiling_status` already models `pending`, `completed` and `failed`.
+- **Profiling runs in the request** (bounded by the size and row limits). It could move to a
+  background job; `profiling_status` already models `pending`, `completed` and `failed`.
 - **Versioning** reuses the upload endpoint with a `dataset_id` form field. A version number is
   assigned under `SELECT … FOR UPDATE`, backed by a unique `(dataset_id, version_number)` constraint.
 
@@ -388,7 +393,7 @@ a "pending upload" status (needs a sweeper for abandoned rows); S3 object versio
 (not visible to the application model).
 
 ## ADR-022: Storage provisioning and request-size limits
-**Status:** Accepted · Phase 3
+**Status:** Accepted · implemented
 
 - **Buckets are infrastructure.** Locally, a one-shot `storage-init` Compose service creates the
   bucket. On AWS, Terraform owns it, and the application's IAM role gets object-level
@@ -402,7 +407,7 @@ a "pending upload" status (needs a sweeper for abandoned rows); S3 object versio
   The number of S3 retries is configurable (`S3_MAX_ATTEMPTS`), which keeps probes fast.
 
 ## ADR-023: DuckDB sandbox and result-size policy
-**Status:** Accepted · Phase 4
+**Status:** Accepted · implemented
 
 **Decision.**
 - One fresh **in-memory** DuckDB connection per query. The dataset is **registered as an Arrow
@@ -437,13 +442,13 @@ every statement, which the statement checks also block.
 property tests of the compiler/sandbox boundary.
 
 ## ADR-024: Agent-layer boundaries: planner seam, owner-bound tools, layered validation
-**Status:** Accepted · Phase 5
+**Status:** Accepted · implemented
 
 **Decisions.**
 1. **Planner protocol returns an `AnalysisPlan`.** The graph depends only on
-   `Planner.create_plan(PlanningRequest) -> AnalysisPlan`. Phase 5 ships a catalog-based
+   `Planner.create_plan(PlanningRequest) -> AnalysisPlan`. A catalog-based
    `DeterministicPlanner` that deliberately does not understand language (unknown questions
-   are `UNSUPPORTED_REQUEST`). Phase 6 plugged the LLM planner in through
+   are `UNSUPPORTED_REQUEST`) came first; the LLM planner was plugged in through
    `build_agent_components(settings)` without changing any node, route or tool.
 2. **Tools are owner-bound and typed.** Tools are built per request with the authenticated
    user's id; their input models carry no identity, SQL, code, path or key fields. The
@@ -462,20 +467,20 @@ property tests of the compiler/sandbox boundary.
    visualization failure is **non-fatal**, because the computed answer is still correct.
 6. **No persistence yet.** The graph runs in-process without a checkpointer.
    `checkpoint_serializer()` derives an explicit deserialization allowlist from the state model
-   tree for when Phase 9 adds persistent, resumable runs (LangGraph warns that unregistered
+   tree for any future persistent, resumable runs (LangGraph warns that unregistered
    types will be blocked; the allowlist makes that explicit now).
-7. **Repair loop bounded.** `AGENT_MAX_PLANNING_ATTEMPTS` (maximum 3). Phase 5 defaulted to 1
-   (a deterministic planner cannot repair a plan); Phase 6 sets the default to **2** for the LLM,
+7. **Repair loop bounded.** `AGENT_MAX_PLANNING_ATTEMPTS` (maximum 3). The deterministic planner
+   needs 1 (it cannot repair a plan); the default is **2** for the LLM,
    which receives the previous plan and the validator's issues (ADR-025).
 
 *Alternatives:* letting the LLM call the engine with SQL (rejected, ADR-007); passing the user
 id through tool inputs (rejected: a model could change it); persisting state in PostgreSQL now
-(deferred: it belongs with the worker and the analyses tables in Phase 9).
+(deferred; background jobs later chose job-level retries instead of resumable graph state, ADR-028).
 
 ## ADR-025: LLM structured output, prompt isolation, grounded narrative and retry layering
-**Status:** Accepted · Phase 6
+**Status:** Accepted · implemented
 
-**Context.** Phase 6 lets a model route questions, write `AnalysisPlan`s and explain results.
+**Context.** A model routes questions, write `AnalysisPlan`s and explain results.
 Model output is untrusted in the same way as user input: it can be malformed, invented, or
 steered by text hidden in the data (prompt injection).
 
@@ -511,7 +516,7 @@ steered by text hidden in the data (prompt injection).
    (`from None`); prompts, completions, questions and keys are never logged; SDK/HTTP loggers
    are pinned to WARNING. Per-call `LLMCallRecord` (provider, model, prompt version, attempt,
    status, latency, `usage{input, output, total}`) goes to the state, the API response and the
-   logs, in the shape Langfuse uses (Phase 8 sends the same records as generations).
+   logs, in the shape Langfuse uses (tracing sends the same records as generations).
 9. **Provider specifics stay in providers.** No sampling parameters for Anthropic (current
    Claude models reject them; `LLM_TEMPERATURE` with `anthropic` fails at startup); effort is
    optional. OpenAI-compatible services get `max_tokens` and non-strict `json_schema` (or
@@ -525,15 +530,15 @@ brief requires not trusting generated text).
 
 *Limitations:* the grounding check is lexical and English-oriented (it cannot verify that a
 correct number is attributed to the right category); provider-side limits on schema complexity
-are only exercised by the opt-in real-provider smoke test; the synchronous endpoint holds the
-request for the whole LLM round trip until the Phase 9 worker.
+are only exercised by the opt-in real-provider smoke test; the synchronous endpoint held the
+request for the whole LLM round trip (resolved by background jobs, ADR-028).
 
 ## ADR-026: ML engine: allowlisted scikit-learn pipelines, isolated training, pickle-free artifacts
-**Status:** Accepted · Phase 7
+**Status:** Accepted · implemented
 
-**Context.** Phase 7 adds supervised learning (classification, regression) to a system whose
+**Context.** The ML engine adds supervised learning (classification, regression) to a system whose
 rule is "the LLM plans, deterministic code computes". Training is CPU- and memory-heavy and
-runs inside a synchronous API until the Phase 9 worker; model files are executable in the
+ran inside a synchronous API before background jobs (ADR-028); model files are executable in the
 wrong format; model output (the plan) is untrusted.
 
 **Decisions.**
@@ -564,13 +569,13 @@ wrong format; model output (the plan) is untrusted.
    trigger) holds owner, dataset version, feature schema, metrics, evaluation, MLflow run
    id and artifact hash; every read is owner-scoped; MLflow never decides access.
 8. **Same reporting path.** ML results become `ReportData(kind="ml")` with key metrics, so
-   the Phase 6 narrative writer, grounding check and fact-only fallback are reused (the
+   the LLM narrative writer, grounding check and fact-only fallback are reused (the
    check allows "predict..." wording for ML reports only).
 
 *Alternatives:* LLM-written training code (rejected: arbitrary code execution); AutoML /
 hyperparameter search (rejected for now: unbounded time, harder to explain); pickle or
 joblib artifacts (rejected: loading executes code); cross-validation (deferred: multiplies
-training time inside a synchronous request); Celery now (out of scope: Phase 9);
+training time inside a synchronous request); Celery at that point (added later, ADR-028);
 registering models in the MLflow registry (rejected: global names across tenants, ADR-011).
 
 *Consequences:* deterministic, reproducible runs (same data + plan + seed = same model,
@@ -580,7 +585,7 @@ training after startup pays the forkserver start (~5–10 s).
 ---
 
 ## ADR-027: Workflow tracing: provider-neutral interface, metadata only, never fatal
-**Status:** Accepted · Phase 8
+**Status:** Accepted · implemented
 
 *Context:* the LangGraph workflow, its LLM calls and its ML training need to be observable
 (what ran, how long, which model and prompt version, how many tokens, which attempt failed
@@ -595,7 +600,7 @@ request to fail, and without rewriting the graph.
    backend (e.g. plain OpenTelemetry) would be a second adapter.
 2. **Existing seams, not callbacks.** The workflow's `run` (one trace per `workflow_id`, the
    trace id derived from it), the existing node wrapper (node start/end through guarded
-   helpers in `agents/observation.py`) and an `LLMCallListener` on the Phase 6
+   helpers in `agents/observation.py`) and an `LLMCallListener` on the
    `LLMCallRecorder` (generations reuse `LLMCallRecord`). No LangChain/LangGraph callback
    handler, because those record node inputs and outputs.
 3. **Metadata only, by construction.** The interface types carry identifiers only; an
@@ -619,3 +624,77 @@ LLM call (rejected: loses the workflow structure and the repair story).
 *Consequences:* a trace shows the path, timings, attempts, token usage and failure reasons of a
 workflow and links to its MLflow run, but not what the model said; tracing adds a background
 exporter thread and at most `LANGFUSE_TIMEOUT_SECONDS` (plus SDK retries) at shutdown.
+
+---
+
+## ADR-028: Background jobs: durable state in PostgreSQL, Celery only executes
+**Status:** Accepted
+
+*Problem:* a question can take seconds to minutes (several LLM calls with repair, DuckDB
+queries, model training in a separate process). Running it inside the HTTP request ties up an
+API thread and the client connection, fails on client/proxy timeouts and loses the work when
+the API restarts.
+
+*Context:* the workflow (LangGraph), the engines and their limits already exist and must not be
+duplicated; Langfuse traces are keyed by the workflow id, MLflow runs are tagged with it; every
+resource is owner-scoped; Celery delivers at least once.
+
+*Decision:*
+
+1. **The job row is the source of truth.** A `jobs` table (migration 0005) holds identity,
+   owner, pinned dataset version, status, workflow id, task id, retry count, cancellation flag,
+   safe error code/message and references. The question and the outcome are JSON documents in
+   object storage; no content, prompt, result or credential is stored in the row.
+2. **Explicit state machine.** queued → running → succeeded/failed/cancelled, plus
+   queued → cancelled/failed and running → queued (retry). Every change is a conditional
+   UPDATE; a trigger enforces the same transitions, immutable ownership/identity and read-only
+   finished jobs.
+3. **Messages carry the job id only**, JSON-serialised. User input selects a closed `JobType`;
+   a fixed table maps it to one of two registered tasks.
+4. **Thin tasks, one runner.** The task parses the id and schedules retries; `JobRunner`
+   claims the job, runs the existing `AnalysisWorkflow` with owner-bound tools and the job's
+   workflow id, and records the outcome. Two small hooks in `WorkflowContext` (allowed routes
+   per job type, a stop check before each node) are the only graph changes.
+5. **Exactly-once effect on at-least-once delivery.** Only one conditional claim succeeds;
+   other deliveries exit. Retries reuse the workflow id; an attempt that reached training is
+   never retried; `ml_models.workflow_id` is unique.
+6. **Bounded retries of transient failures only** (provider unavailable/rate-limited/timed
+   out, storage or database briefly unreachable), with exponential backoff, at most
+   `CELERY_TASK_MAX_RETRIES`.
+7. **Enqueue after commit, off the request path, recovered by reconciliation.** The API
+   commits, responds 202 and publishes in a background task. PostgreSQL-backed reconciliation
+   (worker start, after each job, on API reads, CLI) publishes jobs that were never published,
+   fails jobs that never started (queue timeout) or outlived their hard limit or worker.
+8. **Threads pool; limits in the job layer.** Soft limit checked between nodes; hard limit
+   enforced on the job state by reconciliation (the late result is discarded).
+9. **Cooperative cancellation.** Queued: cancelled at once. Running: flagged, observed before
+   the next node; a success recorded after the flag becomes `cancelled`.
+10. **The synchronous workflow endpoint is removed.** `POST /datasets/{id}/jobs` is the only
+    way to run the workflow over HTTP; `AnalysisWorkflow.run` stays the service-level entry
+    point (tests, the runner).
+
+*Alternatives:* keeping the synchronous endpoint next to jobs (rejected: two competing
+execution paths); Celery's result backend as job state (rejected: not owner-scoped, expires,
+no state machine); `autoretry_for` on broad exceptions (rejected: retries permanent failures
+and multiplies SDK retries); a transactional outbox table plus a relay process (rejected as
+more moving parts: the job row already is the outbox, and reconciliation is the relay);
+Celery Beat for reconciliation (rejected: reads and worker events trigger it often enough, and
+a CLI covers idle systems); prefork pool with daemon-flag workarounds (rejected: private
+multiprocessing internals, verified to fail with the forkserver); publishing inside the request
+(rejected after measuring ~16 s request latency with the broker down); passing the question in
+the message (rejected: content in Redis and in broker logs); FastAPI `BackgroundTasks` for the
+work itself (rejected: in-process, lost on restart).
+
+*Consequences:* submission is fast and independent of broker health; a job is never left
+`queued` or `running` silently; duplicate delivery is harmless; one workflow id links the job,
+its Langfuse trace and its MLflow run. Costs: a worker process to run and monitor; results are
+read by polling; cancellation and the soft limit act only between nodes (each node is bounded on
+its own); the hard limit cannot kill a stuck thread, it only makes the job's state truthful;
+the worker needs `PYTHONPATH=/app` so training processes can import the application.
+
+*Failure/retry implications:* the total work per job is bounded by (1 + `CELERY_TASK_MAX_RETRIES`)
+× the workflow's own bounds (planning attempts, narrative regeneration, provider retries,
+query and training timeouts). A lost broker message is recovered from the database, a lost
+worker is detected at restart or at the hard limit, a lost database write is detected at the
+hard limit. Explicit-plan training (`POST /datasets/{id}/models`) remains synchronous and is
+bounded by `ML_TRAIN_TIMEOUT_SECONDS`.

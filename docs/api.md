@@ -1,12 +1,10 @@
 # API
 
-> **Status:** Contract design (Phase 0). Implemented so far: `/health`, `/ready` (Phase 1),
-> `/api/v1/auth/*` (Phase 2), `/api/v1/datasets/*` (Phase 3), the analytical engine's
-> `/api/v1/datasets/{id}/query` (Phase 4) and the agent workflow's
-> `/api/v1/datasets/{id}/workflow` (Phases 5–7) and the ML endpoints `/api/v1/datasets/{id}/models`
-> and `/api/v1/models/*` (Phase 7). Each endpoint lists its implementing phase.
-> Once the backend runs, the live, authoritative spec is at `/docs` (Swagger UI) and
-> `/openapi.json`.
+> **Status:** implemented: `/health`, `/ready`, `/api/v1/auth/*`, `/api/v1/datasets/*`, the
+> analytical engine (`/api/v1/datasets/{id}/query`), background jobs (`/api/v1/datasets/{id}/jobs`,
+> `/api/v1/jobs/*`) and the ML endpoints (`/api/v1/datasets/{id}/models`, `/api/v1/models/*`).
+> Endpoints marked *planned* in section 7 do not exist yet. The live, authoritative spec is at
+> `/docs` (Swagger UI) and `/openapi.json`.
 
 ## 1. Conventions
 
@@ -44,8 +42,8 @@ traces are never returned.
 | 403 | `FORBIDDEN` | authenticated but not allowed |
 | 403 | `USER_INACTIVE` | the account is disabled (login only reports this after a correct password) |
 | 400 | `BAD_REQUEST` | e.g. `name`/`description` sent together with `dataset_id` on upload |
-| 404 | `NOT_FOUND`, `DATASET_NOT_FOUND`, `DATASET_VERSION_NOT_FOUND`, `ANALYSIS_NOT_FOUND`, `MODEL_NOT_FOUND`, `REPORT_NOT_FOUND` | missing **or owned by another user** |
-| 409 | `EMAIL_ALREADY_REGISTERED`, `ANALYSIS_NOT_COMPLETED` | conflict with current state |
+| 404 | `NOT_FOUND`, `DATASET_NOT_FOUND`, `DATASET_VERSION_NOT_FOUND`, `JOB_NOT_FOUND`, `MODEL_NOT_FOUND` | missing **or owned by another user** |
+| 409 | `EMAIL_ALREADY_REGISTERED`, `JOB_NOT_FINISHED`, `JOB_NOT_CANCELLABLE` | conflict with current state |
 | 413 | `FILE_TOO_LARGE`, `PAYLOAD_TOO_LARGE` | upload over `MAX_UPLOAD_SIZE_MB`; any other body over 1 MiB |
 | 415 | `UNSUPPORTED_FILE_TYPE` | not CSV/XLSX |
 | 422 | `VALIDATION_ERROR`, `EMPTY_DATASET`, `MALFORMED_DATASET`, `DATASET_LIMIT_EXCEEDED` | body/file failed validation; too many rows/columns |
@@ -53,9 +51,9 @@ traces are never returned.
 | 422 | `RESULT_TOO_LARGE`, `QUERY_TIMEOUT`, `QUERY_RESOURCE_LIMIT`, `QUERY_EXECUTION_FAILED` | analysis limits exceeded, or a runtime failure such as overflow |
 | 429 | `RATE_LIMITED` | too many requests |
 | 500 | `INTERNAL_ERROR`, `DATASET_DATA_UNAVAILABLE` | unexpected; a version's stored Parquet is missing or unreadable. Details only in the logs, by `request_id` |
-| 503 | `SERVICE_UNAVAILABLE`, `STORAGE_UNAVAILABLE` | dependency down (readiness); object storage unreachable |
+| 503 | `SERVICE_UNAVAILABLE`, `STORAGE_UNAVAILABLE`, `JOB_QUEUE_UNAVAILABLE`, `ML_UNAVAILABLE`, `JOB_RESULT_UNAVAILABLE` | dependency down (readiness); object storage unreachable; no job queue / ML configured; a stored result unreadable |
 
-## 3. Authentication (Phase 2)
+## 3. Authentication
 
 1. `POST /api/v1/auth/register` with `{"email", "password"}`. The password must be 12–128 characters.
    Unknown fields are rejected (`422`), so a client cannot set `is_active`.
@@ -67,7 +65,7 @@ Access tokens are HS256 JWTs with the claims `sub` (user id), `type=access`, `ia
 `iss`, `aud` and `jti`. All claims are required and checked on every request. There is no refresh
 token in v1: the client logs in again after `expires_in` seconds (default 30 min, `JWT_ACCESS_TOKEN_EXPIRE_MINUTES`).
 
-**Authorization rule (all phases):** resources are scoped to their owner in the repository layer.
+**Authorization rule:** resources are scoped to their owner in the repository layer.
 Another user's resource returns `404`, exactly as if it did not exist.
 
 ```bash
@@ -78,7 +76,7 @@ TOKEN=$(curl -s -X POST localhost:8000/api/v1/auth/login -H 'Content-Type: appli
 curl localhost:8000/api/v1/auth/me -H "Authorization: Bearer $TOKEN"
 ```
 
-## 4. Datasets (Phase 3)
+## 4. Datasets
 
 `POST /api/v1/datasets/upload` (multipart/form-data):
 
@@ -99,37 +97,69 @@ curl -X POST localhost:8000/api/v1/datasets/upload -H "Authorization: Bearer $TO
 curl localhost:8000/api/v1/datasets -H "Authorization: Bearer $TOKEN"
 ```
 
-## 5. Analytical engine (Phase 4)
+## 5. Analytical engine
 
 `POST /api/v1/datasets/{dataset_id}/query` with body `{"version_id"?: "<uuid>", "plan": {...}}`
 runs a structured **AnalysisPlan** (no SQL is accepted) and returns
 `{columns, rows, row_count, truncated, row_limit, query: {sql, parameters}, execution}`.
 DSL reference, semantics, limits and examples: [analytics-engine.md](analytics-engine.md).
 
-## 6. Agent workflow (Phases 5–7)
+## 6. Background jobs
 
-`POST /api/v1/datasets/{dataset_id}/workflow` with `{"question": "...", "version_id"?: "<uuid>"}`
-runs the LangGraph workflow synchronously and returns
-`{workflow_id, status, intent, route, planner, planning_attempts, analysis_plan, validation,
-analysis_result, ml_plan, ml_result, ml_visualizations, visualization_spec, report_data,
-warnings, steps, llm_calls}`. An ML request ("predict churn") takes the `ml` route: `ml_plan`
-is the validated MLPlan, `ml_result` the training/evaluation result (same shape as
-`POST /datasets/{id}/models`), `ml_visualizations` the chart specs with their data, and
-`report_data.kind` is `"ml"`.
-`report_data.narrative` is the grounding-checked explanation (`source: llm | fact_only`), and
-`llm_calls` lists every LLM call's provider, model, prompt version, attempt, status, latency and
-token usage. With the default offline provider (`LLM_PROVIDER=fake`) only the registered example
-questions are understood (see [agents.md](agents.md#36-registered-demo-questions)); with a real
-provider any descriptive question about the dataset can be planned.
-Failures: `422` `UNSUPPORTED_REQUEST` / `INTENT_NOT_RECOGNIZED` / `INVALID_ANALYSIS_PLAN` /
-`PLANNING_ATTEMPTS_EXHAUSTED` / `LLM_MALFORMED_OUTPUT` / `LLM_REFUSED` / `PLAN_NOT_STRUCTURED` /
-`INVALID_REQUEST` / engine codes, with `details` = `{workflow_id, status, node, issues,
-analysis_plan, steps, llm_calls}`; `502`/`503`/`504` for LLM provider failures
-(`LLM_REQUEST_FAILED`, `LLM_UNAVAILABLE`, `LLM_RATE_LIMITED`, `LLM_AUTHENTICATION_FAILED`,
-`LLM_NOT_CONFIGURED`, `LLM_TIMEOUT`); ML route codes as in section 6b; `404` for missing or
-foreign datasets (no details); `500` exposes only the workflow id.
+A natural-language question is submitted as a **job** and answered by a worker running the
+LangGraph workflow ([jobs.md](jobs.md)). The request never runs the workflow.
 
-## 6b. ML models (Phase 7)
+`POST /api/v1/datasets/{dataset_id}/jobs` with
+`{"job_type": "analysis" | "ml", "question": "...", "version_id"?: "<uuid>"}` → **202** with the
+job and `Location: /api/v1/jobs/{id}`. The job type must match the question: intent routing
+still classifies it, and an `ml` question in an `analysis` job (or the reverse) fails with
+`JOB_TYPE_MISMATCH` before any data is read. The version is pinned at submission (latest if
+omitted). Submission errors: `404` dataset/version (or another user's), `422` body
+(`VALIDATION_ERROR`, unknown `job_type`, extra fields), `503` `JOB_QUEUE_UNAVAILABLE` (no broker
+configured), `ML_UNAVAILABLE` (an `ml` job without the LLM planner or MLflow),
+`STORAGE_UNAVAILABLE`.
+
+Job: `{id, job_type, status, dataset_id, dataset_version_id, workflow_id, retry_count,
+cancellation_requested, error_code, error_message, result_available, model_id, mlflow_run_id,
+created_at, started_at, completed_at}`. `status` is `queued`, `running`, `succeeded`,
+`failed` or `cancelled`.
+
+| Method | Path | Success | Notes |
+|---|---|---|---|
+| GET | `/api/v1/jobs` | 200 | own jobs, newest first; `status`, `dataset_id`, `limit`, `offset` |
+| GET | `/api/v1/jobs/{job_id}` | 200 | poll until `succeeded` / `failed` / `cancelled` |
+| POST | `/api/v1/jobs/{job_id}/cancel` | 200 / 202 | queued → cancelled (200); running → cancellation requested (202); finished → `409 JOB_NOT_CANCELLABLE` |
+| GET | `/api/v1/jobs/{job_id}/result` | 200 | `{job, outcome}`; `409 JOB_NOT_FINISHED` while queued/running; `503 JOB_RESULT_UNAVAILABLE` if the stored result is missing or corrupt |
+
+`outcome.result` (succeeded): `{workflow_id, status, intent, route, planner, planning_attempts,
+analysis_plan, validation, analysis_result, ml_plan, ml_result, ml_visualizations,
+visualization_spec, report_data, warnings, steps, llm_calls}`. An ML question takes the `ml`
+route: `ml_plan` is the validated MLPlan, `ml_result` the training/evaluation result (same shape
+as `POST /datasets/{id}/models`), `ml_visualizations` the chart specs with their data, and
+`report_data.kind` is `"ml"`. `report_data.narrative` is the grounding-checked explanation
+(`source: llm | fact_only`), and `llm_calls` lists every LLM call's provider, model, prompt
+version, attempt, status, latency and token usage. With the default offline provider
+(`LLM_PROVIDER=fake`) only the registered example questions are understood (see
+[agents.md](agents.md#36-registered-demo-questions)).
+
+`outcome.failure` (failed): `{workflow_id, status, kind, code, message, node, issues,
+analysis_plan, ml_plan, steps, llm_calls}` with the workflow's code: `UNSUPPORTED_REQUEST`,
+`INTENT_NOT_RECOGNIZED`, `INVALID_ANALYSIS_PLAN`, `PLANNING_ATTEMPTS_EXHAUSTED`,
+`LLM_MALFORMED_OUTPUT`, `LLM_REFUSED`, `JOB_TYPE_MISMATCH`, engine codes (`RESULT_TOO_LARGE`, ...),
+ML codes (section 6b), provider codes (`LLM_UNAVAILABLE`, `LLM_TIMEOUT`, ... after bounded
+retries), `JOB_TIMED_OUT`. Internal and not-found failures carry only code, message and
+workflow id. `outcome` is `null` when the workflow never ran; the job's `error_code` then says
+why: `JOB_CANCELLED`, `JOB_QUEUE_TIMEOUT`, `JOB_WORKER_LOST`, `JOB_TIMED_OUT`,
+`JOB_INPUT_UNAVAILABLE`, `JOB_RESULT_UNAVAILABLE`, `JOB_EXECUTION_FAILED`.
+
+```bash
+curl -X POST "$API/api/v1/datasets/$DATASET_ID/jobs" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"job_type": "analysis", "question": "total revenue by category"}'
+curl "$API/api/v1/jobs/$JOB_ID" -H "Authorization: Bearer $TOKEN"
+curl "$API/api/v1/jobs/$JOB_ID/result" -H "Authorization: Bearer $TOKEN"
+```
+
+## 6b. ML models
 
 Training takes an explicit **MLPlan** ([ml-pipeline.md](ml-pipeline.md#3-mlplan-ml-plan-v1)); no
 code, class names or hyperparameters are accepted.
@@ -162,44 +192,49 @@ target_column, model_family, predictions[{prediction, probabilities?}]}`.
 
 ## 7. Endpoints
 
-| Method | Path | Success | Description | Phase |
-|---|---|---|---|---|
-| GET | `/health` | 200 | liveness | 1 |
-| GET | `/ready` | 200 / 503 | readiness (DB, and later Redis/S3) | 1 |
-| POST | `/api/v1/auth/register` | 201 | create user `{email, password}` | 2 |
-| POST | `/api/v1/auth/login` | 200 | `{access_token, token_type, expires_in}` | 2 |
-| GET | `/api/v1/auth/me` | 200 | current user (supports the frontend) | 2 |
-| POST | `/api/v1/datasets/upload` | 201 | multipart `file`, optional `name`, `description`; `dataset_id` to add a new version | 3 |
-| GET | `/api/v1/datasets` | 200 | list own datasets | 3 |
-| GET | `/api/v1/datasets/{dataset_id}` | 200 | dataset + versions (newest first) + latest version detail | 3 |
-| GET | `/api/v1/datasets/{dataset_id}/versions/{version_id}` | 200 | one version: schema + profile | 3 |
-| DELETE | `/api/v1/datasets/{dataset_id}` | 204 | delete metadata and stored objects | 3 |
-| POST | `/api/v1/datasets/{dataset_id}/query` | 200 | run an AnalysisPlan on the latest (or given) version (engine only) | 4 |
-| POST | `/api/v1/datasets/{dataset_id}/workflow` | 200 | run the LangGraph workflow for a question (analysis or ML route, grounded narrative) | 5–7 |
-| POST | `/api/v1/datasets/{dataset_id}/models` | 201 | train and evaluate models from an MLPlan (synchronous until Phase 9) | 7 |
-| POST | `/api/v1/analyses` | **202** | `{dataset_id, dataset_version_id?, question}` → `{analysis_id, status: "queued"}` | 5 / 9 |
-| GET | `/api/v1/analyses` | 200 | history (filter by dataset, status) | 5 |
-| GET | `/api/v1/analyses/{analysis_id}` | 200 | analysis details + steps | 5 |
-| GET | `/api/v1/analyses/{analysis_id}/status` | 200 | `{status, current_step, error}` (cheap, for polling) | 5 |
-| GET | `/api/v1/analyses/{analysis_id}/result` | 200 / 409 | answer, tables, chart and report links | 5 |
-| GET | `/api/v1/models` | 200 | own trained models (`limit`, `offset`) | 7 |
-| GET | `/api/v1/models/{model_id}` | 200 | plan, feature schema, evaluation, MLflow run reference | 7 |
-| POST | `/api/v1/models/{model_id}/predictions` | 200 | deterministic inference with the verified artifact | 7 |
-| GET | `/api/v1/reports/{report_id}` | 200 | report content + artifact links | 5 |
-| GET | `/api/v1/artifacts/{artifact_id}/download` | 200 / 307 | stream or presigned redirect (supports the frontend) | 5 |
+| Method | Path | Success | Description |
+|---|---|---|---|
+| GET | `/health` | 200 | liveness |
+| GET | `/ready` | 200 / 503 | readiness (database, object storage) |
+| POST | `/api/v1/auth/register` | 201 | create user `{email, password}` |
+| POST | `/api/v1/auth/login` | 200 | `{access_token, token_type, expires_in}` |
+| GET | `/api/v1/auth/me` | 200 | current user |
+| POST | `/api/v1/datasets/upload` | 201 | multipart `file`, optional `name`, `description`; `dataset_id` to add a new version |
+| GET | `/api/v1/datasets` | 200 | list own datasets |
+| GET | `/api/v1/datasets/{dataset_id}` | 200 | dataset + versions (newest first) + latest version detail |
+| GET | `/api/v1/datasets/{dataset_id}/versions/{version_id}` | 200 | one version: schema + profile |
+| DELETE | `/api/v1/datasets/{dataset_id}` | 204 | delete metadata, stored objects and the dataset's jobs |
+| POST | `/api/v1/datasets/{dataset_id}/query` | 200 | run an AnalysisPlan on the latest (or given) version (engine only) |
+| POST | `/api/v1/datasets/{dataset_id}/jobs` | **202** | submit a question as an `analysis` or `ml` job |
+| GET | `/api/v1/jobs` | 200 | own jobs (`status`, `dataset_id`, `limit`, `offset`) |
+| GET | `/api/v1/jobs/{job_id}` | 200 | job status |
+| POST | `/api/v1/jobs/{job_id}/cancel` | 200 / 202 | cancel (queued: at once; running: at the next workflow step) |
+| GET | `/api/v1/jobs/{job_id}/result` | 200 / 409 | the workflow result or failure details |
+| POST | `/api/v1/datasets/{dataset_id}/models` | 201 | train and evaluate models from an MLPlan (synchronous, bounded by the training time limit) |
+| GET | `/api/v1/models` | 200 | own trained models (`limit`, `offset`) |
+| GET | `/api/v1/models/{model_id}` | 200 | plan, feature schema, evaluation, MLflow run reference |
+| POST | `/api/v1/models/{model_id}/predictions` | 200 | deterministic inference with the verified artifact |
+| GET | `/api/v1/reports/{report_id}` | 200 | *planned*: report content + artifact links |
+| GET | `/api/v1/artifacts/{artifact_id}/download` | 200 / 307 | *planned*: stream or presigned redirect (for the frontend) |
 
 The two "supports the frontend" endpoints are small additions to the brief's list. The UI
 needs them to show the current user and to display charts without exposing the bucket.
 
-## 8. Analysis status lifecycle
+## 8. Job status lifecycle
 
 ```mermaid
 stateDiagram-v2
-    [*] --> queued: POST /analyses
-    queued --> running: worker picks up
-    running --> completed: report persisted
-    running --> failed: non-retryable error / retries exhausted
-    running --> queued: transient failure, retry scheduled
-    completed --> [*]
+    [*] --> queued: POST /datasets/{id}/jobs
+    queued --> running: a worker claims it
+    queued --> cancelled: cancel
+    queued --> failed: never started (queue timeout)
+    running --> succeeded: result stored
+    running --> failed: permanent error / retries exhausted / time limit / lost worker
+    running --> cancelled: cancellation observed
+    running --> queued: transient failure, bounded retry
+    succeeded --> [*]
     failed --> [*]
+    cancelled --> [*]
 ```
+
+Details: [jobs.md](jobs.md#3-job-lifecycle-state-machine).

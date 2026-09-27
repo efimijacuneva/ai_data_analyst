@@ -26,7 +26,7 @@ from app.services.analysis.plan import AnalysisPlan
 from app.services.ml.plan import MLPlan
 from app.services.ml.validation import MLLimits
 
-ROUTER_PROMPT_VERSION = "router-v2"  # v2 (Phase 7): adds the "ml" intent
+ROUTER_PROMPT_VERSION = "router-v2"  # v2: adds the "ml" intent
 PLANNER_PROMPT_VERSION = "planner-v1"
 ML_PLANNER_PROMPT_VERSION = "ml-planner-v1"
 REPORT_PROMPT_VERSION = "report-v1"

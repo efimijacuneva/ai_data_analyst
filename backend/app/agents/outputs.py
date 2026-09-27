@@ -1,10 +1,10 @@
 """The only structures a language model may produce (all strict, all closed).
 
 * ``RouteDecision``   - an intent from a three-value allowlist (never a node name);
-* ``PlannerOutput``   - an ``AnalysisPlan`` (the Phase 4 DSL, no second format) or a
+* ``PlannerOutput``   - an ``AnalysisPlan`` (the engine's DSL, no second format) or a
                         reasoned refusal;
 * ``MLPlannerOutput`` - an ``MLPlan`` (allowlisted task, columns, model-family enums;
-                        Phase 7) or a reasoned refusal;
+                        route) or a reasoned refusal;
 * ``NarrativeOutput`` - short report prose, grounding-checked before use.
 
 None of them has a field for SQL, code, a user/dataset id, a storage key, a path or

@@ -1,4 +1,4 @@
-"""Architecture rules for the ML engine (Phase 7).
+"""Architecture rules for the ML engine.
 
 LLM = intent + constrained MLPlan + explanation of facts.
 Deterministic code = data preparation, training, evaluation, inference.

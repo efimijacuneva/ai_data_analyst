@@ -49,7 +49,7 @@ NASTY = [
     "a" * 128,
     "Ünïcödé",
 ]
-# Any text; NUL and surrogates excluded (Phase 3 upload validation rejects them).
+# Any text; NUL and surrogates excluded (upload validation rejects them).
 SURROGATES: tuple[Literal["Cs"]] = ("Cs",)
 CHARACTERS = st.characters(exclude_categories=SURROGATES, exclude_characters="\x00")
 TEXT = st.text(alphabet=CHARACTERS, max_size=30)

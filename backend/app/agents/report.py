@@ -2,8 +2,8 @@
 
 Everything except ``narrative`` is computed deterministically: from the plan and the
 engine's result (``kind="analysis"``), or from the ML engine's evaluation
-(``kind="ml"``, Phase 7: task, selected model, metrics, baseline, warnings). The
-narrative (Phase 6) is written from these facts only - by the LLM report writer, whose
+(``kind="ml"``: task, selected model, metrics, baseline, warnings). The
+narrative is written from these facts only - by the LLM report writer, whose
 text must pass the grounding check (grounding.py), or by the deterministic fact-only
 writer - and says which of the two produced it.
 """
@@ -230,7 +230,7 @@ def _label(plan: AnalysisPlan, alias: str) -> str:
     return f"{aggregation.function.replace('_', ' ')} of {what}"[:300]
 
 
-# --- ML reports (Phase 7) -------------------------------------------------------------------
+# --- ML reports ----------------------------------------------------------------------------
 
 
 def build_ml_report_data(

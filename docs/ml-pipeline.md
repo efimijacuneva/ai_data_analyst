@@ -1,6 +1,6 @@
 # ML Pipeline
 
-> **Status:** Implemented in Phase 7. Code: `backend/app/services/ml/` (engine),
+> **Status:** implemented. Code: `backend/app/services/ml/` (engine),
 > `backend/app/agents/ml_planner.py` (LLM planning), `backend/app/api/routes/models.py`
 > (API). Decisions: ADR-011 (MLflow), ADR-026 (ML architecture).
 
@@ -15,7 +15,7 @@
 | Training and evaluation | `training.py`: allowlisted scikit-learn pipelines, seeded split, metric-based selection | the LLM executing anything |
 | Tracking | MLflow (runs, params, metrics, model artifact) | secrets, prompts or dataset rows in MLflow |
 | Inference | `MLService.predict` with the hash-verified, pickle-free artifact | the LLM running predictions |
-| Explaining | grounded narrative (the Phase 6 report writer and grounding check) | invented metrics or causal claims |
+| Explaining | grounded narrative (the LLM report writer and grounding check) | invented metrics or causal claims |
 
 ```text
 MLPlan (enums + column names) -> schema validation -> preparation -> split -> Pipeline(preprocess -> model)
@@ -178,7 +178,7 @@ dataset rows (no input example). Any client failure becomes `503 ML_TRACKING_UNA
 and no model row is stored.
 
 **MLflow vs Langfuse:** MLflow records the *ML lifecycle* (parameters, metrics, model
-artifacts, lineage to data versions); Langfuse (Phase 8) records *LLM/agent behaviour*
+artifacts, lineage to data versions); Langfuse records *LLM/agent behaviour*
 (nodes, generations, tokens, latency, retries; metadata only, never prompts or completions).
 A training run appears in both: the trace carries `mlflow_run_id` and the run carries
 `ada.workflow_id` ([observability.md](observability.md#mlflow--langfuse)); neither replaces
@@ -220,8 +220,10 @@ the other.
 Training runs in a separate process forked from a `forkserver` that preloads the training
 module (no inherited threads or connections; native libraries are loaded before the memory
 limit applies). The child has no network, database or storage access and reports failures
-as codes, never tracebacks. The endpoint is still **synchronous**: Phase 9 moves training
-to a Celery worker with the same limits.
+as codes, never tracebacks. Questions that train (`ml` jobs) run in a Celery worker with the
+same runner and limits ([jobs.md](jobs.md)); the worker image puts `/app` on `PYTHONPATH` so
+the training process can import the application. `POST /datasets/{id}/models` (an explicit
+MLPlan) still trains synchronously in the request, bounded by the same limits.
 
 ## 10. Limitations
 
@@ -233,4 +235,4 @@ to a Celery worker with the same limits.
 - Feature importance is permutation-based on the validation split: associative, not causal.
 - MLflow runs are not deleted when a dataset is deleted (the app row cascades; MLflow
   cleanup is a later hardening task). The local MLflow server has no authentication and is
-  bound to localhost (Phase 12 hardens it for AWS).
+  bound to localhost (a cloud deployment must add authentication).

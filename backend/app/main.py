@@ -12,7 +12,6 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.agents.demo import demo_responder
 from app.api.router import api_v1_router
 from app.api.routes import health
 from app.api.routes.datasets import UPLOAD_PATH
@@ -25,14 +24,13 @@ from app.core.middleware import (
     RequestContextMiddleware,
 )
 from app.db.database import Database
-from app.llm.base import LLMProvider
-from app.llm.factory import build_llm_provider
-from app.observability.base import Tracer
-from app.observability.factory import build_tracer
 from app.schemas.errors import ErrorResponse
+from app.services.jobs import JobQueue
 from app.services.ml.tracking import ExperimentTracker, build_tracker
 from app.services.storage.base import ObjectStorage
 from app.services.storage.s3 import S3ObjectStorage
+from app.workers.celery_app import build_celery_app
+from app.workers.queue import CeleryJobQueue
 
 logger = logging.getLogger(__name__)
 
@@ -57,25 +55,22 @@ def create_app(
     settings: Settings | None = None,
     database: Database | None = None,
     storage: ObjectStorage | None = None,
-    llm_provider: LLMProvider | None = None,
     ml_tracker: ExperimentTracker | None = None,
-    tracer: Tracer | None = None,
+    job_queue: JobQueue | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level, settings.log_format)
     db = database or Database.from_settings(settings)
     object_storage = storage or S3ObjectStorage.from_settings(settings)
-    # One provider (and HTTP connection pool) per process. Building it makes no network
-    # call; the fake provider needs no key, so a key-less start always works.
-    if llm_provider is None and settings.agent_planner == "llm":
-        llm_provider = build_llm_provider(settings, fake_responder=demo_responder)
     # One MLflow client per process; creating it makes no network call. Unset
     # MLFLOW_TRACKING_URI = ML endpoints answer 503 ML_TRACKING_NOT_CONFIGURED.
     if ml_tracker is None:
         ml_tracker = build_tracker(settings)
-    # LLM/agent tracing (Langfuse, Phase 8): no-op unless enabled and configured; never
-    # a reason for the application to fail to start.
-    workflow_tracer = tracer or build_tracer(settings)
+    # Background jobs: the API only publishes (job id only); workflows, LLM calls and
+    # tracing run in the worker (app/workers), so the API needs no LLM key. Creating the
+    # Celery app makes no network call; without CELERY_BROKER_URL, submission answers 503.
+    if job_queue is None and settings.celery_broker_url is not None:
+        job_queue = CeleryJobQueue(build_celery_app(settings))
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -84,21 +79,11 @@ def create_app(
             extra={
                 "environment": settings.app_env,
                 "version": settings.app_version,
-                "agent_planner": settings.agent_planner,
-                "llm_provider": llm_provider.name if llm_provider else None,
-                "llm_model": llm_provider.model if llm_provider else None,
                 "ml_tracking": "mlflow" if ml_tracker is not None else "disabled",
-                "observability": workflow_tracer.name,
+                "job_queue": "celery" if job_queue is not None else "disabled",
             },
         )
         yield
-        try:
-            workflow_tracer.shutdown()  # flushes queued spans (bounded by its timeout)
-        except Exception as exc:  # observability must never break shutdown either
-            logger.warning(
-                "observability_error",
-                extra={"operation": "shutdown", "error_type": type(exc).__name__},
-            )
         db.dispose()
         logger.info("application_shutdown")
 
@@ -112,9 +97,8 @@ def create_app(
     app.state.settings = settings
     app.state.database = db
     app.state.storage = object_storage
-    app.state.llm_provider = llm_provider
     app.state.ml_tracker = ml_tracker
-    app.state.tracer = workflow_tracer
+    app.state.job_queue = job_queue
 
     register_exception_handlers(app)
 

@@ -15,7 +15,7 @@ Deliberate data-quality issues exercise profiling: ~1% missing `region` and ~0.5
 `discount` in sales, ~3% missing `age_band`, empty `total_charges` for new subscribers
 (tenure 0), and 10 duplicate rows in sales.
 
-What the profiler reports on upload (verified in the Phase 3 smoke test): `sales` has 10
+What the profiler reports on upload (verified by the dataset smoke test): `sales` has 10
 duplicate rows, ID column `order_id`, date column `order_date`; `customers` has ID
 `customer_id`, date `signup_date`; `churn` has ID `subscriber_id` and targets `churned` (by name),
 then `has_streaming` (binary).

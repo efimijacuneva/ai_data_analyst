@@ -1,4 +1,4 @@
-"""Phase 4 smoke test for the analytical engine, against a running local stack.
+"""Smoke test for the analytical engine, against a running local stack.
 
 Standard library only (Python 3.10+), so it runs on the host without installing
 anything:

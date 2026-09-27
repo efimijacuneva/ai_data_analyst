@@ -12,7 +12,8 @@ starts without the API's threads or connections and with scikit-learn already lo
 (the memory limit must be applied *after* native libraries are mapped). Parent and
 child exchange only our own objects over a private pipe; the child never touches the
 network, the database or storage, and it reports failures as error codes, never
-tracebacks. Phase 9 moves this work to a Celery worker with the same limits.
+tracebacks. The same runner is used inside the Celery worker (ml jobs), with the same
+limits; the worker's image puts /app on PYTHONPATH so the child can import app.*.
 """
 
 import logging

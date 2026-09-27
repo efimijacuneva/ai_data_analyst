@@ -1,9 +1,9 @@
 # Data Pipeline
 
 > **Status:** Upload, validation, storage, Parquet normalisation and profiling are
-> **implemented** (Phase 3). Safe analytical execution (section 7) is implemented in Phase 4.
-> Profiling runs synchronously inside the upload request until the Celery worker arrives
-> in Phase 9.
+> **implemented**, as is safe analytical execution (section 7).
+> Profiling runs synchronously inside the upload request (bounded by the size, row and
+> column limits); questions about the data run as background jobs ([jobs.md](jobs.md)).
 
 ## 1. Upload flow
 
@@ -72,7 +72,7 @@ type only.
 | Columns | names trimmed, whitespace collapsed, control characters removed, max 128 chars; blank names become `column_N`; duplicates (case-insensitive) become `name_2`, `name_3`. The original header is kept as `source_name` | same |
 | All-empty column | stored as `string` (not Arrow `null`) for downstream tools | same |
 
-The Parquet file (zstd) is the single source for DuckDB (Phase 4), profiling and ML (Phase 7).
+The Parquet file (zstd) is the single source for DuckDB, profiling and ML.
 The original upload is kept byte-for-byte for audit and reproducibility.
 
 ## 4. Storage layout (S3 / SeaweedFS locally)
@@ -82,8 +82,8 @@ s3://{bucket}/
 └── datasets/{dataset_id}/versions/{version_id}/
     ├── original/source.{csv|xlsx}    # exact uploaded bytes (sha256 stored in PostgreSQL)
     └── data.parquet                  # normalised, typed copy
-# added in later phases: artifacts/{analysis_id}/, visualizations/{analysis_id}/,
-#                         reports/{analysis_id}/, models/{model_id}/
+    └── jobs/{job_id}/request.json, result.json   # background job question and outcome
+# model artifacts are stored by MLflow under mlflow/ in the same bucket
 ```
 
 - Keys are built **only** from server-generated UUIDs and a fixed extension enum
@@ -104,8 +104,8 @@ Each upload creates a new `dataset_versions` row (`version_number` 1, 2, …, un
 assigned under a `SELECT … FOR UPDATE` lock on the dataset row). A PostgreSQL `BEFORE UPDATE`
 trigger (migration `0003`) rejects any change to a version's identity, file, keys, shape or
 schema. Only the profiling fields (`profiling_status`, `profile`, `profiling_error`,
-`profiled_at`) may change, so a future worker can re-profile. Analyses and models (later
-phases) therefore always refer to exactly the data they were computed from.
+`profiled_at`) may change, so a background job could re-profile. Jobs and models
+therefore always refer to exactly the data they were computed from.
 
 ## 6. Profiling
 
@@ -134,7 +134,7 @@ a generic message.
 
 ## 7. Safe analytical execution
 
-Implemented in Phase 4: see [analytics-engine.md](analytics-engine.md). In short, a plan is
+Implemented: see [analytics-engine.md](analytics-engine.md). In short, a plan is
 compiled against `column_schema` into one parameterised `SELECT`. Only the referenced columns of
 the version's Parquet copy are loaded into a registered Arrow table, and the query runs in a fresh
 in-memory DuckDB with no file, network or extension access, locked configuration, and memory,

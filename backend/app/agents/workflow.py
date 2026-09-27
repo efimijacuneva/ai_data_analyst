@@ -1,4 +1,5 @@
-"""AnalysisWorkflow: runs the graph for one authenticated request.
+"""AnalysisWorkflow: runs the graph for one owner-bound request (in production, one
+background job executed by the worker; see app/workers/runner.py).
 
 Wiring (who gets which dependency) lives here, not in the nodes:
 
@@ -20,11 +21,11 @@ from app.agents.demo import demo_responder
 from app.agents.graph import RECURSION_LIMIT, CompiledWorkflow, default_graph
 from app.agents.ml_planner import LLMMLPlanner, MLPlanner
 from app.agents.narrative import FactOnlyReportWriter, LLMReportWriter, ReportWriter
-from app.agents.nodes import WorkflowContext
+from app.agents.nodes import ALL_ROUTES, StopCheck, WorkflowContext, _never_stop
 from app.agents.observation import fail_trace, finish_trace, start_trace
 from app.agents.planner import LLMPlanner, Planner, demo_planner
 from app.agents.routing import IntentRouter, LLMIntentRouter, StaticIntentRouter
-from app.agents.state import WorkflowState
+from app.agents.state import Route, WorkflowState
 from app.agents.tools import (
     EngineAnalysisExecutionTool,
     ServiceDatasetContextTool,
@@ -104,6 +105,8 @@ def create_workflow_context(
     provider: LLMProvider | None = None,
     ml_tracker: ExperimentTracker | None = None,
     tracer: Tracer = NOOP_TRACER,
+    allowed_routes: frozenset[Route] = ALL_ROUTES,
+    stop_check: StopCheck = _never_stop,
 ) -> WorkflowContext:
     def schema_validator(
         plan: AnalysisPlan, column_schema: list[dict[str, str]]
@@ -130,6 +133,8 @@ def create_workflow_context(
         ),
         ml_limits=MLLimits.from_settings(settings),
         tracer=tracer,
+        allowed_routes=allowed_routes,
+        stop_check=stop_check,
     )
 
 
@@ -146,10 +151,14 @@ class AnalysisWorkflow:
         question: str,
         version_id: uuid.UUID | None = None,
         request_id: str | None = None,
+        workflow_id: uuid.UUID | None = None,
+        job_id: uuid.UUID | None = None,
     ) -> WorkflowState:
+        """``workflow_id``: a background job passes its own, so every attempt of one job is
+        the same logical workflow (one Langfuse trace id, one MLflow ``ada.workflow_id``)."""
         # Built and validated here: the graph never receives an unvalidated dict.
         initial = WorkflowState(
-            workflow_id=uuid.uuid4(),
+            workflow_id=workflow_id or uuid.uuid4(),
             request_id=request_id,
             user_id=owner_id,
             dataset_id=dataset_id,
@@ -167,6 +176,7 @@ class AnalysisWorkflow:
                 dataset_id=dataset_id,
                 requested_version_id=version_id,
                 request_id=request_id,
+                job_id=job_id,
             ),
         )
         context = dataclasses.replace(self._context, trace=trace)

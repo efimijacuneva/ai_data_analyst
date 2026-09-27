@@ -10,7 +10,7 @@ Security model (ADR-007, ADR-023):
     this module, selected by enum members. Nothing in a plan is copied into SQL except
     through ``quote_identifier`` or a parameter.
   * Every problem found is reported (not just the first), with a stable code and a
-    JSON path, so a planner (Phase 5) can repair its plan in one round trip.
+    JSON path, so a planner can repair its plan in one round trip.
 """
 
 import datetime as dt

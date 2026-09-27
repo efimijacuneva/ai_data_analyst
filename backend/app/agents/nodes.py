@@ -2,15 +2,18 @@
 
 Four nodes use a language model, always through a protocol from ``WorkflowContext``
 (never a concrete provider): the orchestrator (``IntentRouter``), the analysis planner
-(``Planner``), the ML planner (``MLPlanner``, Phase 7) and the report narrative
+(``Planner``), the ML planner (``MLPlanner``) and the report narrative
 (``ReportWriter``). Everything else is deterministic. Nodes never touch SQL, DuckDB,
 Parquet, scikit-learn, MLflow or storage: they use the typed, owner-bound tools in
 ``WorkflowContext`` (see tools.py).
 
 Every node runs inside ``_node`` which records a StepRecord and the node's LLM call
-records, logs safe metadata only, reports start/end to the workflow trace (Phase 8,
-metadata only, failures swallowed), and turns unexpected exceptions into a structured
-internal error, so the graph can always route to a well-defined terminal state.
+records, logs safe metadata only, reports start/end to the workflow trace (metadata only,
+failures swallowed), and turns unexpected exceptions into a structured internal error,
+so the graph can always route to a well-defined terminal state. Before each node it also
+asks the context whether the run must stop (a background job that was cancelled or ran
+past its deadline): the node body is then skipped and the graph ends through
+handle_failure. Nothing is interrupted mid-node.
 """
 
 import logging
@@ -80,6 +83,24 @@ DEFAULT_ML_LIMITS = MLLimits(max_features=50, max_candidates=3, max_categories=5
 
 
 @dataclass(frozen=True)
+class WorkflowInterruption:
+    """Why a run must stop at the next node boundary (set by the job runner)."""
+
+    code: str  # JOB_CANCELLED, JOB_TIMED_OUT
+    message: str
+
+
+StopCheck = Callable[[], WorkflowInterruption | None]
+ALL_ROUTES: frozenset[Route] = frozenset({"analysis", "ml"})
+# Terminal nodes always run, so a stopped workflow still reaches a defined end state.
+TERMINAL_NODES = frozenset({"complete", "handle_failure"})
+
+
+def _never_stop() -> WorkflowInterruption | None:
+    return None
+
+
+@dataclass(frozen=True)
 class WorkflowContext:
     """Per-request dependencies (LangGraph runtime context). Tools are owner-bound."""
 
@@ -89,11 +110,11 @@ class WorkflowContext:
     validate_plan: PlanValidator
     max_planning_attempts: int = 1
     router: IntentRouter = field(default_factory=StaticIntentRouter)
-    # ML route (Phase 7). Without them the route fails with ML_UNAVAILABLE.
+    # ML route. Without them the route fails with ML_UNAVAILABLE.
     ml_planner: MLPlanner | None = None
     ml_training_tool: MLTrainingTool | None = None
     ml_limits: MLLimits = DEFAULT_ML_LIMITS
-    # Observability (Phase 8): the process tracer, and this run's trace (set by
+    # Observability: the process tracer, and this run's trace (set by
     # AnalysisWorkflow.run). Both default to no-ops.
     tracer: Tracer = NOOP_TRACER
     trace: WorkflowTrace = NOOP_TRACE
@@ -101,6 +122,10 @@ class WorkflowContext:
     # Shared with the LLM components above; drained into the state after every node.
     llm_calls: LLMCallRecorder = field(default_factory=LLMCallRecorder)
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
+    # Background jobs: the routes the submitted job type allows (an analysis job can never
+    # start ML training), and the cancellation/deadline check run before every node.
+    allowed_routes: frozenset[Route] = ALL_ROUTES
+    stop_check: StopCheck = _never_stop
 
 
 # --- node wrapper -------------------------------------------------------------------------
@@ -122,8 +147,13 @@ def _node(name: str) -> Callable[[NodeBody], GraphNode]:
         def run(state: WorkflowState, *, runtime: Runtime[WorkflowContext]) -> Update:
             started = time.perf_counter()
             observe_node_start(runtime.context.trace, name, state)
+            interruption = None if name in TERMINAL_NODES else _interruption(runtime.context)
             try:
-                update = body(state, runtime.context)
+                update = (
+                    _interrupted(name, state, interruption)
+                    if interruption is not None
+                    else body(state, runtime.context)
+                )
             except Exception as exc:  # the graph must always reach a defined end state
                 logger.error(
                     "workflow_node_failed",
@@ -170,6 +200,26 @@ def _node(name: str) -> Callable[[NodeBody], GraphNode]:
     return decorate
 
 
+def _interruption(context: WorkflowContext) -> WorkflowInterruption | None:
+    try:
+        return context.stop_check()
+    except Exception as exc:  # a broken check must not stop (or crash) the workflow
+        logger.warning("workflow_stop_check_failed", extra={"error_type": type(exc).__name__})
+        return None
+
+
+def _interrupted(name: str, state: WorkflowState, interruption: WorkflowInterruption) -> Update:
+    """Skip the node body. The first skipped node records the error; later ones (on an
+    unconditional edge) only keep it, so the graph reaches handle_failure."""
+    logger.info(
+        "workflow_interrupted",
+        extra={"workflow_id": str(state.workflow_id), "node": name, "code": interruption.code},
+    )
+    if state.fatal_error is not None:
+        return {"fatal_error": state.fatal_error}
+    return _fail(name, "interrupted", interruption.code, interruption.message, 409)
+
+
 def _fail(
     node: str,
     kind: ErrorKind,
@@ -213,11 +263,16 @@ def _issue_models(issues: Iterable[dict[str, str]]) -> list[PlanIssueModel]:
 # Intent -> route. The graph owns this table: a model can only pick an intent from the
 # RouteDecision allowlist, and an intent without a route here fails closed.
 ROUTES: dict[str, Route] = {"analysis": "analysis", "ml": "ml"}
+JOB_TYPE_MISMATCH_CODE = "JOB_TYPE_MISMATCH"
+JOB_TYPE_MISMATCH_MESSAGE = (
+    "The question does not match the submitted job type (analysis questions need an "
+    "analysis job, predictive questions an ml job)."
+)
 
 
 @_node("orchestrator")
 def orchestrator(state: WorkflowState, context: WorkflowContext) -> Update:
-    """Check the request and choose the workflow path (LLM intent routing, Phase 6)."""
+    """Check the request and choose the workflow path (LLM intent routing)."""
     if not state.user_question.strip():
         return _fail("orchestrator", "request", "INVALID_REQUEST", "The question is empty.", 422)
     try:
@@ -246,6 +301,25 @@ def orchestrator(state: WorkflowState, context: WorkflowContext) -> Update:
                 UnsupportedRequestError.message,
                 422,
                 [unsupported],
+            ),
+        }
+    if route not in context.allowed_routes:
+        # The router still classifies (and fails closed); the submitted job type only
+        # narrows which route may run. A mismatch is the user's to fix, never a fallback.
+        mismatch = PlanIssueModel(
+            path="job_type",
+            code="route_not_allowed",
+            message=f"The question was classified as {route}, which this job type does not run.",
+        )
+        return {
+            "intent": decision.intent,
+            **_fail(
+                "orchestrator",
+                "request",
+                JOB_TYPE_MISMATCH_CODE,
+                JOB_TYPE_MISMATCH_MESSAGE,
+                422,
+                [mismatch],
             ),
         }
     return {"intent": decision.intent, "route": route}
@@ -422,7 +496,7 @@ def analysis_validator(state: WorkflowState, context: WorkflowContext) -> Update
 
 @_node("analysis_executor")
 def analysis_executor(state: WorkflowState, context: WorkflowContext) -> Update:
-    """Run the validated plan through the Phase 4 AnalysisEngine (the only data access)."""
+    """Run the validated plan through the AnalysisEngine (the only data access)."""
     validation = state.validation_result
     if (
         validation is None
@@ -450,7 +524,7 @@ def analysis_executor(state: WorkflowState, context: WorkflowContext) -> Update:
     return {"analysis_result": result, "warnings": warnings}
 
 
-# --- 5b. ML route (Phase 7): plan -> validate -> train ------------------------------------
+# --- 5b. ML route: plan -> validate -> train --------------------------------------------
 
 ML_UNAVAILABLE_MESSAGE = "The ML workflow is not configured on this server."
 
@@ -685,6 +759,7 @@ _FAILURE_STATUS = {
     "execution": "execution_failed",
     "visualization": "failed",
     "report": "failed",
+    "interrupted": "failed",
     "internal": "failed",
 }
 

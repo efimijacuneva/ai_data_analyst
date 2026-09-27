@@ -1,7 +1,7 @@
 # Testing Strategy
 
-> **Status:** Harness in place since Phase 1 and growing every phase.
-> Test counts per phase are recorded in [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md).
+> **Status:** the harness covers every implemented component; current counts are in
+> section 4 and [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md).
 
 ## 1. Principles
 
@@ -20,13 +20,14 @@
 | Layer | Location | Needs | Examples |
 |---|---|---|---|
 | Unit | `backend/tests/unit/` | nothing | plan validation, SQL compiler, profiling stats, target detection, grounding check, config parsing, password hashing |
-| Integration | `backend/tests/integration/` | Postgres, S3 emulator, Redis | repositories + migrations, upload to storage, DuckDB execution on Parquet, MLflow logging, Celery task with eager + real broker |
+| Integration | `backend/tests/integration/` | Postgres, S3 emulator | repositories + migrations, the jobs state machine and trigger, concurrent claims, the job runner and reconciliation, upload to storage |
 | API | `backend/tests/api/` | Postgres (via the app) | HTTP contracts, status codes, error format, auth failures, cross-user authorization (404) |
 | Agent / LLM | `backend/tests/unit/test_agent_*.py`, `test_llm_*.py`, `test_grounding.py` | fake LLM provider, mocked HTTP transport | intent routing, planning and bounded repair, provider errors, structured-output parsing, schema derivation, grounding and fallback, prompt injection, architecture invariants |
 | Observability | `backend/tests/unit/test_observability_*.py`, `backend/tests/api/test_observability_api.py` | the real Langfuse SDK exporting into memory; a local stand-in HTTP server for failures | trace structure, node and LLM observations, retries, MLflow link, privacy of the exported payload, failure isolation, architecture rules |
+| Background jobs | `backend/tests/unit/test_job_*.py`, `test_agent_job_hooks.py`, `backend/tests/integration/test_job*.py`, `backend/tests/api/test_jobs_api.py` | Postgres + S3 emulator (or in-memory storage); kombu's in-memory broker; no Redis | state machine, owner scoping, claims under concurrency, duplicate delivery, retries, cancellation, time limits, recovery, task payloads, architecture rules |
 | ML | `backend/tests/unit/test_ml_*.py`, `test_agent_ml.py`, `backend/tests/api/test_ml_models.py` | nothing / Postgres + S3 emulator; MLflow via a temporary SQLite store or an in-memory fake | plan validation, preparation rules, deterministic training, no leakage (preprocessing fitted on train only), metrics, isolation limits, MLflow run/params/metrics/tags/artifacts, pickle-free loading, ownership |
 | Frontend | `frontend/` | Node (in Docker) | typecheck, build, key component tests |
-| E2E smoke | `scripts/` | full compose stack | Scenarios A/B/C from the README |
+| E2E smoke | `scripts/smoke_*.py` | full compose stack (api, worker, redis, mlflow) | analysis and ML jobs end to end, queueing, cancellation, cross-user denial |
 
 Required scenarios (from the project brief): successful upload, invalid file, empty dataset,
 malformed data, missing values, duplicate rows, analytical question, missing dataset,
@@ -66,8 +67,65 @@ make check         # lint + typecheck + tests
 These run `docker compose run --rm api pytest --cov` inside the dev image. `TEST_DATABASE_URL`
 is injected by Compose.
 
-Current suite (Phase 8): **1224 tests** (unit 1023, API 169, integration 32), 99.0% branch
-coverage. Phase 8 added 96, none needing a Langfuse server or the internet: they use the
+Current suite: **1413 tests** (unit 1106, API 206, integration 101), 99% branch coverage.
+
+**Background jobs** added 189 tests (170 in new files; the rest are extended parametrised
+cases and architecture tests that now cover the new modules). None needs Redis: Celery is
+exercised on kombu's in-memory broker, and API tests replace the broker and worker with an
+inline queue that runs each job through the **real** `JobRunner` right after submission
+(`tests/job_fakes.py`), so the full path API → job row → runner → workflow → outcome is tested.
+
+- `test_jobs_repository.py` (26, Postgres): creation and ownership, the full happy path with
+  every timestamp, **eight concurrent workers claiming one job (exactly one wins)**, a cancel
+  request racing a success (never reported as success), release for retry and re-claim,
+  conditional updates in the wrong state, the transition table, the trigger refusing invalid
+  transitions and changes to owner/workflow/type/version/creation time, immutable finished
+  jobs, check constraints, unique workflow ids, cascade on dataset deletion, one model per
+  workflow.
+- `test_job_runner.py` (23, Postgres + S3): an analysis and an ML job end to end (MLflow tag
+  and model reference), **duplicate and concurrent redelivery (one workflow, one MLflow
+  run)**, wrong task / unknown job, a transient provider failure retried with the same
+  workflow id and one Langfuse trace, bounded retries, permanent failures not retried, no
+  retry after training, storage and database outages, missing input, crashes outside the
+  graph, unstorable results, the job type restricting the route, cancellation while queued
+  and while running, the soft time limit, late results discarded, failed state writes, lost
+  retry messages.
+- `test_job_edges.py` (12): races with cancellation and reconciliation, storage failures while
+  storing failure details, deleted job rows mid-run, explicit/missing versions, shutdown
+  with a failing tracer, broker configuration.
+- `test_jobs_reconcile.py` (8): the sweep (timed out, expired, republished, untouched jobs),
+  no broker, a restarted worker failing its lost jobs, the worker start/shutdown hooks, the
+  reconcile command, the Celery entrypoint.
+- `test_jobs_api.py` (34, HTTP): fast submission without running anything, the pinned version,
+  ML job availability, queue not configured, strict bodies (no task names, owner or workflow
+  ids), authentication, 404s creating nothing, storage down at submission, compensation of a
+  failed insert, **a broker outage leaving a durable job that a later read publishes**, queue
+  timeout and hard-limit recovery on read, listing filters and pagination, results before and
+  after completion, a lost result document, cancellation (queued, running, finished,
+  idempotent), **cross-user isolation for every endpoint**, dataset deletion, no question or
+  secret in responses, logs or rows, publishing after the response.
+- `test_job_tasks.py` (25): Celery configuration (JSON only, acks late, prefetch 1, threads
+  pool, no result backend, one exchange per queue), **the raw message on the wire is the job
+  id only and reaches one queue**, an unreachable broker fails fast without leaking the URL,
+  the task wrapper (delivery metadata, malformed payloads, retries, bounded infrastructure
+  retries, unpublishable retries, failing reconciliation), exactly two registered tasks.
+- `test_job_architecture.py` (28): the API never imports workflow/worker code, only the queue
+  publishes, only the tasks module registers tasks, tasks hold no business logic, the runner
+  reaches analysis/ML only through the workflow, no dynamic dispatch in the worker, user
+  input is a closed enum, the payload is the job id, no content columns, no internal
+  references in the API, `PYTHONPATH` for training processes.
+- `test_agent_job_hooks.py` (14): the stop check before the first node and mid-run (recorded
+  once, terminal nodes always run), a broken check never stops the workflow, route
+  restriction, caller-supplied workflow ids, outcomes, job settings validation.
+- Converted: `test_agent_workflow.py` and the ML and observability API tests now submit jobs
+  and read results instead of calling the removed synchronous endpoint (same assertions on
+  plans, results, narratives, failures and privacy).
+
+Live checks (not part of the suite): `scripts/smoke_jobs.py`, `smoke_agent_workflow.py` and
+`smoke_ml_workflow.py` against the running stack, plus duplicate messages, `SIGKILL` of the
+worker mid-job and a Redis outage during submission ([jobs.md](jobs.md#14-verification)).
+
+Observability tracing added 96 tests, none needing a Langfuse server or the internet: they use the
 production `LangfuseTracer` with an OpenTelemetry in-memory exporter (the exact payload that
 would be sent), a recording fake trace, and a local HTTP server that plays a broken Langfuse.
 
@@ -103,7 +161,7 @@ Live check (not part of the suite): with the local `observability` profile, the 
 scripts' workflows appear as complete traces and the ML trace's `mlflow_run_id` resolves to
 the MLflow run (see [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md)).
 
-Phase 7 (1128 tests, 99.0%) added 319, all on deterministic synthetic data or the sample CSVs,
+The ML engine (suite then 1128 tests, 99.0%) added 319, all on deterministic synthetic data or the sample CSVs,
 none needing MLflow infrastructure:
 
 - `test_ml_plan.py` (53): MLPlan structure (versioned defaults, policy order, class-name /
@@ -141,7 +199,7 @@ none needing MLflow infrastructure:
   unavailable artifacts, the model cache, **cross-user denial** for train/read/predict/list,
   the ML route of the workflow end to end.
 
-Phase 6 (809 tests, 98.6%) added 231:
+LLM integration (suite then 809 tests, 98.6%) added 231:
 
 - `test_llm_providers.py` (37): Anthropic and OpenAI-compatible providers through the real SDKs
   over a mock transport: request shape (system prompt caching, `output_config`/`response_format`,
@@ -179,7 +237,7 @@ Phase 6 (809 tests, 98.6%) added 231:
 The real-provider smoke test (`scripts/smoke_llm_workflow.py`) is **opt-in** and outside the
 suite (pytest collects only `backend/tests/`).
 
-Phase 5 added 118: 30 graph tests with fake tools (happy path; planner, validation,
+The agent workflow added 118: 30 graph tests with fake tools (happy path; planner, validation,
 not-found, execution and unexpected failures; the bounded repair loop; routing tables; the
 compiled topology; the executor's own guard; checkpointer compatibility), 39 component tests
 (state bounds and no-secret fields, deterministic planner, VisualizationSpec rules and code-free
@@ -188,16 +246,16 @@ bans across the agent layer; planner returns `AnalysisPlan`; the executor tool d
 `AnalysisEngine` with the bound owner), and 21 end-to-end tests over sales/customers/churn with
 values recomputed from the CSVs.
 
-Phase 4 added 170: 98 compiler tests (exact SQL and parameters, every rejection
+The analytical engine added 170: 98 compiler tests (exact SQL and parameters, every rejection
 path, malicious identifiers and values), 45 executor tests against real DuckDB (null
 semantics, date buckets, limits, JSON safety, and **sandbox attacks**: `COPY`, `ATTACH`,
 `INSTALL`, `LOAD`, file readers, multi-statements, timeouts, memory), 4 **Hypothesis property
-tests** (300 generated cases: hostile column names through the real Phase 3 normaliser,
+tests** (300 generated cases: hostile column names through the real upload normaliser,
 hostile values, random plans; each is executed and compared with a pure-Python answer), and
 23 end-to-end tests over the real sample datasets, with expected values computed independently
 from the CSVs with the `csv` module.
 
-## 5. LLM / agent evaluation framework (Phases 8 and 11)
+## 5. LLM / agent evaluation framework
 
 Unit tests check the *code*. The evaluation set checks the *system's answers* with a real
 LLM. It is kept separate from the unit suite because it costs money and is non-deterministic.
@@ -227,7 +285,7 @@ Metrics per case, logged as Langfuse scores:
 | Tool selection | expected intent/agent path taken |
 | Hallucination | grounding check: every number in the answer exists in the computed results |
 | Relevance | LLM-as-judge rubric (flagged as the weakest signal) |
-| Latency, tokens, cost | from Langfuse traces (available since Phase 8; cost only where Langfuse knows the model's price) |
+| Latency, tokens, cost | from Langfuse traces (cost only where Langfuse knows the model's price) |
 
 ### Known limitations of automated evaluation
 

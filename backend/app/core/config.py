@@ -69,7 +69,7 @@ class Settings(BaseSettings):
     # Above this many rows, distribution statistics are computed on a seeded sample.
     profile_sample_rows: int = Field(default=200_000, ge=1_000)
 
-    # --- Analytical engine (Phase 4; rationale in docs/analytics-engine.md) -----
+    # --- Analytical engine (rationale in docs/analytics-engine.md) --------------
     # Rows an API response / planner can receive. Larger results must be aggregated,
     # filtered or explicitly limited (top-N); they are never silently cut off.
     analysis_max_result_rows: int = Field(default=1000, ge=1, le=100_000)
@@ -79,16 +79,16 @@ class Settings(BaseSettings):
     analysis_memory_limit_mb: int = Field(default=512, ge=64, le=16_384)
     analysis_threads: int = Field(default=2, ge=1, le=32)
 
-    # --- Agent workflow (Phases 5-6) -------------------------------------------------
+    # --- Agent workflow --------------------------------------------------------------
     # "llm": route, plan and narrate through the configured LLM provider (the "fake"
-    # provider needs no API key). "deterministic": the Phase 5 catalog planner, no LLM.
+    # provider needs no API key). "deterministic": the catalog planner, no LLM.
     agent_planner: Literal["llm", "deterministic"] = "llm"
     # Plan -> validate rounds. 2 = one repair attempt using the validator's feedback.
     agent_max_planning_attempts: int = Field(default=2, ge=1, le=3)
     # LLM-written narrative for the report (grounding-checked, fact-only fallback).
     agent_report_narrative: bool = True
 
-    # --- LLM provider (Phase 6; see docs/agents.md) -------------------------------------
+    # --- LLM provider (see docs/agents.md) ----------------------------------------------
     llm_provider: Literal["fake", "anthropic", "openai_compatible"] = "fake"
     llm_model: str | None = Field(default=None, max_length=200)
     llm_api_key: SecretStr | None = None
@@ -105,7 +105,7 @@ class Settings(BaseSettings):
     # OpenAI-compatible: "json_schema" (schema-constrained) or "json_object" (JSON mode).
     llm_openai_response_format: Literal["json_schema", "json_object"] = "json_schema"
 
-    # --- ML engine and MLflow (Phase 7; rationale in docs/ml-pipeline.md) -------------
+    # --- ML engine and MLflow (rationale in docs/ml-pipeline.md) ----------------------
     # Unset = ML training/inference unavailable (503 ML_TRACKING_NOT_CONFIGURED). Compose
     # points it at the local MLflow server; tests use a temporary SQLite store or a fake.
     mlflow_tracking_uri: str | None = Field(default=None, max_length=500)
@@ -133,7 +133,7 @@ class Settings(BaseSettings):
     # "inline": train in the calling process (tests only; no hard timeout).
     ml_isolation: Literal["process", "inline"] = "process"
 
-    # --- LLM/agent observability: Langfuse (Phase 8; docs/observability.md) ------------
+    # --- LLM/agent observability: Langfuse (docs/observability.md) ---------------------
     # Off by default: the application never needs Langfuse to run. Enabled without a base
     # URL or both keys, tracing is switched off with a warning (never a startup failure).
     langfuse_enabled: bool = False
@@ -143,6 +143,23 @@ class Settings(BaseSettings):
     langfuse_sample_rate: float = Field(default=1.0, ge=0.0, le=1.0)
     # Bounds each export request (exports run in a background thread, never in a request).
     langfuse_timeout_seconds: int = Field(default=5, ge=1, le=60)
+
+    # --- Background jobs: Redis + Celery (docs/jobs.md) ------------------------------------
+    # Broker URL (may carry a password, hence SecretStr). Unset = job submission answers 503
+    # JOB_QUEUE_UNAVAILABLE; Compose points it at the local Redis service.
+    celery_broker_url: SecretStr | None = None
+    # Jobs one worker process runs at a time (Celery threads pool; see docs/jobs.md).
+    celery_worker_concurrency: int = Field(default=2, ge=1, le=32)
+    # Soft limit: checked at every workflow node boundary; the job stops as JOB_TIMED_OUT.
+    celery_task_soft_time_limit: int = Field(default=1200, ge=30, le=21_600)
+    # Hard limit: a job still running after it is failed as JOB_TIMED_OUT by reconciliation,
+    # whatever its worker is doing, and a late result is discarded.
+    celery_task_time_limit: int = Field(default=1500, ge=60, le=43_200)
+    # Retries of transient failures only (provider unavailable/rate limited/timed out,
+    # database or storage briefly unreachable). Permanent failures are never retried.
+    celery_task_max_retries: int = Field(default=2, ge=0, le=5)
+    # A job that has not started within this time (lost message, broker down) is failed.
+    job_queue_timeout_seconds: int = Field(default=3600, ge=60, le=604_800)
 
     @property
     def max_upload_bytes(self) -> int:
@@ -162,6 +179,7 @@ class Settings(BaseSettings):
         "langfuse_base_url",
         "langfuse_public_key",
         "langfuse_secret_key",
+        "celery_broker_url",
         mode="before",
     )
     @classmethod
@@ -209,6 +227,16 @@ class Settings(BaseSettings):
             raise ValueError(f"LLM_PROVIDER={self.llm_provider} requires {', '.join(missing)}")
         if self.llm_provider == "anthropic" and self.llm_temperature is not None:
             raise ValueError("LLM_TEMPERATURE is not supported by the anthropic provider")
+        return self
+
+    @model_validator(mode="after")
+    def _job_time_limits(self) -> Self:
+        if self.celery_task_time_limit <= self.celery_task_soft_time_limit:
+            raise ValueError(
+                "CELERY_TASK_TIME_LIMIT must be greater than CELERY_TASK_SOFT_TIME_LIMIT"
+            )
+        if self.celery_task_soft_time_limit <= self.ml_train_timeout_seconds:
+            raise ValueError("CELERY_TASK_SOFT_TIME_LIMIT must exceed ML_TRAIN_TIMEOUT_SECONDS")
         return self
 
     @model_validator(mode="after")

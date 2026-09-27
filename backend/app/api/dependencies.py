@@ -7,17 +7,15 @@ from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
-from app.agents.workflow import AnalysisWorkflow, create_workflow_context
 from app.core.config import Settings
 from app.core.errors import UnauthorizedError
 from app.core.security import PasswordHasher, get_password_hasher
 from app.db.database import Database
 from app.db.models.user import User
-from app.llm.base import LLMProvider
-from app.observability.base import Tracer
 from app.services.analysis.service import AnalysisEngine
 from app.services.auth import AuthService
 from app.services.datasets import DatasetService
+from app.services.jobs import JobQueue, JobService
 from app.services.ml.service import MLService
 from app.services.ml.tracking import ExperimentTracker
 from app.services.storage.base import ObjectStorage
@@ -39,12 +37,8 @@ def get_ml_tracker(request: Request) -> ExperimentTracker | None:
     return cast(ExperimentTracker | None, request.app.state.ml_tracker)
 
 
-def get_tracer(request: Request) -> Tracer:
-    return cast(Tracer, request.app.state.tracer)
-
-
-def get_llm_provider(request: Request) -> LLMProvider | None:
-    return cast(LLMProvider | None, request.app.state.llm_provider)
+def get_job_queue(request: Request) -> JobQueue | None:
+    return cast(JobQueue | None, request.app.state.job_queue)
 
 
 def get_db_session(database: Annotated[Database, Depends(get_database)]) -> Iterator[Session]:
@@ -120,27 +114,18 @@ def get_ml_service(
 MLServiceDep = Annotated[MLService, Depends(get_ml_service)]
 
 
-def get_analysis_workflow(
+JobQueueDep = Annotated[JobQueue | None, Depends(get_job_queue)]
+
+
+def get_job_service(
     session: DbSessionDep,
     storage: StorageDep,
     settings: SettingsDep,
-    user: CurrentUser,
-    provider: Annotated[LLMProvider | None, Depends(get_llm_provider)],
+    queue: JobQueueDep,
     tracker: MLTrackerDep,
-    tracer: Annotated[Tracer, Depends(get_tracer)],
-) -> AnalysisWorkflow:
-    # Tools are bound to the authenticated user here; nothing downstream can change it.
-    return AnalysisWorkflow(
-        create_workflow_context(
-            session=session,
-            storage=storage,
-            settings=settings,
-            owner_id=user.id,
-            provider=provider,
-            ml_tracker=tracker,
-            tracer=tracer,
-        )
-    )
+) -> JobService:
+    ml_available = settings.agent_planner == "llm" and tracker is not None
+    return JobService(session, storage, settings, queue, ml_available=ml_available)
 
 
-AnalysisWorkflowDep = Annotated[AnalysisWorkflow, Depends(get_analysis_workflow)]
+JobServiceDep = Annotated[JobService, Depends(get_job_service)]

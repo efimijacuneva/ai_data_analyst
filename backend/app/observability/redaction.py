@@ -29,7 +29,7 @@ ALLOWED_KEYS = frozenset(
     {
         # correlation (internal identifiers only)
         "workflow_id", "dataset_id", "dataset_version_id", "requested_version_id",
-        "request_id", "model_id", "mlflow_run_id", "mlflow_experiment_id",
+        "request_id", "job_id", "model_id", "mlflow_run_id", "mlflow_experiment_id",
         # workflow
         "status", "route", "intent", "planner", "planning_attempts", "failed_node",
         "error_code", "error_category", "duration_ms", "node_count", "warning_count",
@@ -42,7 +42,7 @@ ALLOWED_KEYS = frozenset(
         # narrative / grounding
         "narrative_source", "grounding", "llm_attempts", "rejected_issue_count",
         "rejected_issue_kinds",
-        # LLM calls (the Phase 6 LLMCallRecord fields)
+        # LLM calls (the LLMCallRecord fields)
         "task", "provider", "model", "prompt_version", "latency_ms", "max_output_tokens",
     }
 )  # fmt: skip

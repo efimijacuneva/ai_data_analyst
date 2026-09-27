@@ -1,9 +1,10 @@
-"""Phase 7: train, inspect and use ML models (deterministic engine, no LLM).
+"""Train, inspect and use ML models (deterministic engine, no LLM).
 
-Training takes an explicit, validated MLPlan (the agent workflow produces the same
-plan from a question). Everything is owner-scoped: another user's dataset or model is
-indistinguishable from a missing one (404). Training runs synchronously in a
-separate, time- and memory-limited process until the Phase 9 worker takes it over.
+Training takes an explicit, validated MLPlan (an ``ml`` background job produces the same
+plan from a question and trains in the worker). Everything is owner-scoped: another
+user's dataset or model is indistinguishable from a missing one (404). This endpoint
+trains synchronously, in a separate time- and memory-limited process
+(ML_TRAIN_TIMEOUT_SECONDS); it is the engine's direct interface, like /query.
 """
 
 import uuid

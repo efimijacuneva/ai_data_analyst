@@ -10,7 +10,16 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, String, func
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    String,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -35,6 +44,14 @@ class MLModel(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "ml_models"
     __table_args__ = (
         Index("ix_ml_models_owner_id_created_at", "owner_id", "created_at"),
+        # At most one model per workflow run: a redelivered or retried job can never
+        # register a second model for the same logical request.
+        Index(
+            "uq_ml_models_workflow_id",
+            "workflow_id",
+            unique=True,
+            postgresql_where=text("workflow_id IS NOT NULL"),
+        ),
         CheckConstraint(_in("task_type", TASK_TYPES), name="task_type_allowed"),
         CheckConstraint(_in("model_family", MODEL_FAMILIES), name="model_family_allowed"),
         CheckConstraint("char_length(artifact_sha256) = 64", name="artifact_sha256_length"),

@@ -1,25 +1,28 @@
 # Observability
 
-> **Status:** Structured logging, request IDs and health endpoints are **implemented** (Phase 1;
-> readiness covers object storage since Phase 3).
-> MLflow experiment tracking is implemented (Phase 7) and Langfuse LLM/agent tracing
-> (Phase 8). CloudWatch follows in Phase 12.
+> **Status:** structured logging (API and worker), request and job correlation, health
+> endpoints, MLflow experiment tracking and Langfuse LLM/agent tracing are implemented.
+> CloudWatch belongs to the (not yet built) cloud deployment.
 
 Three signals, each answering a different question:
 
 | Signal | Tool | Question it answers |
 |---|---|---|
-| Structured logs | Python logging, JSON output, CloudWatch in AWS | What happened in this request/task, and why did it fail? |
+| Structured logs | Python logging, JSON output, CloudWatch in AWS | What happened in this request or job, and why did it fail? |
 | LLM/agent traces | Langfuse | What did the agent decide, which LLM calls and tools ran, how long did they take, and how many tokens and how much money did they cost? |
 | ML experiments | MLflow | Which model was trained on which data, with which params, and how well did it perform? |
 
-## 1. Structured logging (Phase 1)
+## 1. Structured logging
 
 - JSON lines to stdout. Docker and CloudWatch collect stdout, so the app never manages log files.
 - Context propagated with `contextvars` and attached to every log line:
-  `request_id`, `user_id`, `dataset_id`, `analysis_id`, `step`, `duration_ms`.
-- `request_id` comes from an inbound `X-Request-ID` header (validated) or is generated. It is
-  returned in the response header and passed to Celery tasks, so API and worker logs correlate.
+  `request_id`, `user_id`, `dataset_id`, `job_id`, `step`, `duration_ms`.
+- `request_id` comes from an inbound `X-Request-ID` header (validated) or is generated and is
+  returned in the response header. A job stores the `request_id` of its submission; every
+  worker log line of a job carries `job_id` (and `user_id`, `dataset_id`).
+- The API and the worker use the same configuration (JSON, redaction, `LOG_LEVEL`); the
+  worker takes logging over from Celery, whose own `celery`/`kombu`/`amqp` loggers are pinned
+  to WARNING (their INFO records carry task arguments and broker details).
 - **Redaction:** a logging filter drops or masks keys such as `password`, `token`,
   `authorization`, `secret`, `api_key` and `aws_secret_access_key`. Request bodies and dataset
   contents are never logged.
@@ -29,40 +32,61 @@ Three signals, each answering a different question:
 - Dataset events (`dataset_version_created`, `dataset_deleted`, `profiling_failed`,
   `storage_error`, `orphaned_objects`, `request_body_too_large`) carry ids, shape and sizes,
   **never cell values or file names**. Parser and profiler failures are logged by exception type only.
-- `analysis_executed` (Phase 4) logs dataset/version ids, mode, operation count, columns
+- `analysis_executed` logs dataset/version ids, mode, operation count, columns
   loaded, rows returned, truncation and duration: **never the plan's values, the SQL or
   result data**. DuckDB errors are logged by exception type only.
-- Agent workflow (Phase 5): `workflow_node_completed` (workflow id, dataset id, node, status,
+- Agent workflow: `workflow_node_completed` (workflow id, dataset id, node, status,
   duration), `workflow_node_failed` (exception type only) and `workflow_completed` (status,
   planner, attempts, node count, error code, duration). **Never the question text**, plan values
-  or results. Each workflow response also carries `steps` with per-node timings.
-- LLM calls (Phase 6): `llm_call_completed` per call (success or failure) with task
+  or results. Each workflow outcome also carries `steps` with per-node timings; a run stopped
+  between nodes logs `workflow_interrupted` (node and code: `JOB_CANCELLED`, `JOB_TIMED_OUT`).
+- Background jobs: `job_submitted`, `job_enqueued` / `job_enqueue_failed` /
+  `job_queue_publish_failed` (exception type only), `job_started`, `job_finished` (status,
+  error code, duration), `job_retry_scheduled` (error code, retry count, countdown),
+  `job_skipped` (reason: duplicate delivery, not found, type mismatch), `job_claim_failed`,
+  `job_state_write_failed`, `job_result_discarded`, `job_cancelled`,
+  `job_cancellation_requested`, reconciliation (`jobs_reconciled`, `job_timed_out`,
+  `job_queue_timeout`, `job_worker_lost`) and `worker_ready` / `worker_shutdown`. All carry ids,
+  codes, counts and durations only; never the question, a broker URL or a credential.
+- LLM calls: `llm_call_completed` per call (success or failure) with task
   (`route`/`plan`/`report`), provider, model, prompt version, attempt, status, error code,
   latency and `usage {input, output, total}` tokens as reported by the provider (`null` when it
   reports none). `workflow_completed` adds the intent, the number of LLM calls and
-  `llm_usage_total`; `application_startup` logs the planner mode, provider and model. The same
-  `LLMCallRecord`s are returned in the workflow response (`llm_calls`) and in failure details.
+  `llm_usage_total`. The same `LLMCallRecord`s are part of the job's stored outcome
+  (`llm_calls`) and of its failure details.
   **Intentionally not logged:** prompts, completions, the question, plan or result values, API
   keys and authorization headers. The `anthropic`, `openai`, `httpx`, `httpx2`, `httpcore` and
-  `httpcore2` loggers (and, since Phase 8, `langfuse` and `opentelemetry`) are pinned to
+  `httpcore2` loggers (and `langfuse` and `opentelemetry`) are pinned to
   WARNING whatever `LOG_LEVEL` is, so SDK debug output (which includes request details and
   span payloads) never reaches the logs.
-- ML (Phase 7): `ml_training_completed` (model id, dataset/version ids, task, selected
+- ML: `ml_training_completed` (model id, dataset/version ids, task, selected
   family, candidate/row/feature/warning counts, MLflow run id, duration),
   `ml_prediction_completed` (model id, row count), `ml_training_timeout`,
   `ml_training_process_died`, `ml_training_failed` (exception type only),
   `mlflow_logging_failed` / `mlflow_download_failed` (exception type only). **Never logged:**
   feature values, predictions, target values or MLflow error text.
-- Tracing (Phase 8): `observability_error` (backend, operation, exception type only) when the
-  tracing backend fails, `observability_disabled` (reason) at startup when Langfuse is enabled
-  but incomplete, `llm_call_listener_failed` (exception type only); `application_startup` logs
-  the active tracer (`observability`: `langfuse` or `disabled`).
+- Tracing: `observability_error` (backend, operation, exception type only) when the tracing
+  backend fails, `observability_disabled` (reason) at worker start when Langfuse is enabled but
+  incomplete, `llm_call_listener_failed` (exception type only). `application_startup` (API)
+  logs the ML tracking and job queue mode.
 - Database errors: SQLAlchemy runs with `hide_parameters=True`, and PostgreSQL `DETAIL:` lines
   (which contain row values) are replaced with `[REDACTED]` in every formatted traceback.
 - Errors: full stack traces go to the logs (internal). Clients get only
   `{error: {code, message}}` and the `request_id` (see [api.md](api.md)).
 
-## 2. Langfuse (Phase 8)
+### Correlation
+
+```text
+request_id ─ job_id ─┬─ celery_task_id
+                     └─ workflow_id ─┬─ Langfuse trace (id derived from it; metadata has job_id)
+                                     └─ MLflow run (tag ada.workflow_id); job has mlflow_run_id
+```
+
+Given any one of them: the job (`GET /jobs/{id}`) shows `workflow_id`, `model_id` and
+`mlflow_run_id`; worker logs are filtered by `job_id`; the Langfuse trace is found from the
+`workflow_id`. Retries of a job reuse its workflow id, so one job is one logical trace.
+
+## 2. Langfuse
 
 Langfuse answers **"what happened during my LLM/agent workflow?"**: which route the request
 took, which nodes ran and how long each took, which LLM calls were made (task, model, prompt
@@ -74,7 +98,8 @@ regenerated, how the workflow ended, and which MLflow run it produced.
 ```mermaid
 flowchart LR
     user([User]) --> api[FastAPI]
-    api --> wf["AnalysisWorkflow.run<br/>(one trace per workflow_id)"]
+    api -- "job id" --> worker["Celery worker<br/>JobRunner"]
+    worker --> wf["AnalysisWorkflow.run<br/>(one trace per workflow_id)"]
     wf --> nodes[LangGraph nodes]
     nodes -->|"node start/end<br/>(guarded helpers)"| trace
     nodes --> llm["LLM calls<br/>(LLMCallRecorder)"]
@@ -97,7 +122,7 @@ flowchart LR
   (architecture test).
 * **Three existing hooks, no business-logic changes:** `AnalysisWorkflow.run` starts and
   finishes the trace; the graph's node wrapper reports node start/end through guarded helpers
-  (`app/agents/observation.py`); `LLMCallRecorder` (Phase 6) notifies an `LLMCallListener`
+  (`app/agents/observation.py`); `LLMCallRecorder` notifies an `LLMCallListener`
   when a call starts and finishes, so the generation observation reuses the existing
   `LLMCallRecord` (no second usage model). LangChain/LangGraph callback handlers are **not**
   used: they capture node inputs and outputs (the question, rows, prompts).
@@ -153,7 +178,7 @@ price table. Langfuse computes a cost only where its own model price table knows
 
 ### MLflow ↔ Langfuse
 
-| | MLflow (Phase 7) | Langfuse (Phase 8) |
+| | MLflow | Langfuse |
 |---|---|---|
 | Question it answers | "What happened to my ML experiment/model?" | "What happened during my LLM/agent workflow?" |
 | Unit | run (params, metrics, model artifact) | trace (nodes, LLM generations, events) |
@@ -219,9 +244,9 @@ bucket or (future) Redis. Differences from the official compose file: every secr
 are set, while the default stack is unaffected), Langfuse's own telemetry is off
 (`TELEMETRY_ENABLED=false`), only the web UI is published and only on `127.0.0.1`
 (`LANGFUSE_PORT`, 3000), and the first start creates the organisation, the project with the
-app's keys, and one UI user (`LANGFUSE_INIT_*`). Nothing here is deployed; AWS is Phase 12.
+app's keys, and one UI user (`LANGFUSE_INIT_*`). Nothing here is deployed.
 
-## 3. MLflow (Phase 7)
+## 3. MLflow
 
 Implemented: see [ml-pipeline.md](ml-pipeline.md#7-mlflow-adr-011). The local tracking
 server (Compose service `mlflow`, UI at `http://localhost:5000`) uses the `mlflow` database in
@@ -235,17 +260,18 @@ the model artifact and `ml_plan.json` / `evaluation.json`.
 with which parameters, performs how well?"; Langfuse answers "what did the agent and the LLM
 do, and what did it cost?". They are linked both ways (section 2, MLflow ↔ Langfuse).
 
-## 4. Health endpoints (Phase 1)
+## 4. Health endpoints
 
 | Endpoint | Meaning | Checks |
 |---|---|---|
 | `GET /health` | liveness: the process is up | none (always cheap) |
-| `GET /ready` | readiness: can serve traffic | DB `SELECT 1` and S3 `HeadBucket`, reported separately; Redis added in Phase 9 |
+| `GET /ready` | readiness: can serve traffic | DB `SELECT 1` and S3 `HeadBucket`, reported separately. Redis is deliberately not a readiness dependency: submissions are durable and published later if the broker is down |
+| worker (Compose healthcheck) | the worker answers a Celery control ping through the broker | `celery inspect ping` for this node |
 
 `/ready` returns `503` in the standard error format with `details.checks`, and logs only the
 exception type (driver messages can contain host or user names). When the database is down,
 the probe can take up to `DB_CONNECT_TIMEOUT_SECONDS` plus DNS time; this was measured at
-about 8 s locally with the default of 5 s. Probe timeouts are tuned in Phase 12.
+about 8 s locally with the default of 5 s.
 
 Example log line (`LOG_FORMAT=json`):
 
@@ -257,7 +283,7 @@ Example log line (`LOG_FORMAT=json`):
 
 Use `LOG_FORMAT=console` for human-readable local output.
 
-## 5. AWS (Phase 12)
+## 5. AWS (planned)
 
 Container stdout goes to **CloudWatch Logs** through the Docker `awslogs` log driver, with a
 log group per service and a retention policy. JSON logs are then queryable with CloudWatch

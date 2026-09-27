@@ -1,7 +1,7 @@
 # AWS Deployment
 
-> **Status:** **Proposed** design (Phase 0). Nothing will be created in AWS until Phase 12,
-> and only after explicit approval from the project owner. Terraform follows in Phase 14.
+> **Status:** **Proposed** design, not implemented. Nothing will be created in AWS without
+> explicit approval from the project owner. The Terraform code is also still to be written.
 
 ## 1. Constraints
 
@@ -84,9 +84,9 @@ GitHub Actions authenticates with **OIDC** (`aws-actions/configure-aws-credentia
 `role-to-assume`). The IAM role trust policy is restricted to this repository and the `main`
 branch. No AWS access keys are stored in GitHub secrets.
 
-## 5. What the owner must configure (Phase 12, with approval)
+## 5. What the owner must configure (with approval)
 
-This list will be finalised in Phase 12. Expected items:
+This list will be finalised with the deployment. Expected items:
 
 - AWS account and region choice, plus a budget alarm
 - Terraform remote state bucket (S3 with native lockfile locking)

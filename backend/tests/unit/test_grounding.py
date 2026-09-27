@@ -197,7 +197,7 @@ def test_non_finite_and_boolean_facts_are_ignored() -> None:
     assert vocabulary.words == {"a", "b", "c", "d"}
 
 
-# --- ML reports (Phase 7) -----------------------------------------------------------------------
+# --- ML reports -------------------------------------------------------------------------------
 
 
 def test_predictive_wording_is_allowed_only_for_ml_reports(vocabulary: FactVocabulary) -> None:

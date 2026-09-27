@@ -3,7 +3,7 @@
     resolve version (owner-scoped)  ->  compile against its stored schema
     ->  fetch its Parquet copy via ObjectStorage  ->  sandboxed DuckDB  ->  AnalysisResult
 
-Usable without any LLM: Phase 5 agents call ``run`` with a plan they produced.
+Usable without any LLM: agents call ``run`` with a plan they produced.
 """
 
 import logging

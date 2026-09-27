@@ -20,7 +20,9 @@ from app.db.database import Database
 from app.main import create_app
 from app.services.ml.artifacts import MODEL_FILE
 from app.services.storage.s3 import S3ObjectStorage
+from app.workers.runner import JobRunner
 from tests.factories import DATASETS, register_and_login, upload
+from tests.job_fakes import InlineJobQueue, ask, succeeded
 from tests.ml_fakes import FakeTracker, synthetic_csv, synthetic_frame
 
 pytestmark = pytest.mark.integration
@@ -47,7 +49,12 @@ def tracker() -> FakeTracker:
 
 
 def _client(settings: Settings, database: Database, storage: S3ObjectStorage, **kw: Any) -> Any:
-    return TestClient(create_app(settings, database, storage, **kw))
+    # Jobs (the workflow's ML route) run inline through the real runner, same tracker.
+    runner = JobRunner(
+        database=database, storage=storage, settings=settings, ml_tracker=kw.get("ml_tracker")
+    )
+    queue = InlineJobQueue(runner)
+    return TestClient(create_app(settings, database, storage, job_queue=queue, **kw))
 
 
 @pytest.fixture
@@ -404,7 +411,7 @@ def test_unknown_model_and_authentication(client: TestClient, owner: dict[str, s
     )
 
 
-# --- the ML route of the agent workflow over HTTP ---------------------------------------------
+# --- the ML route of the agent workflow over HTTP (an ml job) -------------------------------
 
 
 def test_workflow_ml_route(
@@ -415,12 +422,9 @@ def test_workflow_ml_route(
     )
     dataset = churn.json()["dataset"]["id"]
 
-    response = client.post(
-        f"{DATASETS}/{dataset}/workflow", headers=owner, json={"question": "Predict churn"}
-    )
+    job_result = ask(client, owner, dataset, "Predict churn", job_type="ml")
 
-    assert response.status_code == 200, response.text
-    body = response.json()
+    body = succeeded(job_result)
     assert (body["intent"], body["route"], body["status"]) == ("ml", "ml", "succeeded")
     assert [s["node"] for s in body["steps"]] == [
         "orchestrator", "dataset_context", "ml_planner", "ml_validator", "ml_trainer",
@@ -439,6 +443,10 @@ def test_workflow_ml_route(
     assert [c["task"] for c in body["llm_calls"]] == ["route", "ml_plan", "report"]
     detail = client.get(f"/api/v1/models/{body['ml_result']['model_id']}", headers=owner)
     assert detail.status_code == 200
+    # the job keeps safe references to what training produced
+    job = job_result["job"]
+    assert job["model_id"] == body["ml_result"]["model_id"]
+    assert job["mlflow_run_id"] == body["ml_result"]["tracking"]["run_id"]
 
 
 # --- service edge cases ----------------------------------------------------------------------

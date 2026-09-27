@@ -1,12 +1,12 @@
-"""Tool boundaries: the only operations the agent layer (and, from Phase 6, an LLM) may use.
+"""Tool boundaries: the only operations the agent layer (and an LLM) may use.
 
 Every tool has a typed input and output model. Security properties:
 
 * **Owner-bound.** Tools are constructed per request with the authenticated user's id;
   no tool input has a user field, so a planner can never choose whose data to read.
 * **No SQL, no code.** The execution tool accepts an ``AnalysisPlan`` only and runs it
-  through the Phase 4 ``AnalysisEngine`` (compiler + sandboxed DuckDB); the ML training
-  tool accepts an ``MLPlan`` only and runs it through the Phase 7 ``MLService``
+  through the ``AnalysisEngine`` (compiler + sandboxed DuckDB); the ML training
+  tool accepts an ``MLPlan`` only and runs it through the ``MLService``
   (allowlisted scikit-learn pipelines). Nothing here imports DuckDB, pyarrow, storage,
   the compiler or scikit-learn (enforced by architecture tests).
 * **Bounded outputs.** Dataset context is metadata plus a few frequent values per column,
@@ -209,7 +209,7 @@ class ServiceMLTrainingTool:
         )
 
 
-# --- tool catalogue (the schemas an LLM will see from Phase 6) -------------------------------
+# --- tool catalogue (the schemas an LLM may see) --------------------------------------------
 
 
 @dataclass(frozen=True)

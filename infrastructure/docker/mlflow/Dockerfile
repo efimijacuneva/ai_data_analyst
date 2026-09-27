@@ -1,4 +1,4 @@
-# Local MLflow tracking server (ADR-011, Phase 7).
+# Local MLflow tracking server (ADR-011).
 #
 # The official image, plus the two drivers our backends need and that it does not ship:
 # psycopg2 for the PostgreSQL backend store ("mlflow" database) and boto3 for the

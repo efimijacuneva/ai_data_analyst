@@ -1,12 +1,12 @@
 # Analytical Engine
 
-> **Status:** Implemented in Phase 4. The engine is deterministic and LLM-free. Phase 5 agents
-> will produce `AnalysisPlan`s and call the same `AnalysisEngine`.
+> **Status:** implemented. The engine is deterministic and LLM-free; the agent workflow
+> produces `AnalysisPlan`s and calls the same `AnalysisEngine`.
 
 ## 1. Why a DSL instead of SQL
 
 The platform must answer questions about user data **without trusting the text that describes
-the question**: neither the user's input nor, from Phase 5, the LLM's output. SQL is far too
+the question**: neither the user's input nor the LLM's output. SQL is far too
 powerful to accept from an untrusted source. DuckDB's dialect alone includes file readers
 (`read_csv`, `read_parquet`, `glob`), `COPY`, `ATTACH`, `INSTALL`/`LOAD`, `PRAGMA`s and
 multi-statement strings. Filtering such SQL with a blocklist fails open: every feature missed is
@@ -17,7 +17,7 @@ set of typed, enumerated operations, and the engine's own compiler **writes** th
 
 ```mermaid
 flowchart LR
-    src["Planner<br/>(user today, LLM in Phase 5)"] -->|JSON| dsl["AnalysisPlan<br/>Pydantic: shape, enums, sizes"]
+    src["Planner<br/>(a user via /query, or the LLM)"] -->|JSON| dsl["AnalysisPlan<br/>Pydantic: shape, enums, sizes"]
     dsl --> comp["Compiler<br/>schema-aware validation<br/>quoted identifiers + $params"]
     schema[("dataset_versions.column_schema<br/>(immutable)")] --> comp
     comp -->|CompiledQuery| exec["Executor<br/>sandboxed in-memory DuckDB"]
@@ -74,7 +74,7 @@ optionally grouped). Filters are always combined with AND.
 Aliases (`alias`, derived `name`) match `^[A-Za-z_][A-Za-z0-9_]{0,63}$`. Output names must be
 unique case-insensitively (DuckDB identifiers are case-insensitive even when quoted).
 Descriptive statistics are ordinary aggregations: count, mean, stddev, min, max, median and
-percentiles, in one plan (the upload-time profile from Phase 3 also has them per column).
+percentiles, in one plan (the upload-time profile also has them per column).
 
 ### Example: "Which product category generated the highest revenue?"
 
@@ -212,7 +212,7 @@ database, bucket or object key appears.
 | Division | division by zero yields `null` (`x / NULLIF(y, 0)`); `/` is always floating-point |
 | Integer overflow in derived arithmetic | `422 QUERY_EXECUTION_FAILED` |
 | Coercion | none: `"5"` is not a number, `1` is not `true`, a text column holding ISO dates is not a date |
-| Text dates | only native `date`/`timestamp` columns support date grouping and date comparisons. Phase 3 stores ISO dates in CSVs as native `date32` automatically |
+| Text dates | only native `date`/`timestamp` columns support date grouping and date comparisons. Ingestion stores ISO dates in CSVs as native `date32` automatically |
 | Week buckets | ISO weeks, starting Monday |
 | Types without operations (e.g. `duration`) | may be selected, counted and null-checked only |
 
@@ -240,28 +240,29 @@ the DSL contract and live in `plan.py`.
 | Threat | Control | Tested by |
 |---|---|---|
 | SQL injection through values | values are only ever bound parameters | compiler golden tests; property tests (arbitrary values); live smoke test (`North' OR '1'='1` matches 0 rows) |
-| Identifier injection / hostile column names | exact schema match + `quote_identifier` | tests with `x"; DROP TABLE users; --`, quotes, keywords, `$p1`, Unicode, emoji; Hypothesis-generated names through the real Phase 3 normaliser |
+| Identifier injection / hostile column names | exact schema match + `quote_identifier` | tests with `x"; DROP TABLE users; --`, quotes, keywords, `$p1`, Unicode, emoji; Hypothesis-generated names through the real upload normaliser |
 | Arbitrary SQL / functions / operators | no SQL field; enums only; fixed SQL tables | structural rejection tests |
 | File, network, extension access | `enable_external_access=false`, extensions off, config locked | sandbox tests: `COPY`, `ATTACH`, `INSTALL`, `LOAD`, `read_csv('/etc/passwd')`, `read_text('/proc/self/environ')`, `glob`, metadata-endpoint URL |
 | Statement smuggling | single-SELECT check via DuckDB's parser + prefix | `SELECT 1; SELECT 2`, `CREATE TABLE`, `PRAGMA`, `SET` |
 | Resource exhaustion | row/column/operation caps, timeout, memory cap without spill, column pruning | limit, timeout (0.3 s) and OOM tests |
 | Cross-user access | owner-scoped version lookup (404) | API tests; smoke test |
-| Object-key manipulation | keys come from the immutable DB row, must match the version prefix, and are validated by `ObjectStorage` | Phase 3 key tests + service check |
+| Object-key manipulation | keys come from the immutable DB row, must match the version prefix, and are validated by `ObjectStorage` | object-key tests + service check |
 | Data leakage via logs/errors | logs carry shape only (mode, counts, rows, duration); errors name fields, never values; DuckDB messages are logged by type only | log assertions in API tests; live log scan |
 
-## 8. HTTP endpoint (Phase 4 scope)
+## 8. HTTP endpoint
 
 `POST /api/v1/datasets/{dataset_id}/query` with body `{"version_id"?: uuid, "plan": AnalysisPlan}`
 returns `AnalysisResult`. It exists to exercise the engine directly (tests, the smoke script,
-Swagger). The product flow (`POST /api/v1/analyses`, natural-language question, background
-job) arrives in Phases 5–9 and will call the same `AnalysisEngine.run`.
+Swagger). The product flow (a natural-language question submitted as a background job,
+`POST /api/v1/datasets/{id}/jobs`, see [jobs.md](jobs.md)) calls the same `AnalysisEngine.run`.
 
 ## 9. Known limitations
 
 - Filters are AND-only (no OR groups); a derived column can't reference another derived
   column; there is no string manipulation, CASE or windowing. The DSL grows deliberately.
 - The Parquet copy is downloaded for every query (no local cache yet). This is fine at ≤ 50 MB;
-  a per-version cache could come with the worker in Phase 9.
-- Queries run in the API request thread, bounded by the timeout. They move to the worker in Phase 9.
+  a per-version cache in the worker would avoid it.
+- Questions run in the Celery worker (jobs); the direct `POST /datasets/{id}/query` endpoint
+  runs in the API request thread, bounded by the query timeout.
 - `median` and `percentile` use linear interpolation (`quantile_cont`); there is no discrete variant.
 - Very large integers in results (> 2^53) are exact in JSON, but lose precision in JavaScript clients.

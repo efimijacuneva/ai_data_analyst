@@ -57,7 +57,7 @@ class WorkflowState(BaseModel):
     analysis_plan: AnalysisPlan | None = None
     validation_result: ValidationResult | None = None
     analysis_result: AnalysisResult | None = None
-    # ML route (Phase 7): validated plan, training/evaluation result, chart specs + data
+    # ML route: validated plan, training/evaluation result, chart specs + data
     ml_plan: MLPlan | None = None
     ml_result: MLTrainingResult | None = None
     ml_visualizations: list[MLVisualization] = Field(default_factory=list)
@@ -72,7 +72,7 @@ class WorkflowState(BaseModel):
     warnings: Annotated[list[str], operator.add] = Field(default_factory=list)
     steps: Annotated[list[StepRecord], operator.add] = Field(default_factory=list)
     # Usage metadata of every LLM call (never prompt or completion text); the same records
-    # become Langfuse generations through the recorder's listener (Phase 8).
+    # become Langfuse generations through the recorder's listener.
     llm_calls: Annotated[list[LLMCallRecord], operator.add] = Field(default_factory=list)
 
     @property

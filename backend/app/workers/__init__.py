@@ -1,1 +1,1 @@
-"""Celery application and background task definitions."""
+"""Background job execution: Celery configuration, tasks, the job runner, the worker."""

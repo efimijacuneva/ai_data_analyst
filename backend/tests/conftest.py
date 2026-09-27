@@ -28,6 +28,8 @@ from app.db.base import Base
 from app.db.database import Database
 from app.main import create_app
 from app.services.storage.s3 import S3ObjectStorage
+from app.workers.runner import JobRunner
+from tests.job_fakes import InlineJobQueue
 
 # Nothing listens on port 1; connections are refused immediately.
 UNREACHABLE_DATABASE_URL = "postgresql+psycopg://nobody:nothing@127.0.0.1:1/unreachable"
@@ -195,14 +197,18 @@ def db_client(db_settings: Settings, database: Database) -> Iterator[TestClient]
 def api_client(
     db_settings: Settings, database: Database, storage: S3ObjectStorage
 ) -> Iterator[TestClient]:
-    """Client for an app wired to the real test database and the real test bucket."""
-    with TestClient(create_app(db_settings, database, storage)) as test_client:
+    """Client for an app wired to the real test database and the real test bucket.
+
+    Background jobs run inline right after submission, through the real JobRunner (the
+    test stand-in for Redis + a worker; see tests/job_fakes.py)."""
+    queue = InlineJobQueue(JobRunner(database=database, storage=storage, settings=db_settings))
+    with TestClient(create_app(db_settings, database, storage, job_queue=queue)) as test_client:
         yield test_client
 
 
 @pytest.fixture(scope="session")
 def sample_data_dir() -> Path:
-    """The deterministic Phase 3 sample datasets (mounted read-only by Compose)."""
+    """The deterministic sample datasets (mounted read-only by Compose)."""
     path = Path(_required_env("SAMPLE_DATA_DIR"))
     if not (path / "sales.csv").is_file():
         pytest.fail(f"Sample data not found in {path}", pytrace=False)

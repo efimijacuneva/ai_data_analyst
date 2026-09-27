@@ -106,6 +106,7 @@ class LangfuseWorkflowTrace:
             if start.requested_version_id
             else "latest",
             "request_id": start.request_id,
+            "job_id": str(start.job_id) if start.job_id else None,
         }
         self._user_id = str(start.user_id)
         self._metadata = _trace_metadata(base)

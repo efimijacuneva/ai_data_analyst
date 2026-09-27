@@ -1,7 +1,7 @@
 """Logical column types and the dataset schema the compiler validates against.
 
 The schema comes from the immutable ``dataset_versions.column_schema`` written in
-Phase 3 (normalised column names + Arrow type strings), never from the plan.
+ingestion (normalised column names + Arrow type strings), never from the plan.
 """
 
 import re

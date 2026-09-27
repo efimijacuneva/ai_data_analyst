@@ -1,8 +1,8 @@
-"""Phase 4: run a structured AnalysisPlan against one of your dataset versions.
+"""Run a structured AnalysisPlan against one of your dataset versions.
 
-This is the deterministic engine only, exposed for testing and smoke tests. The
-product workflow (natural-language question -> agents -> background job ->
-/api/v1/analyses) arrives in Phases 5-9 and will call the same AnalysisEngine.
+This is the deterministic engine only (bounded by the query timeout and result limits),
+exposed for testing and smoke tests. Natural-language questions go through background
+jobs (``POST /datasets/{id}/jobs``), whose workflow calls the same AnalysisEngine.
 """
 
 import uuid

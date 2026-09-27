@@ -1,22 +1,22 @@
 # Agent Orchestration (LangGraph) and LLM Reasoning
 
-> **Status:** The graph was built in Phase 5. Phase 6 added the LLM layer: provider-agnostic
-> intent routing, structured planning with bounded repair, and a grounding-checked narrative.
-> Phase 7 added the **ML route** (`ml_planner` → `ml_validator` → `ml_trainer`, see
-> [ml-pipeline.md](ml-pipeline.md)). Phase 8 traces every run in **Langfuse** (§10). Code:
-> `backend/app/agents/` (graph, nodes, prompts, planners, grounding) and `backend/app/llm/`
-> (provider abstraction, providers, structured output).
+> **Status:** implemented: the graph, the LLM layer (provider-agnostic intent routing,
+> structured planning with bounded repair, a grounding-checked narrative), the **ML route**
+> (`ml_planner` → `ml_validator` → `ml_trainer`, see [ml-pipeline.md](ml-pipeline.md)) and
+> **Langfuse** tracing (§10). The workflow runs in **background jobs** on Celery workers (§10,
+> [jobs.md](jobs.md)). Code: `backend/app/agents/` (graph, nodes, prompts, planners,
+> grounding) and `backend/app/llm/` (provider abstraction, providers, structured output).
 
 ## 1. Principle: the model decides *what*, deterministic services decide *how*
 
 | Work | Who does it | Never |
 |---|---|---|
 | Choosing the workflow path | `orchestrator`: LLM `IntentRouter` → `RouteDecision` (allowlisted intent) → the graph's own `ROUTES` table | a model naming a node or route |
-| Turning a question into an analysis | `LLMPlanner` → `PlannerOutput` → **`AnalysisPlan`** (the Phase 4 DSL, ADR-007) | SQL, Python, shell or chart code |
-| Turning a request into an ML task (Phase 7) | `LLMMLPlanner` → `MLPlannerOutput` → **`MLPlan`** (task, target, feature names, model-family enums) | code, class names, imports, hyperparameters, paths |
+| Turning a question into an analysis | `LLMPlanner` → `PlannerOutput` → **`AnalysisPlan`** (the engine's DSL, ADR-007) | SQL, Python, shell or chart code |
+| Turning a request into an ML task | `LLMMLPlanner` → `MLPlannerOutput` → **`MLPlan`** (task, target, feature names, model-family enums) | code, class names, imports, hyperparameters, paths |
 | Training and evaluating | **`MLService`** via the owner-bound `train_ml_models` tool (allowlisted scikit-learn pipelines, isolated process, MLflow) | the model or a node touching scikit-learn, MLflow or data |
 | Checking the plan | strict Pydantic parsing + the analysis service's schema-aware rules; bounded repair | trusting model output |
-| Computing the answer | Phase 4 **`AnalysisEngine`** (compiler → parameterized SQL → sandboxed DuckDB) | the model or a node touching DuckDB, Parquet, storage or the DB |
+| Computing the answer | the **`AnalysisEngine`** (compiler → parameterized SQL → sandboxed DuckDB) | the model or a node touching DuckDB, Parquet, storage or the DB |
 | Chart choice | deterministic `VisualizationSpec` (allowlisted chart types) | chart code or JavaScript |
 | Facts | deterministic `ReportData` (key metrics, preview, provenance) | invented numbers |
 | Prose | `LLMReportWriter` → `NarrativeOutput` → **grounding check** → narrative, else fact-only text | unverified text |
@@ -215,11 +215,11 @@ statement may be rejected (the failure mode is the fact-only text, never an unch
 | customers by region | customers |
 | churned customers by contract · average monthly charges by plan · tenure vs monthly charges | churn |
 
-`DEMO_ML_CATALOG` (Phase 7, churn sample): "predict churn" (classification of `churned`) and
+`DEMO_ML_CATALOG` (churn sample): "predict churn" (classification of `churned`) and
 "predict monthly charges" (regression). The demo responder routes these to `ml` and returns
 the registered `MLPlan`.
 
-`AGENT_PLANNER=deterministic` runs Phase 5 behaviour with no LLM at all: catalog planner,
+`AGENT_PLANNER=deterministic` runs with no LLM at all: catalog planner,
 static routing ("analysis"), fact-only narrative, and therefore no ML route (ML stays
 available through `POST /api/v1/datasets/{id}/models`).
 
@@ -247,7 +247,7 @@ maps it to a route. `unsupported` (forecasting, clustering, NLP, deep learning, 
 `RouteDecision` (unknown intent such as `clustering`, a node name, extra fields, refusal) →
 `INTENT_NOT_RECOGNIZED`. Both fail closed without touching the dataset.
 
-**ML planning** (Phase 7) mirrors analysis planning: `MLPlanningRequest` (question, context,
+**ML planning** mirrors analysis planning: `MLPlanningRequest` (question, context,
 attempt, issues, previous `MLPlan`), one provider call per attempt, the same repair table
 (shared `_plan` helper), `INVALID_ML_PLAN` issues from `validate_ml_plan`
 ([ml-pipeline.md](ml-pipeline.md#3-mlplan-ml-plan-v1)). Without an ML planner or tool the route
@@ -270,14 +270,15 @@ maximum 300).
 Worst case per workflow: `(1 route + A plan + 2 report) calls × (1 + R) HTTP requests`, i.e.
 5 × 3 = **15 requests** with defaults and 6 × 4 = 24 at the maxima, each bounded by the timeout.
 The graph never re-asks after a provider error, so SDK retries and graph attempts do not
-compound. Because the Phase 6 endpoint is synchronous, a slow provider holds the request; the
-asynchronous worker arrives in Phase 9.
+compound. The workflow runs in a background job, so a slow provider holds a worker thread,
+never an HTTP request; a job-level retry repeats the whole workflow only for transient
+provider failures and at most `CELERY_TASK_MAX_RETRIES` times ([jobs.md](jobs.md#7-retries)).
 
 **Usage metadata.** Every call (success or failure) produces an `LLMCallRecord`: `task`,
 `provider`, `model`, `prompt_version`, `attempt`, `status`, `error_code`, `latency_ms` and
 `usage {input, output, total}` (Langfuse's `usage_details` shape). Records accumulate in
-`WorkflowState.llm_calls`, appear in the API response and in failure details, and are logged as
-`llm_call_completed`. Since Phase 8 the recorder also notifies an optional `LLMCallListener`
+`WorkflowState.llm_calls`, appear in the job's stored outcome and in failure details, and are
+logged as `llm_call_completed`. The recorder also notifies an optional `LLMCallListener`
 when a call starts (`LLMCallStart`: task, provider, model, prompt version, attempt, output cap)
 and finishes (the same `LLMCallRecord`); the workflow's trace is that listener, so each call
 becomes one Langfuse generation. Listener failures are logged (`llm_call_listener_failed`,
@@ -315,7 +316,7 @@ graph sees it.
 | `planner_name`, `planning_attempts`, `analysis_plan` | analysis_planner | an `AnalysisPlan`, never text |
 | `validation_result` | validator / planner | `{valid, issues[{path, code, message}], attempt}` |
 | `analysis_result`, `visualization_spec`, `report_data` | executor / visualization / report nodes | `report_data.narrative` from report_narrative |
-| `ml_plan`, `ml_result`, `ml_visualizations` | ml_planner / ml_trainer / visualization (Phase 7) | the validated `MLPlan`, the `MLTrainingResult` (evaluation, charts data, MLflow run reference), validated chart specs with their data |
+| `ml_plan`, `ml_result`, `ml_visualizations` | ml_planner / ml_trainer / visualization | the validated `MLPlan`, the `MLTrainingResult` (evaluation, charts data, MLflow run reference), validated chart specs with their data |
 | `status`, `current_step`, `fatal_error` | control | |
 | `errors`, `warnings`, `steps`, `llm_calls` | every node (append-only reducers) | structured errors, messages, step timings, LLM call records |
 
@@ -330,11 +331,11 @@ type has a field named like a secret (tested over the whole model tree; usage co
 | `get_dataset_context` | `DatasetContextInput{dataset_id, version_id?}` → `DatasetContext` | `DatasetService` (owner-scoped) |
 | `execute_analysis_plan` | `AnalysisExecutionInput{dataset_id, version_id, plan: AnalysisPlan}` → `AnalysisResult` | **`AnalysisEngine.run`** |
 | `build_visualization_spec` | `VisualizationInput{plan, result}` → `VisualizationSpec` | `plan_visualization` |
-| `train_ml_models` | `MLTrainingInput{dataset_id, version_id, plan: MLPlan, workflow_id}` → `MLTrainingResult` | **`MLService.train`** (Phase 7) |
+| `train_ml_models` | `MLTrainingInput{dataset_id, version_id, plan: MLPlan, workflow_id}` → `MLTrainingResult` | **`MLService.train`** |
 | `build_report_data` | `ReportInput{...}` → `ReportData` | `build_report_data` |
 
 Tools are constructed per request with the authenticated user's id; no input model has a user,
-owner, SQL, code, path or key field. They are called by nodes, not by the model (Phase 6 uses no
+owner, SQL, code, path or key field. They are called by nodes, not by the model (the LLM layer uses no
 tool calling). Static tests forbid DuckDB, pyarrow, boto3, storage, compiler, executor, database,
 `os` and `subprocess` imports in the agent layer, and the same (plus `pathlib`, `socket`,
 `sqlalchemy`, `shutil`) in every module that builds prompts or handles model output.
@@ -366,18 +367,33 @@ engine, SQL and parameters, durations and steps.
 ## 10. Execution model, observability, secrets
 
 `AnalysisWorkflow.run` invokes the graph compiled once per process, synchronously, without a
-checkpointer (`checkpoint_serializer()` with an explicit allowlist is ready for Phase 9). Test
-endpoint: `POST /api/v1/datasets/{id}/workflow` (`{question, version_id?}`).
+checkpointer (`checkpoint_serializer()` with an explicit allowlist is ready for one). Over
+HTTP it runs only as a background job: `POST /api/v1/datasets/{id}/jobs`
+(`{job_type, question, version_id?}`) → a Celery worker's `JobRunner` calls
+`AnalysisWorkflow.run` with the job's `workflow_id`, owner-bound tools and two hooks from
+`WorkflowContext` ([jobs.md](jobs.md#5-execution-in-the-worker)):
+
+* `allowed_routes`: the job type narrows the routes; the orchestrator still classifies the
+  question and fails with `JOB_TYPE_MISMATCH` (`request` kind) if the route is not allowed, so
+  an analysis job never starts training;
+* `stop_check`: the node wrapper asks it before every non-terminal node; a cancellation or
+  the job's soft time limit skips the remaining node bodies (error kind `interrupted`, codes
+  `JOB_CANCELLED` / `JOB_TIMED_OUT`) and the graph ends through `handle_failure`. A failing
+  check is logged and ignored. Nothing is interrupted mid-node.
+
+The finished state becomes the job's stored outcome (`agents/outcome.py`: the result, or the
+failure details with the same redaction rules as before: internal and not-found failures
+carry no details).
 
 **Logged** (structured): `llm_call_completed` (the `LLMCallRecord`), `workflow_node_completed`,
 `workflow_completed` (status, planner, intent, attempts, LLM call count, total tokens, error code,
-duration) and `application_startup` (planner, provider, model). **Never logged:** prompts,
+duration). **Never logged:** prompts,
 completions, the question, plan values, result values, API keys, authorization headers.
 The `anthropic`, `openai`, `httpx*` and `httpcore*` loggers are pinned to WARNING whatever
 `LOG_LEVEL` is. The key is a `SecretStr` (never in `repr`, dumps or validation errors) that
 lives only in `.env`; it is passed to the SDK client and nowhere else.
 
-**Traced** (Phase 8, [observability.md](observability.md#2-langfuse-phase-8)): the graph is
+**Traced** ([observability.md](observability.md#2-langfuse)): the graph is
 not rewritten and no business logic runs in callbacks. `AnalysisWorkflow.run` opens one trace
 per `workflow_id` (via the `Tracer` in `WorkflowContext`, no-op by default) and closes it with
 the final summary (or as `failed` if the graph raises); the existing node wrapper calls
@@ -389,9 +405,10 @@ generations. Planner repairs and narrative regenerations appear as `retry_kind`
 a tracing or extraction failure can never change a node's result (tested: identical workflow
 state with a broken tracer).
 
-## 11. Boundary with Phase 9+
+## 11. Boundaries
 
-Phase 7 added the ML route (above and [ml-pipeline.md](ml-pipeline.md)); Phase 8 added tracing.
-Not implemented: Redis and Celery (Phase 9: training and the workflow move to a worker with the
-same limits; the trace id stays derived from the workflow id, so a queued workflow keeps one
-trace).
+The workflow is independent of how it is executed: tests call `AnalysisWorkflow.run` directly;
+production calls it from the job runner. The job layer adds only the two context hooks above
+and a caller-supplied `workflow_id` (so every attempt of a job is one logical workflow: one
+Langfuse trace id, one MLflow `ada.workflow_id`). Retries, cancellation state, time limits and
+recovery live in the job layer ([jobs.md](jobs.md)), never in nodes.

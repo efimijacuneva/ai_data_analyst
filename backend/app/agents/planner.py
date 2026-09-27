@@ -3,11 +3,11 @@
 The rest of the graph only sees the ``Planner`` protocol, so it does not know (or
 care) whether a plan came from a model or a lookup table.
 
-* ``LLMPlanner`` (Phase 6, default): asks the configured ``LLMProvider`` for a
+* ``LLMPlanner`` (default): asks the configured ``LLMProvider`` for a
   ``PlannerOutput`` (an AnalysisPlan or a reasoned refusal), parsed strictly. It never
   sees a query and has no way to express one.
-* ``DeterministicPlanner`` (Phase 5): maps registered example questions to fixed plan
-  templates, for runs with no LLM at all (``AGENT_PLANNER=deterministic``).
+* ``DeterministicPlanner``: maps registered example questions to fixed plan templates,
+  for runs with no LLM at all (``AGENT_PLANNER=deterministic``).
 """
 
 import re
@@ -134,14 +134,14 @@ class DeterministicPlanner:
         template = self._catalog.get(normalize_question(request.question))
         if template is None:
             raise UnsupportedRequestError(
-                "The Phase 5 deterministic planner only answers registered example "
-                "questions; natural-language planning arrives in Phase 6."
+                "The deterministic planner only answers registered example questions; "
+                "natural-language planning needs AGENT_PLANNER=llm."
             )
         # Same structural validation an LLM's JSON output will get.
         return AnalysisPlan.model_validate(template)
 
 
-# Registered demo questions for the Phase 3 sample datasets: the deterministic planner's
+# Registered demo questions for the sample datasets: the deterministic planner's
 # catalog and the offline demo responder of the fake LLM provider (demo.py).
 DEMO_CATALOG: dict[str, dict[str, Any]] = {
     "total revenue by category": {

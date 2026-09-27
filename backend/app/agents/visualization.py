@@ -2,10 +2,11 @@
 
 A spec only *names* result columns and picks an allowlisted chart type; it has no
 field that could carry JavaScript, a template or a formula, and every field
-reference is checked against the actual result columns. Rendering is a later phase.
+reference is checked against the actual result columns. Rendering belongs to a client
+(there is no server-side rendering).
 
 ``plan_visualization`` chooses a spec deterministically from the plan and result.
-``plan_ml_visualizations`` (Phase 7) maps each chart the ML engine produced (by its
+``plan_ml_visualizations`` maps each chart the ML engine produced (by its
 fixed name) to a spec. An LLM never writes a spec; any spec must pass ``validate_spec``.
 """
 
@@ -171,7 +172,7 @@ def _clip(text: str) -> str:
     return text if len(text) <= MAX_TITLE_LENGTH else text[: MAX_TITLE_LENGTH - 1] + "…"
 
 
-# --- ML charts (Phase 7) -------------------------------------------------------------------
+# --- ML charts ----------------------------------------------------------------------------
 
 
 class MLVisualization(BaseModel):

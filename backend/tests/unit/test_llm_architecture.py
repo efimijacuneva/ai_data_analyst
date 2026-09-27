@@ -1,4 +1,4 @@
-"""Architecture rules for the LLM layer (Phase 6).
+"""Architecture rules for the LLM layer.
 
 The invariant under test:
 
@@ -89,7 +89,8 @@ def test_provider_sdks_are_confined_to_their_provider_modules() -> None:
 
 def test_only_the_factory_selects_a_concrete_provider() -> None:
     assert _importers("app.llm.providers") == {"app/llm/factory.py"}
-    assert _importers("app.llm.factory") == {"app/agents/workflow.py", "app/main.py"}
+    # workflow.py builds per-run components; the worker builds one provider per process.
+    assert _importers("app.llm.factory") == {"app/agents/workflow.py", "app/workers/worker.py"}
 
 
 def test_only_config_and_factory_branch_on_the_configured_provider() -> None:

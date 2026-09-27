@@ -1,4 +1,5 @@
-"""The LangGraph workflow end to end over HTTP: sample data -> graph -> AnalysisEngine.
+"""The LangGraph workflow end to end over HTTP, as a background job: submit (202) ->
+the worker's runner (run inline by the test queue) -> graph -> AnalysisEngine -> result.
 
 Expected values are recomputed from the original CSVs with the csv module.
 """
@@ -20,7 +21,9 @@ from app.llm.providers.fake import FakeLLMProvider
 from app.main import create_app
 from app.services.analysis.service import AnalysisEngine
 from app.services.storage.s3 import S3ObjectStorage
-from tests.factories import DATASETS, PASSWORD, register_and_login, upload
+from app.workers.runner import JobRunner
+from tests.factories import PASSWORD, register_and_login, upload
+from tests.job_fakes import InlineJobQueue, ask, failed, submit_job, succeeded
 
 pytestmark = pytest.mark.integration
 
@@ -51,17 +54,8 @@ def uploaded(api_client: TestClient, owner: dict[str, str], sample_data_dir: Pat
     return _get
 
 
-def ask(
-    client: TestClient, headers: dict[str, str], dataset_id: str, question: str, **extra: Any
-) -> Any:
-    return client.post(
-        f"{DATASETS}/{dataset_id}/workflow", headers=headers, json={"question": question, **extra}
-    )
-
-
-def ok(response: Any) -> dict[str, Any]:
-    assert response.status_code == 200, response.text
-    body: dict[str, Any] = response.json()
+def ok(job_result: dict[str, Any]) -> dict[str, Any]:
+    body = succeeded(job_result)
     assert body["status"] == "succeeded"
     # Every demo answer's narrative must pass the grounding check on the real data.
     assert body["report_data"]["narrative"]["grounding"] == "passed", body["warnings"]
@@ -204,28 +198,25 @@ def test_row_query_becomes_a_scatter_and_reports_truncation(
 def test_unsupported_question_is_rejected_before_any_query(
     api_client: TestClient, owner: dict[str, str], uploaded: Any
 ) -> None:
-    response = ask(api_client, owner, uploaded("sales.csv"), "which region should we expand into")
+    failure = failed(
+        ask(api_client, owner, uploaded("sales.csv"), "which region should we expand into")
+    )
 
-    assert response.status_code == 422
-    error = response.json()["error"]
-    assert error["code"] == "UNSUPPORTED_REQUEST"
-    assert error["details"]["status"] == "planning_failed"
+    assert failure["code"] == "UNSUPPORTED_REQUEST"
+    assert failure["status"] == "planning_failed"
     # Rejected by intent routing, before the dataset is even read.
-    assert [s["node"] for s in error["details"]["steps"]] == ["orchestrator", "handle_failure"]
-    assert [c["task"] for c in error["details"]["llm_calls"]] == ["route"]
+    assert [s["node"] for s in failure["steps"]] == ["orchestrator", "handle_failure"]
+    assert [c["task"] for c in failure["llm_calls"]] == ["route"]
 
 
 def test_plan_invalid_for_this_dataset_is_rejected_by_the_validator(
     api_client: TestClient, owner: dict[str, str], uploaded: Any
 ) -> None:
     # A sales question against the customers dataset: no revenue/product_category columns.
-    response = ask(api_client, owner, uploaded("customers.csv"), "total revenue by category")
+    details = failed(ask(api_client, owner, uploaded("customers.csv"), "total revenue by category"))
 
-    assert response.status_code == 422
-    error = response.json()["error"]
     # Default AGENT_MAX_PLANNING_ATTEMPTS=2: one repair round, then a final error.
-    assert error["code"] == "PLANNING_ATTEMPTS_EXHAUSTED"
-    details = error["details"]
+    assert details["code"] == "PLANNING_ATTEMPTS_EXHAUSTED"
     assert details["status"] == "validation_failed"
     assert details["node"] == "analysis_validator"
     assert [c["attempt"] for c in details["llm_calls"] if c["task"] == "plan"] == [1, 2]
@@ -241,7 +232,7 @@ def test_other_users_dataset_is_404_without_details(api_client: TestClient, uplo
     sales = uploaded("sales.csv")
     intruder = register_and_login(api_client, "intruder@example.com")
 
-    response = ask(api_client, intruder, sales, "total revenue by category")
+    response = submit_job(api_client, intruder, sales, "total revenue by category")
 
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "DATASET_NOT_FOUND"
@@ -251,7 +242,7 @@ def test_other_users_dataset_is_404_without_details(api_client: TestClient, uplo
 def test_missing_version_is_404(
     api_client: TestClient, owner: dict[str, str], uploaded: Any
 ) -> None:
-    response = ask(
+    response = submit_job(
         api_client,
         owner,
         uploaded("sales.csv"),
@@ -263,11 +254,22 @@ def test_missing_version_is_404(
     assert response.json()["error"]["code"] == "DATASET_VERSION_NOT_FOUND"
 
 
+def _client(
+    settings: Settings,
+    database: Database,
+    storage: S3ObjectStorage,
+    provider: FakeLLMProvider | None = None,
+) -> Any:
+    runner = JobRunner(database=database, storage=storage, settings=settings, provider=provider)
+    queue = InlineJobQueue(runner, max_retries=settings.celery_task_max_retries)
+    return TestClient(create_app(settings, database, storage, job_queue=queue))
+
+
 def test_engine_result_limit_surfaces_as_execution_failure(
     db_settings: Settings, database: Database, storage: S3ObjectStorage, sample_data_dir: Path
 ) -> None:
     settings = db_settings.model_copy(update={"analysis_max_result_rows": 3})
-    with TestClient(create_app(settings, database, storage)) as client:
+    with _client(settings, database, storage) as client:
         headers = register_and_login(client, "limits@example.com")
         dataset = upload(
             client,
@@ -275,17 +277,14 @@ def test_engine_result_limit_surfaces_as_execution_failure(
             (sample_data_dir / "customers.csv").read_bytes(),
             filename="customers.csv",
         )
-        response = ask(client, headers, dataset.json()["dataset"]["id"], "customers by region")
+        dataset_id = dataset.json()["dataset"]["id"]
+        failure = failed(ask(client, headers, dataset_id, "customers by region"))
 
-    assert response.status_code == 422
-    error = response.json()["error"]
-    assert (error["code"], error["details"]["status"]) == ("RESULT_TOO_LARGE", "execution_failed")
+    assert (failure["code"], failure["status"]) == ("RESULT_TOO_LARGE", "execution_failed")
 
 
 def test_workflow_requires_authentication(api_client: TestClient, uploaded: Any) -> None:
-    response = api_client.post(
-        f"{DATASETS}/{uploaded('sales.csv')}/workflow", json={"question": "x"}
-    )
+    response = submit_job(api_client, {}, uploaded("sales.csv"), "x")
 
     assert response.status_code == 401
 
@@ -293,18 +292,22 @@ def test_workflow_requires_authentication(api_client: TestClient, uploaded: Any)
 @pytest.mark.parametrize(
     "body",
     [
-        {"question": ""},
-        {"question": "x" * 2001},
-        {"question": "q", "sql": "SELECT 1"},
-        {"question": "q", "plan": {"select": ["revenue"]}},  # plans come from the planner only
-        {"question": "q", "user_id": str(uuid.uuid4())},
+        {"job_type": "analysis", "question": ""},
+        {"job_type": "analysis", "question": "x" * 2001},
+        {"job_type": "analysis", "question": "q", "sql": "SELECT 1"},
+        # plans come from the planner only
+        {"job_type": "analysis", "question": "q", "plan": {"select": ["revenue"]}},
+        {"job_type": "analysis", "question": "q", "user_id": str(uuid.uuid4())},
+        {"question": "q"},  # the job type is required
+        {"job_type": "shell", "question": "q"},  # a closed enum, never a task name
+        {"job_type": "jobs.run_analysis", "question": "q"},
     ],
 )
 def test_request_body_is_strict(
     api_client: TestClient, owner: dict[str, str], uploaded: Any, body: dict[str, Any]
 ) -> None:
     response = api_client.post(
-        f"{DATASETS}/{uploaded('sales.csv')}/workflow", headers=owner, json=body
+        f"/api/v1/datasets/{uploaded('sales.csv')}/jobs", headers=owner, json=body
     )
 
     assert response.status_code == 422
@@ -349,7 +352,7 @@ def test_response_and_logs_hold_no_secrets(
 
     with caplog.at_level(logging.INFO):
         body = ok(ask(api_client, owner, sales, "total revenue by category"))
-        ask(api_client, owner, sales, private_question)
+        failed(ask(api_client, owner, sales, private_question))
 
     rendered = str(body)
     for secret in (token, PASSWORD, "hashed_password", "Bearer"):
@@ -365,7 +368,7 @@ def test_response_and_logs_hold_no_secrets(
     assert all("question" not in r.__dict__ for r in completed)
 
 
-def test_unexpected_node_failure_is_a_generic_500(
+def test_unexpected_node_failure_is_a_generic_failure(
     api_client: TestClient,
     owner: dict[str, str],
     uploaded: Any,
@@ -378,40 +381,35 @@ def test_unexpected_node_failure_is_a_generic_500(
 
     monkeypatch.setattr(nodes, "build_report_data", broken)
 
-    response = ask(api_client, owner, uploaded("sales.csv"), "total revenue by category")
+    body = ask(api_client, owner, uploaded("sales.csv"), "total revenue by category")
 
-    assert response.status_code == 500
-    error = response.json()["error"]
-    assert error["code"] == "INTERNAL_ERROR"
-    assert error["message"] == "An unexpected error occurred."
-    assert set(error["details"]) == {"workflow_id"}  # for support; nothing internal
-    assert "stack detail" not in response.text
-    assert "Traceback" not in response.text
+    failure = failed(body)
+    assert failure["code"] == "UNEXPECTED_NODE_FAILURE"
+    assert failure["message"] == "An unexpected error occurred in the analysis workflow."
+    # for support: the workflow id; nothing internal (no node, steps, plans or calls)
+    assert (failure["kind"], failure["node"], failure["steps"]) == ("internal", None, [])
+    assert "stack detail" not in str(body)
+    assert "Traceback" not in str(body)
 
 
 # --- LLM configuration over HTTP ---------------------------------------------------------------
 
 
-def _client(settings: Settings, database: Database, storage: S3ObjectStorage, **kw: Any) -> Any:
-    return TestClient(create_app(settings, database, storage, **kw))
-
-
-def test_provider_timeout_is_a_504_with_safe_details(
+def test_provider_timeout_fails_the_job_with_safe_details(
     db_settings: Settings, database: Database, storage: S3ObjectStorage, sample_data_dir: Path
 ) -> None:
     fake = FakeLLMProvider(script={"route": [LLMTimeoutError()]})
-    with _client(db_settings, database, storage, llm_provider=fake) as client:
+    settings = db_settings.model_copy(update={"celery_task_max_retries": 0})
+    with _client(settings, database, storage, provider=fake) as client:
         headers = register_and_login(client, "timeout@example.com")
         dataset = upload(
             client, headers, (sample_data_dir / "sales.csv").read_bytes(), filename="sales.csv"
         )
-        response = ask(client, headers, dataset.json()["dataset"]["id"], "total revenue")
+        failure = failed(ask(client, headers, dataset.json()["dataset"]["id"], "total revenue"))
 
-    assert response.status_code == 504
-    error = response.json()["error"]
-    assert (error["code"], error["details"]["status"]) == ("LLM_TIMEOUT", "failed")
-    assert error["message"] == "The language model did not respond in time."
-    [call] = error["details"]["llm_calls"]
+    assert (failure["code"], failure["status"]) == ("LLM_TIMEOUT", "failed")
+    assert failure["message"] == "The language model did not respond in time."
+    [call] = failure["llm_calls"]
     assert (call["task"], call["status"], call["error_code"]) == ("route", "error", "LLM_TIMEOUT")
 
 
@@ -420,14 +418,11 @@ def test_deterministic_planner_needs_no_llm(
 ) -> None:
     settings = db_settings.model_copy(update={"agent_planner": "deterministic"})
     with _client(settings, database, storage) as client:
-        assert client.app.state.llm_provider is None
         headers = register_and_login(client, "no-llm@example.com")
         dataset = upload(
             client, headers, (sample_data_dir / "sales.csv").read_bytes(), filename="sales.csv"
         )
-        response = ask(client, headers, dataset.json()["dataset"]["id"], "top customers")
+        body = succeeded(ask(client, headers, dataset.json()["dataset"]["id"], "top customers"))
 
-    assert response.status_code == 200, response.text
-    body = response.json()
     assert (body["planner"], body["intent"], body["llm_calls"]) == ("deterministic", "analysis", [])
     assert body["report_data"]["narrative"]["source"] == "fact_only"

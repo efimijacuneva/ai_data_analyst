@@ -1,7 +1,7 @@
 """Structured logging with request/analysis context and secret redaction.
 
 Every log line carries the current context (request_id, user_id, dataset_id,
-analysis_id, step) taken from contextvars, so API and worker logs can be
+analysis_id, job_id, step) taken from contextvars, so API and worker logs can be
 correlated. Values under sensitive-looking keys are masked before output.
 """
 
@@ -21,6 +21,7 @@ request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
 user_id_var: ContextVar[str | None] = ContextVar("user_id", default=None)
 dataset_id_var: ContextVar[str | None] = ContextVar("dataset_id", default=None)
 analysis_id_var: ContextVar[str | None] = ContextVar("analysis_id", default=None)
+job_id_var: ContextVar[str | None] = ContextVar("job_id", default=None)
 step_var: ContextVar[str | None] = ContextVar("step", default=None)
 
 _CONTEXT_VARS: dict[str, ContextVar[str | None]] = {
@@ -28,6 +29,7 @@ _CONTEXT_VARS: dict[str, ContextVar[str | None]] = {
     "user_id": user_id_var,
     "dataset_id": dataset_id_var,
     "analysis_id": analysis_id_var,
+    "job_id": job_id_var,
     "step": step_var,
 }
 
@@ -141,9 +143,14 @@ QUIET_LOGGERS = (
     "httpx2",
     "httpcore",
     "httpcore2",
-    # Langfuse SDK and its OpenTelemetry exporter log span payloads at DEBUG (Phase 8).
+    # Langfuse SDK and its OpenTelemetry exporter log span payloads at DEBUG.
     "langfuse",
     "opentelemetry",
+    # Celery/kombu attach task arguments and broker details to their INFO records; the
+    # job runner logs the safe lifecycle events (job_started, job_finished) instead.
+    "celery",
+    "kombu",
+    "amqp",
 )
 
 

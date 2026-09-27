@@ -5,7 +5,7 @@
 #
 #   ${POSTGRES_DB}       application database (created by the image itself)
 #   ${POSTGRES_DB}_test  isolated database for the automated test suite
-#   mlflow               MLflow tracking backend store (used from Phase 7)
+#   mlflow               MLflow tracking backend store
 set -eu
 
 create_database() {

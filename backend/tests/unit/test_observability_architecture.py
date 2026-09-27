@@ -1,4 +1,4 @@
-"""Architecture rules for observability (Phase 8).
+"""Architecture rules for observability.
 
 1. Langfuse and OpenTelemetry are used only inside app/observability; the Langfuse SDK
    only in langfuse_tracer.py. Business logic (services, llm, analysis, ML) never
@@ -64,11 +64,11 @@ def test_business_logic_never_depends_on_observability() -> None:
         "app/agents/observation.py",  # the agent layer's only tracing contact (guarded)
         "app/agents/nodes.py",  # WorkflowContext fields (protocol types, no-op defaults)
         "app/agents/workflow.py",  # wiring
-        "app/api/dependencies.py",  # wiring
-        "app/main.py",  # wiring
+        "app/workers/runner.py",  # hands the worker's tracer to the workflow (protocol type)
+        "app/workers/worker.py",  # worker process wiring (builds the tracer)
     }
     assert {u for u in users if not u.startswith("app/observability/")} == allowed
-    for module in ("app/agents/nodes.py", "app/agents/workflow.py", "app/api/dependencies.py"):
+    for module in ("app/agents/nodes.py", "app/agents/workflow.py", "app/workers/runner.py"):
         imported = _imports(APP_DIR.parent / module)
         assert "app.observability.langfuse_tracer" not in imported
         assert "app.observability.factory" not in imported
@@ -120,7 +120,14 @@ def test_the_adapter_never_sends_observation_input_or_output() -> None:
     [
         (
             WorkflowTraceStart,
-            {"workflow_id", "user_id", "dataset_id", "requested_version_id", "request_id"},
+            {
+                "workflow_id",
+                "user_id",
+                "dataset_id",
+                "requested_version_id",
+                "request_id",
+                "job_id",
+            },
         ),
         (
             LLMCallStart,
