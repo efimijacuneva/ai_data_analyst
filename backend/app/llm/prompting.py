@@ -17,7 +17,14 @@ import re
 from typing import Any
 
 ALLOWED_TAGS = frozenset(
-    {"user_question", "dataset_context", "previous_attempt", "analysis_facts", "grounding_feedback"}
+    {
+        "user_question",
+        "dataset_context",
+        "previous_attempt",
+        "analysis_facts",
+        "grounding_feedback",
+        "structure_feedback",
+    }
 )
 
 

@@ -128,7 +128,8 @@ language understanding.
 ```text
 provider.complete → stop reason (refused → LLM_REFUSED, max_tokens → LLM_OUTPUT_TOO_LONG)
   → size limit (20,000 chars) → json.loads (LLM_MALFORMED_OUTPUT)
-  → OutputModel.model_validate(strict=True) (INVALID_ANALYSIS_PLAN with issues)
+  → OutputModel.model_validate(strict=True) (LLM_SCHEMA_MISMATCH with issues; the message
+    names the task: routing decision, analysis plan, ML plan or summary)
 ```
 
 One provider-independent function (`structured.generate`) does this for every call. Strict mode
@@ -207,12 +208,19 @@ verifies the generated text against **that same payload**:
 | categories | quoted strings and capitalised words that do not start a sentence must occur in the facts' vocabulary |
 | claims | causal, predictive, correlational and prescriptive phrasing ("because", "will", "correlated", "should", ...) is rejected: the engine computes descriptive results only |
 
-Flow: first answer → check → on failure **one** regeneration with the issues as feedback →
-check → on failure (or any LLM error) the node uses the **fact-only narrative** (key metrics and
-warnings rendered as sentences) and records a non-fatal `REPORT_GROUNDING_FAILED` (or the LLM
-error code) plus a warning. The computed answer is never lost. `ReportNarrative` records
-`source` (`llm` | `fact_only`), `grounding` (`passed` | `not_applicable`), `llm_attempts` and the
-rejected issues. `AGENT_REPORT_NARRATIVE=false` uses the fact-only writer without an LLM call.
+Flow: first answer → an **unusable** answer (wrong structure `LLM_SCHEMA_MISMATCH`, invalid JSON
+`LLM_MALFORMED_OUTPUT`, too long `LLM_OUTPUT_TOO_LONG`) or a failed grounding check gets **one**
+regeneration, with the issues as feedback (`<structure_feedback>` or `<grounding_feedback>`) →
+on a second rejection, or any provider error or refusal (not repaired by re-asking), the node
+uses the **fact-only narrative** (key metrics and warnings rendered as sentences) and records a
+non-fatal error with the last cause's code plus a warning that names it, e.g. "The language
+model's summary did not have the required structure; a fact-only summary is shown instead."
+The computed answer is never lost. `ReportNarrative` records `source` (`llm` | `fact_only`),
+`grounding` (`passed` | `not_applicable`), `llm_attempts`, the rejected grounding issues, and
+`rejected_output_issues`: per unusable answer `{attempt, path, code}` only. The path keeps
+only the expected field names and list positions (a key the model invented becomes `*`), the
+code only plain validation types; no content of the answer is stored.
+`AGENT_REPORT_NARRATIVE=false` uses the fact-only writer without an LLM call.
 
 **Limitations (by design, conservative):** the check is lexical. It cannot tell whether a
 correct number is attributed to the right category, it does not check numbers written as words
@@ -249,7 +257,7 @@ available through `POST /api/v1/datasets/{id}/models`).
 | unusable answer: malformed JSON, schema violation, truncated/oversized | **repair**: planner again with the issues (and no plan) while attempts remain |
 | plan fails schema-aware validation | **repair**: planner again with the rejected plan and its issues while attempts remain |
 | refusal (`LLM_REFUSED`) or provider error | fatal, not re-asked |
-| attempts exhausted | `PLANNING_ATTEMPTS_EXHAUSTED` (validation_failed) with the last issues; with `AGENT_MAX_PLANNING_ATTEMPTS=1` the specific code (`INVALID_ANALYSIS_PLAN`, `LLM_MALFORMED_OUTPUT`, ...) |
+| attempts exhausted | `PLANNING_ATTEMPTS_EXHAUSTED` (validation_failed) with the last issues; with `AGENT_MAX_PLANNING_ATTEMPTS=1` the specific code (`INVALID_ANALYSIS_PLAN`, `LLM_SCHEMA_MISMATCH`, `LLM_MALFORMED_OUTPUT`, ...) |
 
 Validator issues are structured `{path, code, message}` produced by our own validation (never a
 raw SQL or provider error).
@@ -262,9 +270,11 @@ the highest ...", "top 5 products"), every group-by column that no filter refere
 rank first and become the answer (found in testing: 66 sales rows without a region have the
 highest average order value). Breakdowns without a limit keep the missing group, which is
 worth showing; an explicit filter on the column (e.g. `is_null`) is left alone. The added
-filter is visible in the validated plan and the SQL, and the result carries the warning
-"Rows with a missing 'region' were excluded from this top-N result." If the adjusted plan
-would not validate (e.g. at the filter or operation limit), the planned one runs unchanged.
+filter is visible in the validated plan and the SQL. Whenever the plan that runs excludes
+missing group keys with `is_not_null`, whether this rule or the planner wrote the filter
+(the planner prompt asks for it), the result carries the warning "Rows with a missing
+'region' were excluded from this top-N result." If the adjusted plan would not validate
+(e.g. at the filter or operation limit), the planned one runs unchanged, without the note.
 
 **Intent routing** runs in the orchestrator before any dataset access, on the question alone.
 The result is a validated `RouteDecision`; `ROUTES = {"analysis": "analysis", "ml": "ml"}`
@@ -316,7 +326,7 @@ exception type only) and never affect the call.
 |---|---|---|---|
 | `succeeded` | complete (visualization or narrative problems only add warnings) | | 200 |
 | `planning_failed` | `planning` | `UNSUPPORTED_REQUEST`, `INTENT_NOT_RECOGNIZED`, `LLM_REFUSED`, `PLANNING_FAILED` | 422 |
-| `validation_failed` | `validation` | `INVALID_ANALYSIS_PLAN`, `PLANNING_ATTEMPTS_EXHAUSTED`, `LLM_MALFORMED_OUTPUT`, `LLM_OUTPUT_TOO_LONG`, `PLAN_NOT_STRUCTURED` | 422 |
+| `validation_failed` | `validation` | `INVALID_ANALYSIS_PLAN` (a well-formed plan that breaks the dataset's rules), `PLANNING_ATTEMPTS_EXHAUSTED`, `LLM_SCHEMA_MISMATCH` (an answer of the wrong structure, any task), `LLM_MALFORMED_OUTPUT`, `LLM_OUTPUT_TOO_LONG`, `PLAN_NOT_STRUCTURED` | 422 |
 | `validation_failed` | `validation` (ML) | `INVALID_ML_PLAN`, ML data rules (`ML_SINGLE_CLASS`, `ML_TOO_FEW_ROWS`, `ML_TARGET_LEAKAGE`, ...) | 422 |
 | `execution_failed` | `execution` | engine limits and failures; ML limits (`ML_TOO_MANY_ROWS`, `ML_MATRIX_TOO_LARGE`, `ML_TRAINING_TIMEOUT`, `ML_MEMORY_LIMIT`, `ML_MODEL_TOO_LARGE`), `ML_TRACKING_UNAVAILABLE` (503), `ML_TRAINING_FAILED` (500) | 422 (500/503 for data/storage/MLflow) |
 | `failed` | `provider` | `LLM_TIMEOUT` (504), `LLM_RATE_LIMITED`, `LLM_UNAVAILABLE`, `LLM_AUTHENTICATION_FAILED`, `LLM_NOT_CONFIGURED` (503), `LLM_REQUEST_FAILED` (502) | 502–504 |

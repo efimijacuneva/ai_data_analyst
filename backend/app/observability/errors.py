@@ -18,6 +18,7 @@ _EXACT = {
     "LLM_ERROR": "provider_error",
     "LLM_MALFORMED_OUTPUT": "malformed_output",
     "LLM_OUTPUT_TOO_LONG": "malformed_output",
+    "LLM_SCHEMA_MISMATCH": "malformed_output",
     "LLM_REFUSED": "planning_failed",
     "UNSUPPORTED_REQUEST": "planning_failed",
     "INTENT_NOT_RECOGNIZED": "planning_failed",

@@ -177,8 +177,8 @@ def test_invalid_plan_is_repaired_with_the_previous_plan_and_its_issues() -> Non
     ("bad_answer", "code"),
     [
         ("I think you should group by category.", "LLM_MALFORMED_OUTPUT"),
-        (plan_reply({"sql": "SELECT * FROM dataset"}), "INVALID_ANALYSIS_PLAN"),
-        (plan_reply({**REVENUE_BY_CATEGORY, "limit": "10"}), "INVALID_ANALYSIS_PLAN"),
+        (plan_reply({"sql": "SELECT * FROM dataset"}), "LLM_SCHEMA_MISMATCH"),
+        (plan_reply({**REVENUE_BY_CATEGORY, "limit": "10"}), "LLM_SCHEMA_MISMATCH"),
         (LLMResponse(text='{"decision": "pl', stop_reason="max_tokens"), "LLM_OUTPUT_TOO_LONG"),
     ],
 )
@@ -365,12 +365,8 @@ def test_persistently_ungrounded_narrative_falls_back_to_facts(bad: dict[str, An
     assert error.message in state.report_data.warnings
 
 
-@pytest.mark.parametrize(
-    "failure",
-    [LLMTimeoutError(), "not json", {"summary": "x", "key_points": [], "caveats": [], "code": "x"}],
-)
-def test_narrative_failures_fall_back_to_facts(failure: Any) -> None:
-    fake = provider(report=[failure])
+def test_a_provider_failure_falls_back_to_facts_without_asking_again() -> None:
+    fake = provider(report=[LLMTimeoutError()])
 
     state = run_llm_workflow(fake)
 
@@ -378,8 +374,14 @@ def test_narrative_failures_fall_back_to_facts(failure: Any) -> None:
     assert state.report_data is not None
     assert state.report_data.narrative is not None
     assert state.report_data.narrative.source == "fact_only"
-    assert len(requests(fake, "report")) == 1  # only grounding failures are regenerated
-    assert state.errors[0].fatal is False
+    # Re-asking does not repair a provider failure (unusable answers: test_agent_narrative.py).
+    assert len(requests(fake, "report")) == 1
+    [error] = state.errors
+    assert (error.code, error.fatal) == ("LLM_TIMEOUT", False)
+    assert error.message == (
+        "The language model did not respond in time for the summary; "
+        "a fact-only summary is shown instead."
+    )
 
 
 def test_narrative_can_be_disabled() -> None:

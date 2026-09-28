@@ -301,3 +301,24 @@ Two issues found while testing the web UI with a real LLM (Groq, `openai/gpt-oss
   60 tests. All automated tests use the offline fake provider; a live check against a real LLM
   is pending the owner's approval.
 
+### Unusable model answers (2026-09-28)
+
+Found in a live run with Groq: the planner wrote the missing-group filter itself, so no note
+was shown; and a summary with the wrong structure was labelled `INVALID_ANALYSIS_PLAN`, not
+asked again, left no trace of what was wrong, and was reported as "could not be verified".
+
+- The missing-group note describes the plan that runs, whoever wrote the `is_not_null` filter
+  (`missing_group_note` in `plan_rules.py`).
+- Structure errors of any task have one code, `LLM_SCHEMA_MISMATCH`, with task-specific wording
+  (routing decision, analysis plan, ML plan, summary); `INVALID_ANALYSIS_PLAN` again means only
+  a well-formed plan that breaks the dataset's rules. UI failure title and telemetry category
+  (`malformed_output`) added.
+- The summary gets one regeneration for an unusable answer (wrong structure, invalid JSON, too
+  long), as for an ungrounded one, with the issues in a new `<structure_feedback>` block.
+- `ReportNarrative.rejected_output_issues` records `{attempt, path, code}` only: expected field
+  names and list positions (invented keys become `*`), plain validation codes; no content.
+- The fallback warning names the actual cause (structure, invalid JSON, length, grounding,
+  refusal, timeout, rate limit).
+- Verified: 1476 backend tests (+32), 99% branch coverage, ruff and mypy strict clean; frontend
+  61 tests. Offline fake provider only; no live LLM check yet.
+

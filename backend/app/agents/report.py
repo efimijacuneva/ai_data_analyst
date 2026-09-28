@@ -83,6 +83,19 @@ class GroundingIssue(_Frozen):
     message: str
 
 
+class OutputIssue(_Frozen):
+    """Why a model answer was unusable: where and which rule, never the answer's content.
+
+    ``path`` names only fields of the expected structure and list positions (anything else,
+    such as a key the model invented, is ``*``); ``code`` is a validation error type
+    (``too_long``, ``missing``, ``malformed_json``, ...).
+    """
+
+    attempt: int = Field(ge=1)
+    path: str = Field(max_length=100)
+    code: str = Field(max_length=64)
+
+
 class ReportNarrative(_Frozen):
     summary: str
     key_points: list[str]
@@ -93,6 +106,8 @@ class ReportNarrative(_Frozen):
     llm_attempts: int = 0
     # Why LLM text was rejected before falling back to the fact-only narrative.
     rejected_issues: list[GroundingIssue] = Field(default_factory=list)
+    # Answers rejected as unusable (wrong structure, invalid JSON, too long), per attempt.
+    rejected_output_issues: list[OutputIssue] = Field(default_factory=list)
 
 
 MAX_TOP_FEATURES = 10

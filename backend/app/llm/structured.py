@@ -32,6 +32,12 @@ logger = logging.getLogger(__name__)
 
 MAX_RESPONSE_CHARS = 20_000  # far above any valid plan/route/narrative; bounds parsing work
 MAX_ISSUES = 20
+SCHEMA_MISMATCH_MESSAGES: dict[LLMTask, str] = {
+    "route": "The language model's routing decision did not match the required structure.",
+    "plan": "The language model's analysis plan did not match the required structure.",
+    "ml_plan": "The language model's ML plan did not match the required structure.",
+    "report": "The language model's summary did not match the required structure.",
+}
 
 
 class LLMUsageRecord(BaseModel):
@@ -141,7 +147,7 @@ def generate[T: BaseModel](
     try:
         response = provider.complete(request)
         usage = response.usage
-        value = parse_output(response.text, response.stop_reason, output_model)
+        value = parse_output(response.text, response.stop_reason, output_model, task=request.task)
     except LLMError as exc:
         _record(provider, request, attempt, started, usage, recorder, error_code=exc.code)
         raise
@@ -149,7 +155,9 @@ def generate[T: BaseModel](
     return StructuredResult(value=value, record=record)
 
 
-def parse_output[T: BaseModel](text: str, stop_reason: str, output_model: type[T]) -> T:
+def parse_output[T: BaseModel](
+    text: str, stop_reason: str, output_model: type[T], *, task: LLMTask | None = None
+) -> T:
     if stop_reason == "refused":
         raise LLMRefusalError()
     if stop_reason == "max_tokens" or len(text) > MAX_RESPONSE_CHARS:
@@ -173,7 +181,8 @@ def parse_output[T: BaseModel](text: str, stop_reason: str, output_model: type[T
     try:
         return output_model.model_validate(data, strict=True)
     except ValidationError as exc:
-        raise LLMSchemaValidationError(issues=validation_issues(exc)) from None
+        message = SCHEMA_MISMATCH_MESSAGES[task] if task is not None else None
+        raise LLMSchemaValidationError(message, issues=validation_issues(exc)) from None
 
 
 def validation_issues(exc: ValidationError) -> list[dict[str, str]]:

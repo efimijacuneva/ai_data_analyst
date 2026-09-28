@@ -146,8 +146,8 @@ version, attempt, status, latency and token usage. With the default offline prov
 `outcome.failure` (failed): `{workflow_id, status, kind, code, message, node, issues,
 analysis_plan, ml_plan, steps, llm_calls}` with the workflow's code: `UNSUPPORTED_REQUEST`,
 `INTENT_NOT_RECOGNIZED`, `INVALID_ANALYSIS_PLAN`, `PLANNING_ATTEMPTS_EXHAUSTED`,
-`LLM_MALFORMED_OUTPUT`, `LLM_REFUSED`, `JOB_TYPE_MISMATCH`, engine codes (`RESULT_TOO_LARGE`, ...),
-ML codes (section 6b), provider codes (`LLM_UNAVAILABLE`, `LLM_TIMEOUT`, ... after bounded
+`LLM_SCHEMA_MISMATCH`, `LLM_MALFORMED_OUTPUT`, `LLM_REFUSED`, `JOB_TYPE_MISMATCH`, engine codes
+(`RESULT_TOO_LARGE`, ...), ML codes (section 6b), provider codes (`LLM_UNAVAILABLE`, `LLM_TIMEOUT`, ... after bounded
 retries), `JOB_TIMED_OUT`. Internal and not-found failures carry only code, message and
 workflow id. `outcome` is `null` when the workflow never ran; the job's `error_code` then says
 why: `JOB_CANCELLED`, `JOB_QUEUE_TIMEOUT`, `JOB_WORKER_LOST`, `JOB_TIMED_OUT`,

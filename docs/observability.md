@@ -167,7 +167,8 @@ the `grounding` event says `passed` or `fallback`. Transport retries inside the 
 generation's latency (see agents.md §5).
 
 **Error categories** (`app/observability/errors.py`) are derived from the existing safe error
-codes: `timeout`, `authentication_error`, `rate_limited`, `provider_error`, `malformed_output`,
+codes: `timeout`, `authentication_error`, `rate_limited`, `provider_error`, `malformed_output`
+(`LLM_MALFORMED_OUTPUT`, `LLM_OUTPUT_TOO_LONG`, `LLM_SCHEMA_MISMATCH`),
 `validation_error`, `planning_failed`, `grounding_failed`, `execution_failed`,
 `ml_training_failed`, `artifact_error`, `tracking_error`, `not_found`, `internal_error`, ...
 No exception text or message is ever used.

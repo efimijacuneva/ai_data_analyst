@@ -70,7 +70,16 @@ make frontend-check  # frontend only: format check, lint, typecheck, unit tests
 These run `docker compose run --rm api pytest --cov` inside the dev image. `TEST_DATABASE_URL`
 is injected by Compose.
 
-Current suite: **1444 tests** (unit 1136, API 207, integration 101), 99% branch coverage.
+Current suite: **1476 tests** (unit 1168, API 207, integration 101), 99% branch coverage.
+
+**Unusable model answers** added 32 tests (`test_agent_narrative.py`, `test_llm_core.py`,
+`test_agent_plan_rules.py`): a summary with the wrong structure is regenerated once and can
+succeed; a persistently unusable one falls back with a warning naming the cause; mixed
+structure/grounding failures report the last cause; rejected answers are recorded by path and
+code only (an invented key and its value never reach the stored result); one neutral
+`LLM_SCHEMA_MISMATCH` code with task-specific wording; and the missing-group note when the
+planner, not the rule, wrote the filter. The frontend has 61 tests (a failure title for
+unusable model answers).
 
 **Answer rules and readable narratives** added 31 tests: the top-N missing-group rule
 (`test_agent_plan_rules.py`, incl. the fallback when the adjusted plan would not validate),

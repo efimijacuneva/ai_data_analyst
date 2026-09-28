@@ -95,7 +95,13 @@ class LLMOutputTooLongError(LLMOutputError):
 
 
 class LLMSchemaValidationError(LLMOutputError):
-    code = "INVALID_ANALYSIS_PLAN"
+    """Valid JSON of the wrong shape, for any task (route, plan, ml_plan, report).
+
+    The code is task-neutral; ``parse_output`` words the message for the task. It is not
+    INVALID_ANALYSIS_PLAN, which means a well-formed plan that fails the dataset's rules.
+    """
+
+    code = "LLM_SCHEMA_MISMATCH"
     message = "The language model's answer did not match the required structure."
 
 

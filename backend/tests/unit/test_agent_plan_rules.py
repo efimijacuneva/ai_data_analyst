@@ -1,4 +1,5 @@
-"""Answer rules applied to a valid plan: top-N groups never include a missing group key."""
+"""Answer rules applied to a valid plan: top-N groups never include a missing group key, and
+the result says so whenever missing keys were excluded, whoever wrote the filter."""
 
 import datetime as dt
 from typing import Any
@@ -6,7 +7,7 @@ from typing import Any
 import pytest
 
 from app.agents.nodes import WorkflowContext
-from app.agents.plan_rules import exclude_missing_group_keys
+from app.agents.plan_rules import exclude_missing_group_keys, missing_group_note
 from app.agents.workflow import AnalysisWorkflow
 from app.services.analysis.errors import PlanIssue
 from app.services.analysis.plan import MAX_FILTERS, AnalysisPlan
@@ -31,7 +32,9 @@ AVG_BY_REGION: dict[str, Any] = {
 }
 TOP_REGION: dict[str, Any] = {**AVG_BY_REGION, "limit": 1}
 NOT_NULL_REGION = {"column": "region", "op": "is_not_null"}
-WARNING = "Rows with a missing 'region' were excluded from this top-N result."
+# The live case: the planner (prompt planner-v2) wrote the filter itself.
+TOP_REGION_FILTERED_BY_PLANNER: dict[str, Any] = {**TOP_REGION, "filters": [NOT_NULL_REGION]}
+NOTE = "Rows with a missing 'region' were excluded from this top-N result."
 
 
 def _region_result() -> AnalysisResult:
@@ -56,14 +59,13 @@ def _filters(plan: AnalysisPlan) -> list[dict[str, Any]]:
     return [f.model_dump(mode="json") for f in plan.filters]
 
 
-# --- the rule -----------------------------------------------------------------------------------
+# --- adjusting the plan ------------------------------------------------------------------------
 
 
 def test_a_top_n_plan_over_groups_excludes_the_missing_group() -> None:
-    adjusted, warnings = exclude_missing_group_keys(_plan(TOP_REGION))
+    adjusted = exclude_missing_group_keys(_plan(TOP_REGION))
 
     assert _filters(adjusted) == [NOT_NULL_REGION]
-    assert warnings == [WARNING]
     # Everything else is exactly what the planner wrote.
     assert adjusted.model_copy(update={"filters": []}) == _plan(TOP_REGION)
 
@@ -88,12 +90,13 @@ def test_a_top_n_plan_over_groups_excludes_the_missing_group() -> None:
             {**TOP_REGION, "filters": [{"column": "region", "op": "eq", "value": "North"}]},
             id="a filter on the key already excludes missing values",
         ),
+        pytest.param(TOP_REGION_FILTERED_BY_PLANNER, id="the planner already wrote the filter"),
     ],
 )
-def test_other_plans_are_unchanged(plan: dict[str, Any]) -> None:
+def test_other_plans_are_not_adjusted(plan: dict[str, Any]) -> None:
     original = _plan(plan)
 
-    assert exclude_missing_group_keys(original) == (original, [])
+    assert exclude_missing_group_keys(original) == original
 
 
 def test_every_unfiltered_group_key_is_covered_once() -> None:
@@ -111,14 +114,15 @@ def test_every_unfiltered_group_key_is_covered_once() -> None:
         }
     )
 
-    adjusted, warnings = exclude_missing_group_keys(plan)
+    adjusted = exclude_missing_group_keys(plan)
 
     assert _filters(adjusted) == [
         {"column": "product_category", "op": "ne", "value": "Toys"},
         NOT_NULL_REGION,
         {"column": "order_date", "op": "is_not_null"},
     ]
-    assert warnings == [
+    # The note names exactly the keys whose missing values are excluded by is_not_null.
+    assert missing_group_note(adjusted) == [
         "Rows with a missing 'region', 'order_date' were excluded from this top-N result."
     ]
 
@@ -130,24 +134,64 @@ def test_a_plan_at_the_filter_limit_is_kept_as_planned() -> None:
     }
     plan = _plan(at_limit)
 
-    assert exclude_missing_group_keys(plan) == (plan, [])
+    assert exclude_missing_group_keys(plan) == plan
+    assert missing_group_note(plan) == []
+
+
+# --- the note ------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("plan", "note"),
+    [
+        pytest.param(TOP_REGION_FILTERED_BY_PLANNER, [NOTE], id="filter written by the planner"),
+        pytest.param(
+            {**TOP_REGION_FILTERED_BY_PLANNER, "limit": None},
+            [],
+            id="a breakdown is not a top-N result",
+        ),
+        pytest.param(TOP_REGION, [], id="no filter: nothing excluded (yet)"),
+        pytest.param(
+            {**TOP_REGION, "filters": [{"column": "region", "op": "eq", "value": "North"}]},
+            [],
+            id="an equality filter is not a missing-value exclusion",
+        ),
+        pytest.param(
+            {**TOP_REGION, "filters": [{"column": "revenue", "op": "is_not_null"}]},
+            [],
+            id="is_not_null on a measure, not a group key",
+        ),
+    ],
+)
+def test_missing_group_note(plan: dict[str, Any], note: list[str]) -> None:
+    assert missing_group_note(_plan(plan)) == note
 
 
 # --- in the workflow ---------------------------------------------------------------------------
 
 
-def test_the_validator_stores_the_adjusted_plan_and_reports_it() -> None:
+@pytest.mark.parametrize(
+    "planned",
+    [
+        pytest.param(TOP_REGION, id="filter added by the rule"),
+        pytest.param(TOP_REGION_FILTERED_BY_PLANNER, id="filter written by the planner"),
+    ],
+)
+def test_the_validated_plan_excludes_missing_keys_and_the_result_says_so(
+    planned: dict[str, Any],
+) -> None:
+    """Regression: the note was missing when the planner had written the filter itself."""
     execution = FakeExecutionTool(_region_result())
 
-    state = run_workflow(planner=ScriptedPlanner(TOP_REGION), execution_tool=execution)
+    state = run_workflow(planner=ScriptedPlanner(planned), execution_tool=execution)
 
     assert state.status == "succeeded"
     [call] = execution.calls
     assert _filters(call.plan) == [NOT_NULL_REGION]  # what runs is what is shown
     assert state.analysis_plan == call.plan
-    assert WARNING in state.warnings
+    assert state.warnings.count(NOTE) == 1
     assert state.report_data is not None
-    assert WARNING in state.report_data.warnings
+    assert NOTE in state.report_data.warnings
 
 
 def test_a_breakdown_runs_exactly_as_planned() -> None:
@@ -184,4 +228,4 @@ def test_an_adjusted_plan_that_fails_validation_falls_back_to_the_planned_one() 
 
     assert state.status == "succeeded"
     assert execution.calls[0].plan == _plan(TOP_REGION)
-    assert WARNING not in state.warnings
+    assert NOTE not in state.warnings  # nothing was excluded, so nothing is claimed

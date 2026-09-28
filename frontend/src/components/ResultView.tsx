@@ -329,6 +329,10 @@ function failureTitle(code: string): string {
     case "INVALID_ANALYSIS_PLAN":
     case "INVALID_ML_PLAN":
       return "No valid plan could be made for this dataset";
+    case "LLM_SCHEMA_MISMATCH":
+    case "LLM_MALFORMED_OUTPUT":
+    case "LLM_OUTPUT_TOO_LONG":
+      return "The language model's answer could not be used";
     case "JOB_TIMED_OUT":
       return "The job ran out of time";
     default:

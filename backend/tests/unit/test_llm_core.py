@@ -274,7 +274,7 @@ def test_invalid_structured_output_is_rejected_with_issues(text: str, code: str)
         parse_output(text, "complete", PlannerOutput)
 
     assert code in {issue["code"] for issue in info.value.issues}
-    assert info.value.code == "INVALID_ANALYSIS_PLAN"
+    assert info.value.code == "LLM_SCHEMA_MISMATCH"
     # Issues carry location/type/message only, never the offending value.
     assert "SELECT" not in json.dumps(info.value.issues)
 
@@ -294,6 +294,30 @@ def test_invalid_structured_output_is_rejected_with_issues(text: str, code: str)
 def test_unusable_answers(text: str, stop_reason: str, error: type[Exception]) -> None:
     with pytest.raises(error):
         parse_output(text, stop_reason, PlannerOutput)
+
+
+@pytest.mark.parametrize(
+    ("task", "wording"),
+    [
+        ("route", "routing decision"),
+        ("plan", "analysis plan"),
+        ("ml_plan", "ML plan"),
+        ("report", "summary"),
+        (None, "answer"),
+    ],
+)
+def test_a_structure_error_has_one_neutral_code_and_task_specific_wording(
+    task: Any, wording: str
+) -> None:
+    """Regression: a summary with the wrong structure was reported as INVALID_ANALYSIS_PLAN."""
+    with pytest.raises(LLMSchemaValidationError) as info:
+        parse_output('{"unexpected": true}', "complete", RouteDecision, task=task)
+
+    assert info.value.code == "LLM_SCHEMA_MISMATCH"
+    assert info.value.message == (
+        f"The language model's {wording} did not match the required structure."
+    )
+    assert "INVALID_ANALYSIS_PLAN" not in info.value.message
 
 
 def test_json_that_is_not_an_object_is_a_schema_error() -> None:

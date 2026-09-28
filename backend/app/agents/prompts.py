@@ -289,7 +289,11 @@ def planner_user_message(
     return "\n\n".join(parts)
 
 
-def report_user_message(facts: dict[str, Any], feedback: list[str] | None = None) -> str:
+def report_user_message(
+    facts: dict[str, Any],
+    feedback: list[str] | None = None,
+    structure_feedback: list[str] | None = None,
+) -> str:
     parts = [
         "Write the report for the analysis described in <analysis_facts>.",
         data_block("analysis_facts", facts),
@@ -300,6 +304,13 @@ def report_user_message(facts: dict[str, Any], feedback: list[str] | None = None
             "the facts (<grounding_feedback>). Write a new report that uses only the facts."
         )
         parts.append(data_block("grounding_feedback", {"issues": feedback}))
+    if structure_feedback:
+        parts.append(
+            "Your previous answer was rejected because it did not match the required JSON "
+            "structure (<structure_feedback>). Return one JSON object that matches the schema "
+            "exactly, within its limits on the number and length of sentences."
+        )
+        parts.append(data_block("structure_feedback", {"issues": structure_feedback}))
     return "\n\n".join(parts)
 
 

@@ -37,15 +37,16 @@ from app.agents.models import (
 )
 from app.agents.narrative import (
     FactOnlyReportWriter,
-    NarrativeGroundingError,
+    NarrativeRejectedError,
     ReportWriter,
     fact_only_narrative,
 )
 from app.agents.observation import observe_node_end, observe_node_start
-from app.agents.plan_rules import exclude_missing_group_keys
+from app.agents.plan_rules import exclude_missing_group_keys, missing_group_note
 from app.agents.planner import Planner, PlanningError, PlanningRequest, UnsupportedRequestError
 from app.agents.report import (
     GroundingIssue,
+    OutputIssue,
     ReportData,
     build_ml_report_data,
     build_report_data,
@@ -484,10 +485,12 @@ def analysis_validator(state: WorkflowState, context: WorkflowContext) -> Update
         plan, issues = state.analysis_plan, _pydantic_issues(exc)
 
     if not issues:
-        adjusted, warnings = exclude_missing_group_keys(plan)
-        if warnings and context.validate_plan(adjusted, schema):
-            adjusted, warnings = plan, []  # e.g. over the operation limit: run as planned
+        adjusted = exclude_missing_group_keys(plan)
+        if adjusted != plan and context.validate_plan(adjusted, schema):
+            adjusted = plan  # e.g. over the operation limit: run as planned
         result = ValidationResult(valid=True, attempt=state.planning_attempts)
+        # The note describes the plan that runs, whoever wrote its filter (rule or planner).
+        warnings = missing_group_note(adjusted)
         return {"validation_result": result, "analysis_plan": adjusted, "warnings": warnings}
     # Bounded repair loop: back to the planner with the plan and its issues as feedback.
     return _rejected_attempt(
@@ -716,10 +719,24 @@ def report_preparation(state: WorkflowState, context: WorkflowContext) -> Update
 
 # --- 8. report narrative ---------------------------------------------------------------------
 
-NARRATIVE_FALLBACK_WARNING = (
-    "The generated narrative could not be verified against the results; "
-    "a fact-only summary is shown instead."
-)
+# Why the fact-only summary is shown, by error code: the warning states the real cause.
+_FALLBACK_CAUSES = {
+    "REPORT_GROUNDING_FAILED": (
+        "The generated summary contained statements that could not be verified against the results"
+    ),
+    "LLM_SCHEMA_MISMATCH": "The language model's summary did not have the required structure",
+    "LLM_MALFORMED_OUTPUT": "The language model's summary was not valid JSON",
+    "LLM_OUTPUT_TOO_LONG": "The language model's summary exceeded the allowed length",
+    "LLM_REFUSED": "The language model declined to write the summary",
+    "LLM_TIMEOUT": "The language model did not respond in time for the summary",
+    "LLM_RATE_LIMITED": "The language model provider's rate limit was reached",
+}
+_FALLBACK_DEFAULT_CAUSE = "The language model could not write the summary"
+
+
+def narrative_fallback_warning(code: str) -> str:
+    cause = _FALLBACK_CAUSES.get(code, _FALLBACK_DEFAULT_CAUSE)
+    return f"{cause}; a fact-only summary is shown instead."
 
 
 @_node("report_narrative")
@@ -729,25 +746,33 @@ def report_narrative(state: WorkflowState, context: WorkflowContext) -> Update:
     report = state.report_data
     try:
         narrative = context.report_writer.write(report)
-    except NarrativeGroundingError as exc:
-        return _narrative_fallback(report, exc.code, exc.issues, exc.attempts)
-    except LLMError as exc:  # provider failure, refusal, malformed/invalid answer
-        return _narrative_fallback(report, exc.code, [], 0)
+    except NarrativeRejectedError as exc:  # every attempt rejected (grounding or structure)
+        return _narrative_fallback(
+            report, exc.code, exc.grounding_issues, exc.output_issues, exc.attempts
+        )
+    except LLMError as exc:  # provider failure or refusal: not repairable by re-asking
+        return _narrative_fallback(report, exc.code, [], [], 0)
     return {"report_data": report.model_copy(update={"narrative": narrative})}
 
 
 def _narrative_fallback(
-    report: ReportData, code: str, issues: list[GroundingIssue], attempts: int
+    report: ReportData,
+    code: str,
+    issues: list[GroundingIssue],
+    output_issues: list[OutputIssue],
+    attempts: int,
 ) -> Update:
     error = WorkflowError(
         kind="report",
         code=code,
-        message=NARRATIVE_FALLBACK_WARNING,
+        message=narrative_fallback_warning(code),
         node="report_narrative",
         fatal=False,
         http_status=200,
     )
-    narrative = fact_only_narrative(report, rejected=issues, llm_attempts=attempts)
+    narrative = fact_only_narrative(
+        report, rejected=issues, rejected_output=output_issues, llm_attempts=attempts
+    )
     return {
         "report_data": report.model_copy(
             update={"narrative": narrative, "warnings": [*report.warnings, error.message]}

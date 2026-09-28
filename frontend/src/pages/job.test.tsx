@@ -176,6 +176,51 @@ describe("job page", () => {
     expect(alert).toHaveTextContent("Analysis validator");
   });
 
+  it("names an unusable model answer, not an invalid plan", async () => {
+    mockApi({
+      ...ME,
+      "GET /jobs/j-1": {
+        status: 200,
+        body: job({ status: "failed", error_code: "LLM_SCHEMA_MISMATCH" }),
+      },
+      "GET /jobs/j-1/result": {
+        status: 200,
+        body: {
+          job: job({ status: "failed" }),
+          outcome: {
+            result: null,
+            failure: {
+              workflow_id: "w-1",
+              status: "validation_failed",
+              kind: "validation",
+              code: "LLM_SCHEMA_MISMATCH",
+              message: "The language model's analysis plan did not match the required structure.",
+              node: "analysis_planner",
+              issues: [
+                {
+                  path: "plan.limit",
+                  code: "int_type",
+                  message: "Input should be a valid integer",
+                },
+              ],
+              analysis_plan: null,
+              ml_plan: null,
+              steps: [],
+              llm_calls: [],
+            },
+          },
+        },
+      },
+    });
+
+    renderApp("/jobs/j-1");
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("The language model's answer could not be used");
+    expect(alert).toHaveTextContent("did not match the required structure");
+    expect(alert).not.toHaveTextContent("No valid plan could be made");
+  });
+
   it("explains a job that ended without a result", async () => {
     mockApi({
       ...ME,
