@@ -31,7 +31,7 @@ import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 from app.agents.report import GroundingIssue, ReportData
 
@@ -74,9 +74,34 @@ _UNSUPPORTED_CLAIMS = re.compile(
 
 
 def report_facts(report: ReportData) -> dict[str, Any]:
-    """Everything the report writer may use - and nothing else (no rows beyond the preview)."""
-    if report.ml is not None:
-        return _ml_facts(report)
+    """Everything the report writer may use - and nothing else (no rows beyond the preview).
+
+    Floats are tidied to ``FACT_SIGNIFICANT_DIGITS`` (see ``tidy_numbers``), so the writer
+    quotes readable numbers; the stored result and the key metrics keep full precision.
+    """
+    facts = _ml_facts(report) if report.ml is not None else _analysis_facts(report)
+    return cast(dict[str, Any], tidy_numbers(facts))
+
+
+# Enough for any figure a sentence quotes; never fewer than two decimals (cents survive).
+FACT_SIGNIFICANT_DIGITS = 6
+
+
+def tidy_numbers(node: Any) -> Any:
+    """Round every finite float to FACT_SIGNIFICANT_DIGITS (44.11631944444444 -> 44.1163)."""
+    if isinstance(node, float):
+        if node == 0 or not math.isfinite(node):
+            return node
+        digits = math.floor(math.log10(abs(node))) + 1
+        return round(node, max(2, FACT_SIGNIFICANT_DIGITS - digits))
+    if isinstance(node, dict):
+        return {key: tidy_numbers(value) for key, value in node.items()}
+    if isinstance(node, list):
+        return [tidy_numbers(item) for item in node]
+    return node
+
+
+def _analysis_facts(report: ReportData) -> dict[str, Any]:
     result = report.result
     assert result is not None  # noqa: S101 - analysis reports always carry a result
     assert report.plan is not None  # noqa: S101

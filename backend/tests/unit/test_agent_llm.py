@@ -16,7 +16,10 @@ from app.agents.models import ColumnContext, DatasetContext
 from app.agents.outputs import PlannerOutput, RouteDecision
 from app.agents.planner import LLMPlanner, PlanningRequest, UnsupportedRequestError
 from app.agents.prompts import (
+    ML_REPORT_PROMPT_VERSION,
+    ML_REPORT_SYSTEM_PROMPT,
     PLANNER_PROMPT_VERSION,
+    REPORT_PROMPT_VERSION,
     REPORT_SYSTEM_PROMPT,
     ROUTER_SYSTEM_PROMPT,
     planner_system_prompt,
@@ -525,3 +528,16 @@ def test_demo_model_knows_only_the_registered_questions() -> None:
     assert isinstance(refused, dict)
     assert refused["decision"] == "cannot_plan"
     assert "total revenue by category" in demo_planner().questions
+
+
+def test_prompts_state_the_answer_rules() -> None:
+    # Top-N over groups: the missing group must not become the answer (enforced in code too).
+    assert '"is_not_null" filter on every "group_by" column' in planner_system_prompt()
+    # Readable numbers in narratives (the grounding check accepts correctly rounded values).
+    for prompt in (REPORT_SYSTEM_PROMPT, ML_REPORT_SYSTEM_PROMPT):
+        assert "at most two decimal places (44.12, not 44.1163)" in prompt
+    assert (PLANNER_PROMPT_VERSION, REPORT_PROMPT_VERSION, ML_REPORT_PROMPT_VERSION) == (
+        "planner-v2",
+        "report-v2",
+        "ml-report-v2",
+    )

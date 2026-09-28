@@ -279,3 +279,25 @@ Legend: ✅ implemented and verified · 🟡 in progress · ⬜ not started · �
 - Verified live: headers and deep links through nginx, the `/api` proxy, and a Playwright run
   of the full flow (register, upload, analysis and prediction jobs, prediction, cancellation,
   history, logout) with no page error, console error or CSP violation (ADR-029).
+
+### Answer rules and readable narratives (2026-09-28)
+
+Two issues found while testing the web UI with a real LLM (Groq, `openai/gpt-oss-120b`):
+
+- **Wrong answer:** "Which region has the highest average order value?" answered with the
+  *missing* region: 66 sales rows have no region and, as a group, the highest average. The
+  plan and SQL were literally correct; the answer was not. A valid plan from a question now
+  passes a deterministic rule (`backend/app/agents/plan_rules.py`, run by `analysis_validator`):
+  grouped plans with a `limit` get an `is_not_null` filter on their group keys, visible in the
+  validated plan and SQL, with a warning on the result. Breakdowns without a limit and the
+  engine endpoint (`POST /datasets/{id}/query`) are unchanged. The planner prompt asks for the
+  same filter (`planner-v2`).
+- **Unreadable numbers:** narratives quoted averages such as `44.11631944444444`. The writer's
+  facts are tidied to six significant digits (never fewer than two decimals) and the report
+  prompts ask for rounding (`report-v2`, `ml-report-v2`); the grounding check already accepts
+  correctly rounded numbers. Stored results and key metrics keep full precision.
+- Groq documented as a no-download provider option (`.env.example`, [agents.md](agents.md)).
+- Verified: 1444 backend tests (+31), 99% branch coverage, ruff and mypy strict clean; frontend
+  60 tests. All automated tests use the offline fake provider; a live check against a real LLM
+  is pending the owner's approval.
+

@@ -208,7 +208,7 @@ database, bucket or object key appears.
 | Comparisons (`eq`, `ne`, `gt`, …, `in`, `not_in`, `between`, text ops) | a null never matches, so **`ne "North"` excludes rows where the column is null** (SQL three-valued logic). Use `is_null`/`is_not_null` to select nulls |
 | Filter value `null` | rejected; use `is_null` |
 | Sorting | nulls go **last** in both directions by default; `nulls: "first"` overrides |
-| Grouping | nulls form their own group |
+| Grouping | nulls form their own group (the engine runs plans as written; for questions, the workflow excludes the missing group from top-N answers: [agents.md](agents.md#4-planning-repair-and-routing)) |
 | Division | division by zero yields `null` (`x / NULLIF(y, 0)`); `/` is always floating-point |
 | Integer overflow in derived arithmetic | `422 QUERY_EXECUTION_FAILED` |
 | Coercion | none: `"5"` is not a number, `1` is not `true`, a text column holding ISO dates is not a date |

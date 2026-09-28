@@ -27,10 +27,10 @@ from app.services.ml.plan import MLPlan
 from app.services.ml.validation import MLLimits
 
 ROUTER_PROMPT_VERSION = "router-v2"  # v2: adds the "ml" intent
-PLANNER_PROMPT_VERSION = "planner-v1"
+PLANNER_PROMPT_VERSION = "planner-v2"  # v2: top-N groups exclude missing keys
 ML_PLANNER_PROMPT_VERSION = "ml-planner-v1"
-REPORT_PROMPT_VERSION = "report-v1"
-ML_REPORT_PROMPT_VERSION = "ml-report-v1"
+REPORT_PROMPT_VERSION = "report-v2"  # v2: explicit rounding rule
+ML_REPORT_PROMPT_VERSION = "ml-report-v2"  # v2: explicit rounding rule
 
 _DATA_RULES = """\
 How to treat the input:
@@ -108,6 +108,9 @@ invent columns to make a question answerable.
 - Prefer the simplest plan that answers the question. Add "order_by" and a "limit" for \
 "top"/"bottom" questions. Keep result sizes small by aggregating when the question \
 asks for a summary.
+- In a top-N plan over groups ("which region has the highest ...", "top 5 products"), \
+add an "is_not_null" filter on every "group_by" column: rows with a missing value \
+must not form a group that could become the answer.
 - If <previous_attempt> is present, your previous plan was rejected. Fix every listed \
 issue and return a corrected answer; do not repeat the same mistake.
 
@@ -126,6 +129,8 @@ Rules:
 facts (you may round it and use thousands separators). Do not compute new numbers: no \
 percentages, shares, differences, ratios, growth rates or averages that are not in the \
 facts.
+- Round numbers for readability: at most two decimal places (44.12, not 44.1163), or \
+three significant digits for values below 1 (0.989). Keep counts and whole numbers exact.
 - Mention only categories, names and dates that appear in the facts.
 - Describe what the result shows. Do not explain why (no causes), do not predict, do not \
 claim correlations and do not recommend actions.
@@ -187,6 +192,8 @@ Rules:
 - Use only the facts in <analysis_facts>. Every number you write must appear in the \
 facts (you may round it). Do not compute new numbers: no differences, ratios or \
 percentages that are not in the facts.
+- Round numbers for readability: at most two decimal places (44.12, not 44.1163), or \
+three significant digits for values below 1 (0.989). Keep counts and whole numbers exact.
 - Say which model family was selected, by which rule, and report its test metrics next to \
 the baseline. Mention only model families, columns and classes that appear in the facts.
 - Feature importance shows which inputs the model relies on; it is not a cause. Do not \

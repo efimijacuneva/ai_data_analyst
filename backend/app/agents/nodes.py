@@ -42,6 +42,7 @@ from app.agents.narrative import (
     fact_only_narrative,
 )
 from app.agents.observation import observe_node_end, observe_node_start
+from app.agents.plan_rules import exclude_missing_group_keys
 from app.agents.planner import Planner, PlanningError, PlanningRequest, UnsupportedRequestError
 from app.agents.report import (
     GroundingIssue,
@@ -464,22 +465,30 @@ def _rejected_attempt(
 
 @_node("analysis_validator")
 def analysis_validator(state: WorkflowState, context: WorkflowContext) -> Update:
-    """Re-validate structure, then validate against the version's real schema."""
+    """Re-validate structure, then validate against the version's real schema.
+
+    A valid plan then passes the answer rules (plan_rules.py); an adjusted plan is
+    validated again and replaces the planner's plan only if it is valid too.
+    """
     assert state.analysis_plan is not None  # noqa: S101 - guaranteed by routing
     assert state.dataset_context is not None  # noqa: S101
+    schema = state.dataset_context.column_schema()
     try:
         # Round-trip: catches plans built without validation (model_construct) or mutated.
         plan = AnalysisPlan.model_validate(state.analysis_plan.model_dump(mode="json"))
         issues = [
             PlanIssueModel(path=i.path, code=i.code, message=i.message)
-            for i in context.validate_plan(plan, state.dataset_context.column_schema())
+            for i in context.validate_plan(plan, schema)
         ]
     except ValidationError as exc:
         plan, issues = state.analysis_plan, _pydantic_issues(exc)
 
     if not issues:
+        adjusted, warnings = exclude_missing_group_keys(plan)
+        if warnings and context.validate_plan(adjusted, schema):
+            adjusted, warnings = plan, []  # e.g. over the operation limit: run as planned
         result = ValidationResult(valid=True, attempt=state.planning_attempts)
-        return {"validation_result": result, "analysis_plan": plan}
+        return {"validation_result": result, "analysis_plan": adjusted, "warnings": warnings}
     # Bounded repair loop: back to the planner with the plan and its issues as feedback.
     return _rejected_attempt(
         "analysis_validator",

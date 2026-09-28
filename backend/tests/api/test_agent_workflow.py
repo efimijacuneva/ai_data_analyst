@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from app.agents.demo import demo_responder
 from app.core.config import Settings
 from app.db.database import Database
 from app.llm.errors import LLMTimeoutError
@@ -112,7 +113,7 @@ def test_total_revenue_by_category(
         ("route", "ok", "fake"), ("plan", "ok", "fake"), ("report", "ok", "fake"),
     ]  # fmt: skip
     assert all(c["usage"]["total"] > 0 and c["latency_ms"] >= 0 for c in calls)
-    assert {c["prompt_version"] for c in calls} == {"router-v2", "planner-v1", "report-v1"}
+    assert {c["prompt_version"] for c in calls} == {"router-v2", "planner-v2", "report-v2"}
 
 
 def test_monthly_revenue_trend_is_a_line_chart(
@@ -426,3 +427,55 @@ def test_deterministic_planner_needs_no_llm(
 
     assert (body["planner"], body["intent"], body["llm_calls"]) == ("deterministic", "analysis", [])
     assert body["report_data"]["narrative"]["source"] == "fact_only"
+
+
+# --- answer rules -------------------------------------------------------------------------------
+
+
+def test_top_region_is_never_the_missing_region(
+    db_settings: Settings, database: Database, storage: S3ObjectStorage, sample_data_dir: Path
+) -> None:
+    """Regression: 66 sales rows have no region, and as a group they have the highest average
+    order value. "Which region ..." must name a region, not the missing group."""
+    per_region: dict[str, list[float]] = defaultdict(list)
+    for row in _rows(sample_data_dir / "sales.csv"):
+        per_region[row["region"]].append(float(row["revenue"]))
+    averages = {region: sum(v) / len(v) for region, v in per_region.items()}
+    assert max(averages, key=lambda k: averages[k]) == ""  # the trap is in the data
+    named = {region: value for region, value in averages.items() if region}
+    best = max(named, key=lambda k: named[k])
+
+    plan = {  # the plan a model wrote for this question, without a missing-value filter
+        "group_by": [{"column": "region"}],
+        "aggregations": [{"function": "avg", "column": "revenue", "alias": "avg_revenue"}],
+        "order_by": [{"field": "avg_revenue", "direction": "desc"}],
+        "limit": 1,
+    }
+    fake = FakeLLMProvider(
+        script={
+            "route": [{"intent": "analysis", "reason": "Ranks regions by an average."}],
+            "plan": [{"decision": "plan", "plan": plan, "reason": None}],
+        },
+        responder=demo_responder,  # the report: the fact-only narrative of the facts
+    )
+    with _client(db_settings, database, storage, provider=fake) as client:
+        headers = register_and_login(client, "ranking@example.com")
+        dataset = upload(
+            client, headers, (sample_data_dir / "sales.csv").read_bytes(), filename="sales.csv"
+        )
+        body = succeeded(
+            ask(
+                client,
+                headers,
+                dataset.json()["dataset"]["id"],
+                "Which region has the highest average order value?",
+            )
+        )
+
+    assert body["analysis_result"]["rows"] == [[best, pytest.approx(named[best])]]
+    assert {"column": "region", "op": "is_not_null"} in body["analysis_plan"]["filters"]
+    assert 'WHERE "region" IS NOT NULL' in body["report_data"]["provenance"]["sql"]
+    assert "Rows with a missing 'region' were excluded from this top-N result." in body["warnings"]
+    metrics = {m["label"]: m for m in body["report_data"]["key_metrics"]}
+    assert metrics["Highest avg of revenue"]["group"] == {"region": best}
+    assert body["report_data"]["narrative"]["grounding"] in ("passed", "not_applicable")

@@ -72,6 +72,9 @@ flowchart TD
   and the only path into `ml_trainer` is from `ml_validator`** (both asserted on the compiled
   graph); each execution node also refuses on its own without a valid plan.
 - All routing is in pure functions in `graph.py`, each unit-tested as a routing table.
+- **Answer rules:** once a plan is valid, `analysis_validator` applies the deterministic
+  rules in `plan_rules.py` (section 4); an adjusted plan is validated again and becomes the
+  validated plan (what runs is what the result shows), else the planned one runs.
 - **Termination:** the only loops are the repair edges into `analysis_planner` / `ml_planner`,
   all counted by `planning_attempts` and bounded by `AGENT_MAX_PLANNING_ATTEMPTS` (default **2**,
   maximum 3). The narrative regenerates at most once inside its node. LangGraph's
@@ -98,6 +101,15 @@ exposed to a model (tested: the request type has exactly these fields and both p
 | `fake` (default) | `FakeLLMProvider` | offline, deterministic; scripted replies (valid, malformed, invalid, truncated, refusals, exceptions) for tests; backed by the **demo responder** for key-less runs |
 | `anthropic` | `AnthropicProvider`, official `anthropic` SDK, Messages API | structured output via `output_config.format` (JSON schema); stable system prompt marked for prompt caching; optional `LLM_EFFORT`; `LLM_BASE_URL` optional (gateway); no sampling parameters (current Claude models reject them, so `LLM_TEMPERATURE` is refused at startup) |
 | `openai_compatible` | `OpenAICompatibleProvider`, official `openai` SDK, Chat Completions | any compatible service (`LLM_BASE_URL` required): `response_format` `json_schema` (non-strict) or `json_object` (`LLM_OPENAI_RESPONSE_FORMAT`); `max_tokens`; optional `LLM_TEMPERATURE` |
+
+**Groq (used live, 2026-09-28).** A no-download option with a free plan: `LLM_PROVIDER=openai_compatible`,
+`LLM_BASE_URL=https://api.groq.com/openai/v1`, `LLM_MODEL=openai/gpt-oss-120b`, and a key from
+console.groq.com in the local `.env`. Groq accepts non-strict `json_schema` on its GPT-OSS and
+Qwen models; for other models set `LLM_OPENAI_RESPONSE_FORMAT=json_object`. The free plan limits
+tokens per minute (8,000 at the time of writing) and per day; a question uses roughly
+6,000-14,000 tokens over 3-4 calls, so quick successive questions can hit `429`, which the SDK
+retries (it shows as a slower call). Only the bounded context of section 3.3 leaves the
+machine: question, schema, profile statistics and a few frequent values, never rows.
 
 `app/llm/factory.py` is **the only code that branches on `LLM_PROVIDER`**, and the provider
 modules are the only importers of their SDKs (both tested). The application builds one provider
@@ -145,9 +157,9 @@ answer; the strict Pydantic model remains the boundary. `AnalysisPlan` itself is
 | Task | Version | Input the model sees | Output cap |
 |---|---|---|---|
 | route | `router-v2` (v2 adds `ml`) | the question only (no dataset access happens before routing) | 512 tokens |
-| plan | `planner-v1` | question + bounded dataset context (+ previous plan and issues when repairing) | `LLM_MAX_OUTPUT_TOKENS` (4,096) |
+| plan | `planner-v2` | question + bounded dataset context (+ previous plan and issues when repairing); v2 asks for an `is_not_null` filter on the group keys of top-N plans (also enforced in code, section 4) | `LLM_MAX_OUTPUT_TOKENS` (4,096) |
 | ml_plan | `ml-planner-v1` | question + bounded dataset context (+ previous MLPlan and issues); rules for task type, target, feature choice (no ids, dates, high-cardinality text, target-derived columns) and the `MLPlannerOutput` schema | `LLM_MAX_OUTPUT_TOKENS` |
-| report | `report-v1` / `ml-report-v1` | the report facts (section 3.5) (+ grounding issues when regenerating); the ML variant forbids causal readings of feature importance and promises about future performance | 2,048 tokens |
+| report | `report-v2` / `ml-report-v2` | the report facts (section 3.5) (+ grounding issues when regenerating); v2 adds an explicit rounding rule (two decimals, or three significant digits below 1); the ML variant forbids causal readings of feature importance and promises about future performance | 2,048 tokens |
 
 Each system prompt is a static, versioned constant: the role, the capabilities of the plan
 language (a DSL guide plus the `PlannerOutput` JSON schema for the planner), the rules, and a
@@ -183,8 +195,10 @@ all untrusted. Defences, in order of strength:
 
 `report_facts(report)` is the single payload the writer sees: question, dataset name and size,
 the plan, result columns, row count, truncation flag, ≤ 20 preview rows, the deterministic key
-metrics, the chart type and title, and warnings. The grounding check verifies the generated text
-against **that same payload**:
+metrics, the chart type and title, and warnings. Its floats are tidied to six significant
+digits, never fewer than two decimals (`44.11631944444444` → `44.1163`), so the writer quotes
+readable numbers; the stored result and key metrics keep full precision. The grounding check
+verifies the generated text against **that same payload**:
 
 | Check | Rule |
 |---|---|
@@ -239,6 +253,18 @@ available through `POST /api/v1/datasets/{id}/models`).
 
 Validator issues are structured `{path, code, message}` produced by our own validation (never a
 raw SQL or provider error).
+
+**Answer rules (`plan_rules.py`).** The engine runs a plan exactly as written (as
+`POST /datasets/{id}/query` does). A plan made from a *question* must also answer it, so after
+validation one deterministic rule applies: in a grouped plan with a `limit` ("which region has
+the highest ...", "top 5 products"), every group-by column that no filter references gets an
+`is_not_null` filter. Otherwise rows with a missing key form a group of their own, which can
+rank first and become the answer (found in testing: 66 sales rows without a region have the
+highest average order value). Breakdowns without a limit keep the missing group, which is
+worth showing; an explicit filter on the column (e.g. `is_null`) is left alone. The added
+filter is visible in the validated plan and the SQL, and the result carries the warning
+"Rows with a missing 'region' were excluded from this top-N result." If the adjusted plan
+would not validate (e.g. at the filter or operation limit), the planned one runs unchanged.
 
 **Intent routing** runs in the orchestrator before any dataset access, on the question alone.
 The result is a validated `RouteDecision`; `ROUTES = {"analysis": "analysis", "ml": "ml"}`

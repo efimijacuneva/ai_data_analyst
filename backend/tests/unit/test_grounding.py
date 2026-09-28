@@ -1,10 +1,11 @@
 """Deterministic grounding check and the fact-only narrative."""
 
+import math
 from typing import Any
 
 import pytest
 
-from app.agents.grounding import FactVocabulary, check_grounding, report_facts
+from app.agents.grounding import FactVocabulary, check_grounding, report_facts, tidy_numbers
 from app.agents.narrative import fact_only_narrative, fact_only_output, format_value
 from app.agents.report import ReportData
 from app.services.analysis.results import AnalysisResult, ResultColumn
@@ -188,6 +189,61 @@ def test_report_facts_are_bounded_and_hold_no_identifiers() -> None:
         assert str(identifier) not in rendered
     assert "sql" not in rendered.lower().replace("results", "")
     assert len(facts["result"]["rows"]) <= 20
+
+
+@pytest.mark.parametrize(
+    ("value", "tidy"),
+    [
+        (44.11631944444444, 44.1163),  # float noise from an average
+        (234820.04000000001, 234820.04),  # never fewer than two decimals
+        (1234567.891, 1234567.89),
+        (0.988766123, 0.988766),
+        (0.000123456789, 0.000123457),
+        (-3.14159265, -3.14159),
+        (0.0, 0.0),
+        (7, 7),  # integers, strings, booleans and None are untouched
+        ("44.11631944444444", "44.11631944444444"),
+        (True, True),
+        (None, None),
+    ],
+)
+def test_tidy_numbers(value: Any, tidy: Any) -> None:
+    assert tidy_numbers({"rows": [[value]]}) == {"rows": [[tidy]]}
+
+
+def test_tidy_numbers_keeps_non_finite_values() -> None:
+    assert math.isnan(tidy_numbers(float("nan")))
+    assert tidy_numbers(float("inf")) == float("inf")
+
+
+def test_the_writer_sees_tidy_numbers_and_rounded_text_is_grounded() -> None:
+    """Regression: an average like 44.11631944444444 was quoted in full in the narrative."""
+    result = AnalysisResult.model_validate(
+        {
+            **category_result().model_dump(),
+            "rows": [["Games", 44.11631944444444], ["Books", 65.7255605381166]],
+            "row_count": 2,
+        }
+    )
+    report = _report(result)
+
+    facts = report_facts(report)
+
+    assert facts["result"]["rows"] == [["Games", 44.1163], ["Books", 65.7256]]
+    assert "44.11631944444444" not in str(facts)
+    # The stored report keeps full precision; only the writer's view is tidied.
+    assert report.result is not None
+    assert report.result.preview_rows[0][1] == 44.11631944444444
+    vocabulary = FactVocabulary.from_facts(facts)
+    assert _kinds("Games averaged 44.12 and Books 65.73.", vocabulary) == []
+    assert _kinds("Games averaged 44.1 and Books about 66.", vocabulary) == []
+    assert _kinds("Games averaged 44.13.", vocabulary) == [("number", "44.13")]
+
+
+def test_ml_facts_are_tidied_too() -> None:
+    assert tidy_numbers({"ml": {"test_metrics": {"rmse": 2.031870123456}}}) == {
+        "ml": {"test_metrics": {"rmse": 2.03187}}
+    }
 
 
 def test_non_finite_and_boolean_facts_are_ignored() -> None:

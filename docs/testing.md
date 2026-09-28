@@ -70,7 +70,13 @@ make frontend-check  # frontend only: format check, lint, typecheck, unit tests
 These run `docker compose run --rm api pytest --cov` inside the dev image. `TEST_DATABASE_URL`
 is injected by Compose.
 
-Current suite: **1413 tests** (unit 1106, API 206, integration 101), 99% branch coverage.
+Current suite: **1444 tests** (unit 1136, API 207, integration 101), 99% branch coverage.
+
+**Answer rules and readable narratives** added 31 tests: the top-N missing-group rule
+(`test_agent_plan_rules.py`, incl. the fallback when the adjusted plan would not validate),
+an end-to-end regression on `sales.csv` (`test_top_region_is_never_the_missing_region`: the 66
+rows without a region have the highest average, and the answer must still be a region), fact
+tidying and rounded-number grounding (`test_grounding.py`), and the prompt rules.
 
 **Frontend:** 60 tests in 6 files: the API client, token store and error mapping (17), the
 chart adapter and fallbacks (10), authentication and protected routes (8), datasets, upload and
