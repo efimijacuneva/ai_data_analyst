@@ -1,0 +1,48 @@
+# Rendered by the nginx image at start-up (envsubst of ${API_UPSTREAM} only).
+server {
+    listen 8080;
+    server_name _;
+    server_tokens off;
+    root /usr/share/nginx/html;
+
+    # Uploads pass through to the API, which enforces MAX_UPLOAD_SIZE_MB itself.
+    client_max_body_size 100m;
+
+    # Resolve the API at request time (Docker's DNS), so nginx starts even before the API.
+    resolver 127.0.0.11 valid=30s ipv6=off;
+    set $api_upstream ${API_UPSTREAM};
+
+    location = /healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    # Same origin for the browser: no CORS needed.
+    location /api/ {
+        include /etc/nginx/security-headers.conf;
+        proxy_pass $api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_request_buffering off;
+        # Explicit-plan training is synchronous and bounded by ML_TRAIN_TIMEOUT_SECONDS.
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+    }
+
+    # Hashed build assets never change.
+    location /assets/ {
+        include /etc/nginx/security-headers.conf;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        try_files $uri =404;
+    }
+
+    # Client-side routes fall back to index.html, which is always revalidated.
+    location / {
+        include /etc/nginx/security-headers.conf;
+        add_header Cache-Control "no-cache" always;
+        try_files $uri /index.html;
+    }
+}

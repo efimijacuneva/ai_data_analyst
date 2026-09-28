@@ -13,6 +13,9 @@ background jobs on Celery workers, so the API answers in milliseconds however lo
 
 ## Key capabilities
 
+- **Web UI:** register and log in, upload datasets with progress, browse versions and profiles,
+  ask a question, follow the job, cancel it, and read the result (grounded summary, key
+  numbers, chart, table, plan and SQL); job history, models and predictions.
 - **Datasets:** validated CSV/XLSX upload (content sniffing, size, row, column and zip-bomb
   limits), immutable versions, a typed Parquet copy and an automatic profile.
 - **Deterministic analytics:** a typed `AnalysisPlan` DSL compiled to parameterised SQL and
@@ -27,13 +30,15 @@ background jobs on Celery workers, so the API answers in milliseconds however lo
 - **Observability:** structured JSON logs with redaction, MLflow experiment tracking, optional
   Langfuse traces of every workflow (metadata only), linked to the MLflow run.
 - **Security:** JWT authentication, strict owner scoping of every resource, no LLM-generated
-  SQL or code is ever executed, secrets only from the environment.
+  SQL or code is ever executed, secrets only from the environment, a strict Content Security
+  Policy for the UI.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    client([Client]) --> api[FastAPI]
+    browser([Browser]) --> ui[nginx<br/>React UI, /api proxy] --> api[FastAPI]
+    client([API client]) --> api
     api --> pg[(PostgreSQL<br/>users, datasets, jobs, models)]
     api --> s3[(Object storage<br/>files, Parquet, job documents)]
     api -- "job id" --> redis[(Redis)] --> worker[Celery worker]
@@ -55,6 +60,7 @@ Details: [docs/architecture.md](docs/architecture.md).
 
 | Component | Responsibility |
 |---|---|
+| React, TypeScript, Vite, nginx | the web UI, served with strict security headers; proxies `/api` on the same origin |
 | FastAPI, Pydantic | HTTP API, authentication, validation, OpenAPI docs; submits jobs, never runs workflows |
 | PostgreSQL, SQLAlchemy, Alembic | application state: users, datasets and versions, jobs, model references |
 | S3 (SeaweedFS locally) | original files, Parquet copies, job questions and results, model artifacts (via MLflow) |
@@ -133,6 +139,10 @@ limits, so no job stays `queued` or `running` forever. Details: [docs/jobs.md](d
   structures, never executable code.
 - Secrets come only from the environment (a local, git-ignored `.env`); `.env.example` holds
   placeholders. The API process does not need an LLM key; workers do.
+- The UI keeps the token in memory and `sessionStorage` (never `localStorage`), renders charts
+  from declarative specs only, never renders HTML from the backend, and is served with a strict
+  Content Security Policy
+  ([ADR-029](docs/decisions.md#adr-029-web-ui-same-origin-spa-backend-chart-specs-cooperative-job-ux)).
 - Local services publish ports on `127.0.0.1` only; Redis publishes none.
 - Threat model, controls and review log: [docs/security.md](docs/security.md).
 
@@ -150,6 +160,7 @@ backend/          FastAPI app, agents, services, Celery worker (one Python packa
   app/observability/  tracing interface, redaction, Langfuse adapter
   app/db/           models, repositories;  migrations/  Alembic
   tests/            unit / integration / api
+frontend/         React + TypeScript web UI, nginx config, browser smoke test (see its README)
 scripts/          smoke tests (standard library only), dev.ps1 task runner
 sample_data/      demo datasets
 docs/             architecture, ADRs, component documentation
@@ -181,12 +192,13 @@ worker. UI: http://127.0.0.1:3000.
 ## Running the application
 
 ```bash
-docker compose up -d --build     # postgres, s3, redis, mlflow -> migrate, storage-init -> api, worker
-docker compose ps                # api, worker, redis, postgres, s3, mlflow: healthy
+docker compose up -d --build     # postgres, s3, redis, mlflow -> migrate, storage-init -> api, worker, frontend
+docker compose ps                # api, worker, frontend, redis, postgres, s3, mlflow: healthy
 ```
 
-| URL (replace 8000 with `API_PORT`) | Expected |
+| URL (replace 8000 with `API_PORT`, 5173 with `FRONTEND_PORT`) | Expected |
 |---|---|
+| http://127.0.0.1:5173 | the web UI: create an account, upload `sample_data/sales.csv`, ask a question |
 | http://127.0.0.1:8000/health | `{"status":"ok",...}` |
 | http://127.0.0.1:8000/ready | database and storage `ok` |
 | http://127.0.0.1:8000/docs | Swagger UI: register, log in, **Authorize** |
@@ -211,12 +223,14 @@ The API reloads on code changes; the worker does not (`docker compose restart wo
 | `test` | full suite with branch coverage (unit, API and integration on a real `*_test` database and bucket) |
 | `test-unit` | tests that need no database |
 | `lint` / `format` / `typecheck` | ruff check + format check / auto-fix / mypy strict |
-| `check` | lint + typecheck + test |
+| `frontend-check` | frontend format check, lint, typecheck and unit tests (in Docker) |
+| `check` | lint + typecheck + test + frontend-check |
 | `migrate` / `revision` | apply migrations / create one |
 
 The suite is offline and deterministic: the LLM is a scripted fake, MLflow a temporary store or
 fake, Celery is replaced by the real job runner executing inline, Langfuse exports into memory.
-See [docs/testing.md](docs/testing.md).
+A browser smoke test drives the real UI against the running stack
+([frontend/README.md](frontend/README.md)). See [docs/testing.md](docs/testing.md).
 
 ## API overview
 
@@ -242,14 +256,15 @@ reference: [docs/api.md](docs/api.md) and the live OpenAPI spec at `/docs`.
   training run, each bounded) finishes first.
 - Training from an explicit `MLPlan` (`POST /datasets/{id}/models`) is still synchronous (it is
   bounded by the training time limit); questions that train models run as jobs.
-- No web frontend yet; use the API, Swagger UI or the scripts.
+- The UI keeps the session token in `sessionStorage` (readable by scripts in the tab, mitigated
+  by the CSP) and has no token refresh; the job list does not include the question text.
 - Local services have no authentication beyond network isolation (MLflow, Redis) and are bound
   to localhost / the Compose network.
 - No rate limiting or per-user LLM budget.
 
 ## Future technical improvements
 
-- A web frontend for upload, questions, job progress and results.
+- httpOnly cookie sessions with CSRF protection for the UI.
 - Rate limiting and per-user quotas; authentication and TLS for Redis and MLflow outside local
   development.
 - Cloud deployment with managed PostgreSQL, S3 and Redis, and CI/CD with infrastructure as code
@@ -262,6 +277,7 @@ reference: [docs/api.md](docs/api.md) and the live OpenAPI spec at `/docs`.
 | Document | Contents |
 |---|---|
 | [architecture.md](docs/architecture.md) | system overview, layering, data model |
+| [frontend/README.md](frontend/README.md) | the web UI: features, backend integration, security, commands |
 | [jobs.md](docs/jobs.md) | background jobs: lifecycle, retries, idempotency, cancellation, recovery |
 | [agents.md](docs/agents.md) | LangGraph workflow, LLM layer, prompts, grounding |
 | [data-pipeline.md](docs/data-pipeline.md) | upload, validation, storage layout, profiling |

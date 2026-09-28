@@ -4,7 +4,8 @@
 #   docker compose up --build
 #
 # Services: postgres, s3 (SeaweedFS), redis (job queue), mlflow, the one-shot migrate and
-# storage-init, the api and the worker. Langfuse is an optional profile ("observability").
+# storage-init, the api, the worker and the frontend (web UI). Langfuse is an optional
+# profile ("observability").
 # Published ports bind to 127.0.0.1 only, so they are not reachable from the network;
 # Redis publishes no port at all.
 
@@ -299,6 +300,19 @@ services:
       start_period: 30s
     # Finish running jobs on `docker compose stop` (Celery warm shutdown) before SIGKILL.
     stop_grace_period: 60s
+    restart: unless-stopped
+
+  # Web UI (ADR-014, ADR-029): the static React build served by nginx (non-root), which proxies
+  # /api to the api service, so the browser talks to one origin (no CORS). Rebuild after
+  # frontend changes: `docker compose up -d --build frontend`.
+  frontend:
+    build: ./frontend
+    image: ai-data-analyst-frontend:dev
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-5173}:8080"
+    depends_on:
+      api:
+        condition: service_healthy
     restart: unless-stopped
 
   # --- Langfuse (optional profile "observability") -------------------------------------

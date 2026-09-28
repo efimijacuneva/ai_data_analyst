@@ -16,7 +16,7 @@ Legend: ✅ implemented and verified · 🟡 in progress · ⬜ not started · �
 | ML engine and MLflow | ✅ | +319 tests, 99.0% branch coverage | MLPlan DSL + validation, deterministic preparation, allowlisted scikit-learn pipelines (preprocessing fitted on train only), seeded stratified 70/15/15 split, baseline + validation-based selection, single test evaluation, isolated training process (timeout kill, memory limit), MLflow server, skops artifacts with SHA-256 verification, owner-scoped `ml_models` (migration 0004), inference API, ML route, ML charts and grounded report |
 | LLM/agent observability (Langfuse) | ✅ | +96 tests | Provider-neutral tracing interface with one Langfuse adapter; one trace per workflow; node and LLM observations; retry kinds; error categories; MLflow link; metadata only; never fatal; optional self-hosted profile. Evaluation scores and an evaluation set are not implemented |
 | Background jobs (Redis + Celery) | ✅ | 1413 tests in the suite (unit 1106, API 206, integration 101), 99% branch coverage; ruff + mypy strict clean | Durable `jobs` table (migration 0005) with an explicit state machine, Redis broker, Celery worker (threads pool), job-id-only payloads, single-claim idempotency, bounded retries, cooperative cancellation, soft/hard limits, PostgreSQL-backed reconciliation, owner-scoped `/jobs` API replacing the synchronous workflow endpoint. See [jobs.md](jobs.md) |
-| Frontend | ⬜ | – | React + Vite, nginx |
+| Frontend | ✅ | 60 unit tests (Vitest, in the image build with lint, typecheck and format check); browser smoke test passed against the running stack | React + TypeScript + Vite, served by nginx with a strict CSP and a same-origin `/api` proxy; authentication, datasets and upload with progress, questions as jobs with polling and cancellation, results with charts from backend specs, history, models and predictions (ADR-029). See [frontend/README.md](../frontend/README.md) |
 | Hardening | ⬜ | – | rate limiting, remaining coverage gaps, full security review |
 | AWS deployment | ⏸ | – | requires owner approval before any cloud action |
 | CI/CD | ⬜ | – | GitHub Actions CI + CD (OIDC, ECR) |
@@ -43,14 +43,14 @@ Legend: ✅ implemented and verified · 🟡 in progress · ⬜ not started · �
 - [x] ML pipeline works (classification + regression, verified live on the sample data)
 - [x] MLflow tracking works (local server: runs, nested candidate runs, params, metrics, tags)
 - [x] Model logging works (MLflow model format, skops, stored in the S3 emulator, reloaded and hash-verified)
-- [ ] Visualization works (chart specs are produced; there is no renderer without the frontend)
+- [x] Visualization works (backend chart specs rendered in the web UI; unsupported specs degrade to a message)
 - [ ] Reports work (report data and grounded narrative are produced; no report documents/endpoint yet)
 - [x] Langfuse traces work (local self-hosted Langfuse 4.46.0: analysis and ML workflows traced, linked to MLflow, verified live)
-- [ ] Frontend works
+- [x] Frontend works (verified in a real browser against the running stack)
 - [ ] Unit tests pass (passing at the last run; final sign-off with the acceptance run)
 - [ ] Integration tests pass (as above)
 - [ ] API tests pass (as above)
-- [ ] Docker Compose works (the backend stack is verified: postgres, s3, redis, mlflow, migrate, storage-init, api, worker; the frontend service does not exist yet)
+- [ ] Docker Compose works (the local stack is verified: postgres, s3, redis, mlflow, migrate, storage-init, api, worker, frontend; final sign-off with the acceptance run)
 - [ ] CI works
 - [x] Docker image builds
 - [ ] ECR configuration works
@@ -261,3 +261,21 @@ Legend: ✅ implemented and verified · 🟡 in progress · ⬜ not started · �
   `503 JOB_RESULT_UNAVAILABLE`).
 - Verified live: see [jobs.md](jobs.md#14-verification) (queueing, cancellation, duplicate
   delivery, worker `SIGKILL`, Redis outage, runtime image as a worker).
+
+### Web frontend (2026-09-28)
+
+- New `frontend/`: React 19 + TypeScript (strict) + Vite, React Router, Recharts; Vitest,
+  Testing Library, ESLint, Prettier. No state-management, HTTP or UI-kit libraries. All Node
+  tooling runs in Docker.
+- Image: build stages run `npm ci`, then format check, lint, typecheck and the unit tests, then
+  the production build; the runtime is `nginx-unprivileged` (uid 101) with a strict CSP and
+  security headers, SPA routing and a same-origin `/api` proxy (`API_UPSTREAM`).
+- Compose: `frontend` service on `127.0.0.1:${FRONTEND_PORT:-5173}`, after a healthy API;
+  `make frontend-check` / `.\scripts\dev.ps1 frontend-check`, included in `check`.
+- No backend change. Documented contract gap: the job list does not carry the question text
+  (the jobs table stores no content), so the history shows dataset, type, status and times.
+- Found and fixed while testing in the browser: a long key-number value overflowing its card;
+  feature importance labelled as the test split (it is computed on the validation split).
+- Verified live: headers and deep links through nginx, the `/api` proxy, and a Playwright run
+  of the full flow (register, upload, analysis and prediction jobs, prediction, cancellation,
+  history, logout) with no page error, console error or CSP violation (ADR-029).

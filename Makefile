@@ -6,7 +6,7 @@ RUN_API := $(COMPOSE) run --rm api
 RUN_API_NODEPS := $(COMPOSE) run --rm --no-deps api
 
 .DEFAULT_GOAL := help
-.PHONY: help up down restart logs ps migrate revision test test-unit lint format typecheck check shell
+.PHONY: help up down restart logs ps migrate revision test test-unit lint format typecheck frontend-check check shell
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-12s %s\n", $$1, $$2}'
@@ -46,7 +46,10 @@ format: ## Auto-format and fix lint issues
 typecheck: ## MyPy (strict)
 	$(RUN_API_NODEPS) mypy
 
-check: lint typecheck test ## Everything CI runs
+frontend-check: ## Frontend format check, lint, typecheck and tests (in Docker)
+	docker build --target check frontend
+
+check: lint typecheck test frontend-check ## Everything CI runs
 
 shell: ## Shell inside the backend container
 	$(RUN_API_NODEPS) bash

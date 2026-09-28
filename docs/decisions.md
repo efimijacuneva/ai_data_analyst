@@ -19,6 +19,8 @@ consequences. **Accepted** means the decision is final unless new information ap
 | MLflow | Experiment tracking and model artifacts for the ML engine | 011, 026 |
 | scikit-learn + skops | Allowlisted, explainable tabular models; pickle-free model files | 026 |
 | Langfuse | Per-workflow LLM/agent traces (nodes, generations, tokens, latency, retries), linked to MLflow runs | 012, 027 |
+| React, TypeScript, Vite, Recharts | The web UI: typed client for the documented API, charts from backend specs | 014, 029 |
+| nginx | Serves the built UI with strict security headers, proxies `/api` (same origin) | 014, 029 |
 | Docker | Same runtime everywhere: laptop, CI, AWS | 002 |
 | ECR | Private image registry, IAM-integrated, next to the compute | 015 |
 | AWS | Hosts the deployment; S3/IAM/CloudWatch are industry standard | 015 |
@@ -280,11 +282,12 @@ and one user from `.env`. The tracing design is ADR-027.
   which makes the unique constraint effectively case-insensitive without the `citext` extension.
 - **Authorization:** resource ownership is enforced in the repository layer (`owner_id` scoping),
   and foreign resources return `404`. The `CurrentUser` dependency is the only way routes get the caller.
-- **Frontend** (planned): the token is kept in memory plus `sessionStorage`. This trade-off is
-  documented; httpOnly cookies with CSRF protection are the hardening path.
+- **Frontend** (implemented, ADR-029): the token is kept in memory plus `sessionStorage`, never
+  `localStorage` or a URL, under a strict Content Security Policy. This trade-off is documented;
+  httpOnly cookies with CSRF protection are the hardening path.
 
 ## ADR-014: React + TypeScript + Vite frontend, built in Docker, served by nginx
-**Status:** Accepted · not implemented yet
+**Status:** Accepted · implemented (details in ADR-029)
 
 A typed SPA that talks only to the documented API. It is built in a multi-stage Docker image
 (Node for the build stage, nginx for serving), so no local Node install is needed.
@@ -698,3 +701,58 @@ query and training timeouts). A lost broker message is recovered from the databa
 worker is detected at restart or at the hard limit, a lost database write is detected at the
 hard limit. Explicit-plan training (`POST /datasets/{id}/models`) remains synchronous and is
 bounded by `ML_TRAIN_TIMEOUT_SECONDS`.
+
+---
+
+## ADR-029: Web UI: same-origin SPA, backend chart specs, cooperative job UX
+**Status:** Accepted · implemented
+
+*Context:* the platform needs a usable interface for the existing API (authentication,
+datasets, background jobs, results, models) without new backend contracts, without putting
+secrets or executable model output in the browser, and consistent with ADR-013 (token handling)
+and ADR-014 (React, Vite, nginx).
+
+*Decision:*
+
+1. **Same origin.** nginx serves the static build and proxies `/api` to the API service, so the
+   browser talks to one origin: no CORS configuration, no API URL in the bundle. The upstream
+   is a start-up setting (`API_UPSTREAM`), resolved at request time.
+2. **One typed API layer.** `src/api/types.ts` mirrors the backend contracts; all calls go
+   through `src/api/client.ts` (fetch, JSON, the error envelope → `ApiError`) and
+   `src/api/endpoints.ts`; uploads use XMLHttpRequest only for progress events. No state
+   management library: React state, a small auth context and two hooks (`useAsync`,
+   `useJobPolling`).
+3. **Token (ADR-013).** Memory plus `sessionStorage`; a 401 or the token's expiry ends the
+   session and returns to the login page. Enforced by a lint rule (no `localStorage`).
+4. **Charts are data.** The backend's `VisualizationSpec` (six chart types, column names, sort,
+   limit) is mapped to a fixed set of Recharts components; heatmaps render as a coloured table
+   and histograms are binned for display only. Unknown types or columns degrade to a message,
+   and an error boundary keeps a failing chart from taking the page down. Nothing from the
+   backend or an LLM is executed or injected as HTML (lint rules forbid
+   `dangerouslySetInnerHTML`, `eval` and `new Function`).
+5. **Jobs as the backend defines them.** A question is submitted once (guarded against double
+   clicks), then the job is polled (1.5 s, 5 s after 30 s, backoff on transient errors) until
+   it is `succeeded`, `failed` or `cancelled`; polling stops at a terminal state and when the
+   page is left. Cancelling a running job is shown as *requested* until the backend reports
+   `cancelled` (cooperative cancellation, ADR-028). `503 JOB_RESULT_UNAVAILABLE` has its own
+   message; raw bodies and internals are never shown.
+6. **Strict headers.** CSP `default-src 'self'` with same-origin scripts, styles and requests
+   only (no inline scripts, no eval), `frame-ancestors 'none'`, `nosniff`, `no-referrer`,
+   a restrictive Permissions-Policy; nginx runs as a non-root user.
+7. **Build = checks.** The Docker build runs format check, lint, typecheck and unit tests
+   before building, so an image cannot be produced from failing code; a Playwright script
+   (not part of the unit tests) drives the real UI against the running stack and fails on
+   console errors or CSP violations.
+
+*Alternatives:* serving the UI from FastAPI (couples deployments, weakens the header policy
+for the API docs); calling the API cross-origin with CORS (more configuration and preflight
+requests for no benefit); Redux or another state library (the state is per page and small);
+a chart library that accepts HTML/JS templates or an LLM-generated chart (executable content);
+server-sent events or WebSockets for job progress (polling the durable job row is simpler and
+enough at this scale).
+
+*Consequences:* the UI works with the API exactly as documented; a known contract gap is kept
+rather than papered over: the job list carries no question text (the jobs table stores no
+content), so history shows dataset, type, status and times, and the question appears on the
+result page. The token remains readable by JavaScript in the tab (mitigated by the CSP; httpOnly
+cookies are the hardening path).

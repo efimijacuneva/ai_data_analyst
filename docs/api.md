@@ -122,7 +122,8 @@ configured), `ML_UNAVAILABLE` (an `ml` job without the LLM planner or MLflow),
 Job: `{id, job_type, status, dataset_id, dataset_version_id, workflow_id, retry_count,
 cancellation_requested, error_code, error_message, result_available, model_id, mlflow_run_id,
 created_at, started_at, completed_at}`. `status` is `queued`, `running`, `succeeded`,
-`failed` or `cancelled`.
+`failed` or `cancelled`. A job does not include the question text (the jobs table stores no
+content); a succeeded job's question is in `outcome.result.report_data.question`.
 
 | Method | Path | Success | Notes |
 |---|---|---|---|

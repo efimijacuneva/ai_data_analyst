@@ -26,8 +26,9 @@
 | Observability | `backend/tests/unit/test_observability_*.py`, `backend/tests/api/test_observability_api.py` | the real Langfuse SDK exporting into memory; a local stand-in HTTP server for failures | trace structure, node and LLM observations, retries, MLflow link, privacy of the exported payload, failure isolation, architecture rules |
 | Background jobs | `backend/tests/unit/test_job_*.py`, `test_agent_job_hooks.py`, `backend/tests/integration/test_job*.py`, `backend/tests/api/test_jobs_api.py` | Postgres + S3 emulator (or in-memory storage); kombu's in-memory broker; no Redis | state machine, owner scoping, claims under concurrency, duplicate delivery, retries, cancellation, time limits, recovery, task payloads, architecture rules |
 | ML | `backend/tests/unit/test_ml_*.py`, `test_agent_ml.py`, `backend/tests/api/test_ml_models.py` | nothing / Postgres + S3 emulator; MLflow via a temporary SQLite store or an in-memory fake | plan validation, preparation rules, deterministic training, no leakage (preprocessing fitted on train only), metrics, isolation limits, MLflow run/params/metrics/tags/artifacts, pickle-free loading, ownership |
-| Frontend | `frontend/` | Node (in Docker) | typecheck, build, key component tests |
+| Frontend | `frontend/src/**/*.test.ts(x)` | Node (in Docker); `fetch` mocked at the network boundary | API client and error mapping, token store, auth flow and protected routes, upload with progress, job submission, polling, cancellation, results, failures, `503 JOB_RESULT_UNAVAILABLE`, chart adapter and fallbacks, history, models and predictions |
 | E2E smoke | `scripts/smoke_*.py` | full compose stack (api, worker, redis, mlflow) | analysis and ML jobs end to end, queueing, cancellation, cross-user denial |
+| Browser smoke | `frontend/e2e/smoke.mjs` | full compose stack incl. `frontend`; the Playwright container | register, log in, upload, analysis and prediction jobs, model prediction, cancellation, history, logout; fails on page errors, console errors and CSP violations |
 
 Required scenarios (from the project brief): successful upload, invalid file, empty dataset,
 malformed data, missing values, duplicate rows, analytical question, missing dataset,
@@ -55,19 +56,30 @@ report generation.
   on the machine. Infrastructure coordinates are captured once at import time.
 - `ruff check`, `ruff format --check`, and `mypy` in strict mode on `app/`, `migrations/` and `tests/`
 - The same commands run locally (in Docker) and in CI
+- Frontend: Vitest with jsdom and Testing Library, `tsc` (strict), ESLint (including the security rules) and Prettier, all run by `npm run check` inside the image build (`docker build --target check frontend`)
 
 ## 4. Running the tests
 
 ```bash
 make test          # or: .\scripts\dev.ps1 test   (starts Postgres + migrations if needed)
 make test-unit     # no database needed
-make check         # lint + typecheck + tests
+make check         # lint + typecheck + tests (backend and frontend)
+make frontend-check  # frontend only: format check, lint, typecheck, unit tests
 ```
 
 These run `docker compose run --rm api pytest --cov` inside the dev image. `TEST_DATABASE_URL`
 is injected by Compose.
 
 Current suite: **1413 tests** (unit 1106, API 206, integration 101), 99% branch coverage.
+
+**Frontend:** 60 tests in 6 files: the API client, token store and error mapping (17), the
+chart adapter and fallbacks (10), authentication and protected routes (8), datasets, upload and
+profile (8), job submission, polling, cancellation, results and failures including
+`503 JOB_RESULT_UNAVAILABLE` (11), job history and models (6). They render the real pages and
+mock only `fetch`, asserting on the exact requests (method, path, query, body, `Authorization`).
+The browser smoke test (`frontend/e2e/smoke.mjs`, command in
+[frontend/README.md](../frontend/README.md)) drives the same flows in Chromium against the
+running stack.
 
 **Background jobs** added 189 tests (170 in new files; the rest are extended parametrised
 cases and architecture tests that now cover the new modules). None needs Redis: Celery is

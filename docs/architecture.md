@@ -1,8 +1,9 @@
 # Architecture
 
 > **Status:** the backend described here is implemented, including background jobs
-> ([jobs.md](jobs.md)). The frontend, cloud deployment and CI/CD are designed but not built;
-> see [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md).
+> ([jobs.md](jobs.md)), and so is the web UI ([frontend/README.md](../frontend/README.md)).
+> Cloud deployment and CI/CD are designed but not built; see
+> [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md).
 
 ## 1. Goals and non-goals
 
@@ -117,7 +118,7 @@ flowchart TB
 | MLflow | Experiment tracking (runs, params, metrics, lineage tags) and model artifacts | ML lifecycle and reproducibility; separate from LLM observability (ADR-011) | implemented |
 | Langfuse | Per-workflow traces: nodes, LLM generations (tokens, latency, attempts), retries, error categories, MLflow link; metadata only, optional, non-fatal | LLM-specific observability that APM tools lack (ADR-012, ADR-027) | implemented |
 | Redis + Celery | Job queue (job ids only) and workers that run the workflow; bounded retries; execution only, state stays in PostgreSQL | Workflows take longer than an HTTP request should (ADR-010, ADR-028) | implemented |
-| React frontend | Upload, ask, track, inspect results | Usable demo for non-API users | planned |
+| React frontend (nginx) | Sign-in, upload, ask, follow and cancel jobs, inspect results, models and predictions; charts from backend specs; `/api` proxied on the same origin | Usable product for non-API users; strict CSP, no secrets in the browser (ADR-014, ADR-029) | implemented |
 | AWS (S3, ECR, IAM, EC2, CloudWatch) | Hosting | Realistic cloud deployment | planned |
 | GitHub Actions | CI (lint, types, tests, build) and CD (ECR push, deploy) | Every change is verified before deploy | planned |
 | Terraform | Declarative AWS infrastructure | Reproducible, reviewable infrastructure | planned |
