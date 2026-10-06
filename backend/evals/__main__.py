@@ -2,7 +2,7 @@
 
     docker compose run --rm api python -m evals                  # baseline, offline, free
     docker compose run --rm api python -m evals --json /tmp/eval.json
-    docker compose run --rm api python -m evals --mode configured  # the configured provider
+    docker compose run --rm worker python -m evals --mode configured  # the configured provider
 
 The baseline needs no database, storage, network or API key. ``--mode configured`` calls
 the provider configured by LLM_PROVIDER (it spends credits; roughly 3-4 calls per case).

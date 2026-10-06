@@ -17,9 +17,15 @@ def build_llm_provider(
     if settings.llm_provider == "fake":
         return FakeLLMProvider(responder=fake_responder)
 
-    # Settings validation already requires these; re-check so a hand-built Settings
-    # object can never produce a half-configured provider.
-    if settings.llm_model is None or settings.llm_api_key is None:
+    # The key is checked here, not in Settings: only the process that builds a provider
+    # (the worker, at startup) receives it. The model is re-checked so a hand-built Settings
+    # object can never produce a half-configured provider. Messages name settings, never values.
+    if settings.llm_api_key is None:
+        raise LLMNotConfiguredError(
+            f"LLM_PROVIDER={settings.llm_provider} requires LLM_API_KEY in this process's "
+            "environment (the worker's)."
+        )
+    if settings.llm_model is None:
         raise LLMNotConfiguredError()
     api_key = settings.llm_api_key.get_secret_value()
 

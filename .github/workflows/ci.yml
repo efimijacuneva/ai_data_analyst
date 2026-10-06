@@ -1,0 +1,114 @@
+# Continuous integration: the same checks as `make check`, in the same containers.
+#
+# Every job runs through Docker exactly as on a laptop (README, "Running tests"), so CI and
+# local results cannot drift. No secrets are used: the stack gets throwaway credentials that
+# exist only for this run, the LLM is the offline fake provider, and nothing is deployed.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (lint, types, tests, evaluation)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Throwaway credentials for the CI stack
+        # Compose requires these (docker-compose.yml, ${VAR:?}). Random per run, masked in
+        # logs, gone when the runner is. No repository secret is involved.
+        run: |
+          for name in POSTGRES_PASSWORD JWT_SECRET AWS_SECRET_ACCESS_KEY; do
+            value="$(openssl rand -hex 32)"
+            echo "::add-mask::${value}"
+            echo "${name}=${value}" >> "$GITHUB_ENV"
+          done
+          key="ci$(openssl rand -hex 10)"
+          echo "::add-mask::${key}"
+          {
+            echo "AWS_ACCESS_KEY_ID=${key}"
+            echo "POSTGRES_USER=ada"
+            echo "POSTGRES_DB=ada"
+            echo "AWS_S3_BUCKET=ada-ci"
+            echo "LLM_PROVIDER=fake"
+          } >> "$GITHUB_ENV"
+
+      - name: Let the container user write caches and coverage
+        # The backend image runs as uid 10001 with ./backend bind-mounted; on a Linux runner
+        # the checkout belongs to the runner user, so pytest, mypy and ruff could not write
+        # their caches and .coverage. Affects this throwaway checkout only.
+        run: chmod -R a+rwX backend
+
+      - name: Compose configuration is valid
+        run: |
+          docker compose config --quiet
+          docker compose --profile observability config --quiet
+
+      - name: Build the backend dev image
+        run: docker compose build api
+
+      - name: Lint and format check
+        run: docker compose run --rm --no-deps api sh -c "ruff check . && ruff format --check ."
+
+      - name: Type check (mypy strict)
+        run: docker compose run --rm --no-deps api mypy
+
+      - name: Tests with coverage (unit, API, integration on PostgreSQL and the S3 emulator)
+        run: docker compose run --rm api pytest --cov
+
+      - name: Migrations match the models
+        run: docker compose run --rm api alembic check
+
+      - name: Evaluation (offline baseline, 33 cases)
+        run: docker compose run --rm --no-deps api python -m evals
+
+      - name: Service logs
+        if: failure()
+        run: docker compose logs --no-color --tail 200
+
+      - name: Tear down
+        if: always()
+        run: docker compose down --volumes --remove-orphans
+
+  frontend:
+    name: Frontend (format, lint, typecheck, tests, build)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Checks (the image's check stage)
+        run: docker build --target check frontend
+
+      - name: Production image (nginx)
+        run: docker build --tag ai-data-analyst-frontend:ci frontend
+
+  images:
+    name: Runtime images build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Backend runtime image
+        run: docker build --target runtime --tag ai-data-analyst-backend:ci backend
+
+      - name: MLflow server image
+        run: docker build --tag ai-data-analyst-mlflow:ci infrastructure/docker/mlflow

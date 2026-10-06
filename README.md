@@ -1,5 +1,7 @@
 # AI Data Analyst Platform
 
+[![CI](https://github.com/efimijacuneva/ai_data_analyst/actions/workflows/ci.yml/badge.svg)](https://github.com/efimijacuneva/ai_data_analyst/actions/workflows/ci.yml)
+
 Upload a CSV or Excel dataset, ask a question in plain English, and get an answer that is
 **computed from your data**. The answer is never invented by a language model.
 
@@ -138,7 +140,8 @@ limits, so no job stays `queued` or `running` forever. Details: [docs/jobs.md](d
 - Uploaded data, questions and LLM output are untrusted; the model can only return validated
   structures, never executable code.
 - Secrets come only from the environment (a local, git-ignored `.env`); `.env.example` holds
-  placeholders. The API process does not need an LLM key; workers do.
+  placeholders. Only the worker calls the model, so Compose passes the LLM key (and the
+  Langfuse keys) to the worker alone; the API never receives it.
 - The UI keeps the token in memory and `sessionStorage` (never `localStorage`), renders charts
   from declarative specs only, never renders HTML from the backend, and is served with a strict
   Content Security Policy
@@ -231,6 +234,11 @@ The API reloads on code changes; the worker does not (`docker compose restart wo
 | `check` | lint + typecheck + test + frontend-check + eval |
 | `migrate` / `revision` | apply migrations / create one |
 
+CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs the same checks in the
+same containers on every push and pull request: lint, types, the full suite on
+PostgreSQL and the S3 emulator, the migration check, the evaluation, the frontend checks
+and the image builds. It uses no secrets and deploys nothing.
+
 The suite is offline and deterministic: the LLM is a scripted fake, MLflow a temporary store or
 fake, Celery is replaced by the real job runner executing inline, Langfuse exports into memory.
 The evaluation runs questions through the real workflow and scores the answer, the plan
@@ -274,7 +282,8 @@ reference: [docs/api.md](docs/api.md) and the live OpenAPI spec at `/docs`.
 
 - httpOnly cookie sessions with CSRF protection for the UI.
 - Authentication and TLS for Redis and MLflow outside local development.
-- Cloud deployment with managed PostgreSQL, S3 and Redis, and CI/CD with infrastructure as code
+- Cloud deployment with managed PostgreSQL, S3 and Redis, and continuous deployment with
+  infrastructure as code
   ([docs/aws.md](docs/aws.md)).
 - Moving explicit-plan training to the job queue; per-queue worker scaling.
 - Running the evaluation against a real provider regularly, and publishing its layers as

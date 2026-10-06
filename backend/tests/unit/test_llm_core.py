@@ -82,8 +82,7 @@ def test_llm_settings_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize(
     ("values", "message"),
     [
-        ({"llm_provider": "anthropic"}, "requires LLM_MODEL, LLM_API_KEY"),
-        ({"llm_provider": "anthropic", "llm_model": "m"}, "requires LLM_API_KEY"),
+        ({"llm_provider": "anthropic"}, "requires LLM_MODEL"),
         (
             {"llm_provider": "openai_compatible", "llm_model": "m", "llm_api_key": "k"},
             "requires LLM_BASE_URL",
@@ -154,7 +153,6 @@ def test_factory_selects_the_provider_from_settings() -> None:
     "values",
     [
         {"llm_provider": "anthropic", "llm_model": None, "llm_api_key": SecretStr(FAKE_KEY)},
-        {"llm_provider": "anthropic", "llm_model": "m", "llm_api_key": None},
         {"llm_provider": "openai_compatible", "llm_model": "m", "llm_api_key": SecretStr(FAKE_KEY)},
     ],
 )
@@ -501,6 +499,45 @@ def test_worker_starts_with_the_fake_provider_and_no_key() -> None:
 
 def test_worker_builds_no_provider_for_the_deterministic_planner() -> None:
     assert _worker_provider(agent_planner="deterministic") is None
+
+
+def test_settings_need_no_key_for_a_real_provider() -> None:
+    """The key goes only to the worker: other processes validate without it."""
+    settings = Settings.model_validate(
+        {**REQUIRED, "llm_provider": "anthropic", "llm_model": "m", "llm_api_key": None}
+    )
+
+    assert settings.llm_api_key is None
+    assert settings.llm_usage_limited  # the API still knows a real provider answers
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "openai_compatible"])
+def test_the_factory_refuses_a_real_provider_without_a_key(provider: str) -> None:
+    settings = make_settings(
+        llm_provider=provider, llm_model="m", llm_base_url="http://localhost:1/v1"
+    )
+
+    with pytest.raises(LLMNotConfiguredError) as info:
+        build_llm_provider(settings)
+
+    assert info.value.code == "LLM_NOT_CONFIGURED"
+    assert info.value.message == (
+        f"LLM_PROVIDER={provider} requires LLM_API_KEY in this process's environment "
+        "(the worker's)."
+    )
+
+
+def test_a_worker_without_the_key_refuses_to_start() -> None:
+    with pytest.raises(LLMNotConfiguredError):
+        _worker_provider(llm_provider="anthropic", llm_model="m")
+
+
+def test_the_api_starts_with_a_real_provider_and_no_key() -> None:
+    from app.main import create_app
+
+    application = create_app(make_settings(llm_provider="anthropic", llm_model="m"))
+
+    assert not hasattr(application.state, "llm_provider")
 
 
 def test_the_api_process_holds_no_llm_provider() -> None:

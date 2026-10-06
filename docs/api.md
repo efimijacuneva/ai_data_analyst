@@ -4,7 +4,8 @@
 > analytical engine (`/api/v1/datasets/{id}/query`), background jobs (`/api/v1/datasets/{id}/jobs`,
 > `/api/v1/jobs/*`) and the ML endpoints (`/api/v1/datasets/{id}/models`, `/api/v1/models/*`).
 > Endpoints marked *planned* in section 7 do not exist yet. The live, authoritative spec is at
-> `/docs` (Swagger UI) and `/openapi.json`.
+> `/docs` (Swagger UI) and `/openapi.json` (served unless `APP_ENV=production`; override with
+> `API_DOCS_ENABLED`).
 
 ## 1. Conventions
 

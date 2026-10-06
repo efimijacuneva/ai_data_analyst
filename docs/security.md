@@ -34,7 +34,7 @@
 | 14 | Secret leakage | Secrets only via env / SSM. `.env` git-ignored. Log redaction filter. Settings errors never echo input (`hide_input_in_errors`). SQL errors hide bound parameters (`hide_parameters`), and PostgreSQL `DETAIL:` lines (row values) are scrubbed from logged tracebacks. A secret scan is part of every review. ✅ *LLM integration:* `LLM_API_KEY` is a `SecretStr` passed only to the SDK client; provider exceptions are replaced by fixed messages (`from None`), so an upstream error echoing the key never reaches logs or clients (tested); prompts, completions and questions are never logged; SDK/HTTP-client loggers pinned to WARNING | implemented (SSM with the cloud deployment) |
 | 21 | **LLM output controlling security decisions** | ✅ User, owner, dataset and version ids, storage keys, connections, keys and authorization come from trusted application state only; the model receives no identifiers and none of its output structures can carry one (tested over the model tree). Architecture tests confine provider SDKs to their modules and forbid data, storage, process and filesystem imports in LLM-facing code | implemented |
 | 15 | CORS abuse | Explicit origin allowlist from config. No `*` together with credentials | implemented |
-| 16 | Information disclosure in errors | Central exception handlers return `{error: {code, message}}`. Stack traces only in logs | implemented |
+| 16 | Information disclosure in errors | Central exception handlers return `{error: {code, message}}`. Stack traces only in logs. Swagger UI, ReDoc and `/openapi.json` are off with `APP_ENV=production` unless `API_DOCS_ENABLED=true` | implemented |
 | 17 | Over-privileged cloud access | IAM roles scoped to a single bucket, repositories and parameters. OIDC for CI. No long-lived keys | planned (cloud deployment) |
 | 18 | Public data exposure | Locally: the emulator requires signed requests (credentials are mandatory in Compose; anonymous access is tested to return 403). API responses never include object keys. AWS: S3 Block Public Access, SSE, IAM role scoped to the bucket, short-lived presigned URLs | local: implemented; AWS: planned |
 | 19 | Vulnerable dependencies / images | Pinned lockfile, slim base images, non-root containers, ECR scan on push, dependency audit in CI | lockfile, slim non-root images: implemented; CI/ECR scans: planned |
@@ -59,8 +59,11 @@
   mocked HTTP transport and an obviously fake key. No test calls a real provider; the real
   provider smoke test (`scripts/smoke_llm_workflow.py`) is opt-in and never sees the key
   (the server reads it from `.env`).
-- `LLM_API_KEY` exists only in the local `.env`; `docker-compose.yml` passes it through by
-  variable reference and `.env.example` leaves it empty.
+- `LLM_API_KEY` exists only in the local `.env`; `docker-compose.yml` passes it by variable
+  reference to the **worker only** (with the Langfuse keys), the one process that calls the
+  model and traces workflows; the API, `migrate` and `storage-init` never receive it. Settings
+  validation does not require the key, the provider factory does, at worker startup.
+  `.env.example` leaves it empty.
 - MLflow: the API and the worker need only `MLFLOW_TRACKING_URI`; the S3 emulator keys are given
   to the MLflow server only, and its database password is passed as an environment variable
   (never on the command line). Nothing sent to MLflow contains keys, passwords, tokens,

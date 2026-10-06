@@ -19,7 +19,7 @@ Legend: ✅ implemented and verified · 🟡 in progress · ⬜ not started · �
 | Frontend | ✅ | 60 unit tests (Vitest, in the image build with lint, typecheck and format check); browser smoke test passed against the running stack | React + TypeScript + Vite, served by nginx with a strict CSP and a same-origin `/api` proxy; authentication, datasets and upload with progress, questions as jobs with polling and cancellation, results with charts from backend specs, history, models and predictions (ADR-029). See [frontend/README.md](../frontend/README.md) |
 | Hardening and evaluation | ✅ | 1553 backend tests (unit 1225, API 227, integration 101), 99% branch coverage; ruff + mypy strict clean; frontend 65 tests; evaluation 33/33 | Full security review; login throttle; per-user request budgets and quotas; per-user daily LLM call limit (real providers only); no-store headers; bounded offsets; evaluation framework with deterministic three-layer scoring ([security.md](security.md#6-rate-limits-and-quotas), [testing.md](testing.md#5-llm--agent-evaluation-framework), ADR-030, ADR-031) |
 | AWS deployment | ⏸ | – | requires owner approval before any cloud action |
-| CI/CD | ⬜ | – | GitHub Actions CI + CD (OIDC, ECR) |
+| CI/CD | 🟡 | CI: each job's commands run locally (backend gate, evaluation, frontend check, image builds); actionlint clean; first run on GitHub follows the owner's push | CI implemented (`.github/workflows/ci.yml`, ADR-016); CD (OIDC, ECR, deploy) not yet |
 | Terraform | ⬜ | – | S3, ECR, IAM, EC2, CloudWatch, SSM |
 | End-to-end acceptance | ⬜ | – | acceptance scenarios, checklist below |
 
@@ -51,7 +51,7 @@ Legend: ✅ implemented and verified · 🟡 in progress · ⬜ not started · �
 - [ ] Integration tests pass (as above)
 - [ ] API tests pass (as above)
 - [ ] Docker Compose works (the local stack is verified: postgres, s3, redis, mlflow, migrate, storage-init, api, worker, frontend; final sign-off with the acceptance run)
-- [ ] CI works
+- [ ] CI works (workflow added and verified locally job by job; confirmed by the first green run on GitHub)
 - [x] Docker image builds
 - [ ] ECR configuration works
 - [ ] AWS deployment is documented
@@ -346,4 +346,31 @@ asked again, left no trace of what was wrong, and was reported as "could not be 
 - Verified: 1553 backend tests, 99% branch coverage, ruff and mypy strict clean (now including
   `evals/`); frontend 65 tests; evaluation 33/33; `alembic check` clean; Compose valid for the
   default stack and the observability profile. Offline fake provider only; no live LLM check.
+
+### Cleanup and CI (2026-10-06)
+
+Follow-ups from the read-only project audit (2026-10-06):
+
+- **LLM key only in the worker.** `docker-compose.yml` passed `LLM_API_KEY` and the Langfuse
+  keys to every backend container, and settings validation required the key in every process,
+  so the API needed a key it never uses. Now only the worker receives them; settings validate
+  the non-secret LLM settings, and the provider factory requires the key where a provider is
+  built (worker startup: a worker without the key still refuses to start). The configured
+  evaluation runs in the worker (`docker compose run --rm worker python -m evals --mode
+  configured`), which now mounts the sample data read-only.
+- **Architecture diagram** corrected: the real workflow steps (only router, planner, ML planner
+  and narrative call the model), profiling at upload, what S3 really stores.
+- Removed the empty `app/services/reports/` placeholder (reports are built in
+  `app/agents/report.py`).
+- `API_DOCS_ENABLED`: Swagger UI, ReDoc and `/openapi.json` are off with `APP_ENV=production`
+  unless enabled.
+- `scripts/dev.ps1` normalised to CRLF, as `.gitattributes` requires.
+- **CI** (`.github/workflows/ci.yml`): backend (Compose config, lint, format, mypy strict, the
+  full suite, `alembic check`, evaluation), frontend (check stage, nginx image) and runtime
+  images (backend, MLflow); throwaway per-run credentials, read-only permissions, no secrets,
+  `actions/checkout` pinned to a commit. CI badge in the README.- Verified locally: 1560 backend tests (unit 1227, API 232, integration 101), 99% branch
+  coverage, ruff and mypy strict clean, `alembic check` clean, evaluation 33/33; frontend check
+  stage and all three images build; Compose valid without a `.env` (CI-style variables) for both
+  profiles; actionlint clean; on the running stack the API has no `LLM_API_KEY` and the worker
+  has it. The first CI run on GitHub follows the owner's push.
 

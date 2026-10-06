@@ -302,10 +302,19 @@ ECS design, with far fewer moving parts and lower cost. The upgrade path to RDS,
 and ECS Fargate is documented. Requires the owner's approval before any resource is created.
 
 ## ADR-016: GitHub Actions with OIDC
-**Status:** Accepted · not implemented yet
+**Status:** Accepted · CI implemented; CD (deployment via OIDC) not yet
 
-CI on every push and PR (lint, types, tests with service containers, image build). CD only
-on `main` after CI passes, authenticating to AWS via OIDC. No AWS keys are stored in GitHub.
+CI on every push and PR (lint, types, tests, image build). CD only on `main` after CI passes,
+authenticating to AWS via OIDC. No AWS keys are stored in GitHub.
+
+*Implementation (CI):* `.github/workflows/ci.yml` runs the **same Compose containers and
+commands** as `make check` instead of GitHub service containers, so CI and a laptop cannot
+drift. Three parallel jobs: backend (Compose config, lint, format, mypy strict, the full suite
+on PostgreSQL and the S3 emulator, `alembic check`, the offline evaluation), frontend (the
+image's check stage, then the production image) and runtime images (backend, MLflow). The
+stack gets throwaway credentials generated per run and masked; the LLM is the fake provider;
+permissions are read-only; the only third-party action (`actions/checkout`) is pinned to a
+commit. `terraform fmt`/`validate` joins it with the Terraform code.
 
 ## ADR-017: Terraform with S3 remote state
 **Status:** Accepted · not implemented yet

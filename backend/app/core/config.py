@@ -36,6 +36,9 @@ class Settings(BaseSettings):
 
     # Comma-separated in the environment: "http://localhost:5173,https://app.example.com"
     api_cors_origins: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    # Swagger UI (/docs), ReDoc (/redoc) and /openapi.json. Unset: served, except with
+    # APP_ENV=production, where the API surface is not advertised unless explicitly enabled.
+    api_docs_enabled: bool | None = None
 
     # repr=False keeps the connection string (it contains a password) out of logs/tracebacks.
     database_url: str = Field(repr=False)
@@ -191,6 +194,12 @@ class Settings(BaseSettings):
         return self.max_upload_size_mb * 1024 * 1024
 
     @property
+    def docs_enabled(self) -> bool:
+        if self.api_docs_enabled is not None:
+            return self.api_docs_enabled
+        return self.app_env != "production"
+
+    @property
     def llm_usage_limited(self) -> bool:
         """Workflows call a real (billable) provider, and the daily limit is on."""
         return (
@@ -218,6 +227,7 @@ class Settings(BaseSettings):
         "langfuse_public_key",
         "langfuse_secret_key",
         "celery_broker_url",
+        "api_docs_enabled",
         mode="before",
     )
     @classmethod
@@ -256,14 +266,19 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _llm_configuration(self) -> Self:
-        """Fail at startup (not on the first question) if the chosen provider is incomplete."""
+        """Fail at startup (not on the first question) if the chosen provider is incomplete.
+
+        Checks the non-secret settings every process shares. LLM_API_KEY is not required
+        here: only the worker calls the model, so only the worker receives the key, and it
+        is checked where the provider is built (app.llm.factory, at worker startup). The
+        API knows which provider is configured (for the daily LLM limit) without the key.
+        """
         if self.llm_provider == "fake":
             return self
         missing = [
             name
             for name, value in (
                 ("LLM_MODEL", self.llm_model),
-                ("LLM_API_KEY", self.llm_api_key),
                 (
                     "LLM_BASE_URL",
                     self.llm_base_url if self.llm_provider == "openai_compatible" else "-",

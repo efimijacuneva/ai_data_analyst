@@ -34,56 +34,68 @@ flowchart TB
     end
 
     subgraph api_layer["API (FastAPI)"]
-        auth[Auth: JWT + ownership checks]
+        auth[Auth: JWT, ownership checks, rate limits]
         routes[REST routes /api/v1]
-        svc[Services: datasets, jobs, analysis engine, models]
+        ingest["Datasets: validate, ingest to Parquet,<br/>profile (deterministic, at upload)"]
+        svc[Jobs, analysis engine, models]
     end
 
     subgraph async_layer["Background processing"]
-        redis[(Redis<br/>Celery broker)]
+        redis[(Redis<br/>Celery broker, counters)]
         worker[Celery worker]
-        subgraph agent_graph["LangGraph agent workflow"]
-            orch[Orchestrator]
-            prof[Profiling agent]
-            ana[Analysis agent]
-            ml[ML agent]
-            viz[Visualization agent]
-            rep[Report agent]
+        subgraph agent_graph["LangGraph workflow (one graph; LLM calls marked *)"]
+            route["Router *"]
+            ctx[Dataset context<br/>stored schema + profile]
+            plan["Analysis planner *<br/>AnalysisPlan"]
+            val[Validator + answer rules]
+            exe[Executor]
+            mlp["ML planner *<br/>MLPlan"]
+            mlt[ML validator + trainer]
+            viz[Visualization<br/>deterministic]
+            rep["Report: key metrics +<br/>grounded narrative *"]
         end
     end
 
     subgraph data_layer["State and storage"]
-        pg[(PostgreSQL<br/>metadata and state)]
-        s3[(S3<br/>datasets, artifacts, models, reports)]
+        pg[(PostgreSQL<br/>users, datasets, jobs, models)]
+        s3[("S3<br/>files, Parquet, job documents,<br/>model artifacts")]
         duck[[DuckDB<br/>in-process, read-only, per query]]
+        skl[[scikit-learn<br/>isolated training process]]
     end
 
     subgraph obs["Observability"]
         mlflow[MLflow<br/>runs, metrics, model artifacts]
-        langfuse[Langfuse<br/>traces, generations, tokens]
-        logs[Structured JSON logs<br/>CloudWatch in AWS]
+        langfuse[Langfuse, optional<br/>traces, generations, tokens]
+        logs[Structured JSON logs]
     end
 
     llm{{LLM provider<br/>behind the LLMProvider interface}}
 
     user --> ui --> routes
-    routes --> auth --> svc
-    svc --> pg
-    svc --> s3
-    svc -- enqueue --> redis --> worker
-    worker --> orch
-    orch --> prof & ana & ml
-    prof & ana & ml --> viz --> rep
-    ana --> duck
+    routes --> auth
+    auth --> ingest & svc
+    ingest --> pg & s3
+    svc --> pg & s3
+    svc -- "job id" --> redis --> worker --> route
+    route --> ctx
+    ctx --> plan --> val --> exe --> viz --> rep
+    ctx --> mlp --> mlt --> viz
+    val -. "invalid: repair" .-> plan
+    exe --> duck
     duck -. reads Parquet copy .-> s3
-    ml --> mlflow
-    orch & ana & ml & rep -. structured calls .-> llm
-    worker --> pg
-    worker --> s3
+    mlt --> skl --> mlflow
+    route & plan & mlp & rep -. "structured calls" .-> llm
+    worker --> pg & s3
     agent_graph -. "traces (metadata only)" .-> langfuse
     langfuse -. mlflow_run_id .-> mlflow
     api_layer & async_layer -. logs .-> logs
 ```
+
+Only the steps marked * call the language model, and each returns a validated structure
+(a route, a plan, a narrative). Everything else is deterministic code: profiling runs once at
+upload, charts and key metrics are derived from the computed result, and every number comes
+from DuckDB or scikit-learn. In AWS the JSON logs would go to CloudWatch (planned,
+[aws.md](aws.md)).
 
 ### Request lifecycle, in short
 
@@ -110,7 +122,7 @@ flowchart TB
 |---|---|---|---|
 | FastAPI app | HTTP API, auth, validation, OpenAPI | Typed request/response contracts; async-capable; auto docs | implemented |
 | PostgreSQL | Users, dataset metadata, jobs (durable state machine), model references | Relational integrity for application state | implemented |
-| S3 | Original files, Parquet copies, charts, reports, model artifacts | Large binary objects do not belong in a relational DB | implemented |
+| S3 | Original files, Parquet copies, job questions and outcome documents (results, chart specs, report data), model artifacts (via MLflow) | Large binary objects do not belong in a relational DB | implemented |
 | DuckDB | Analytical execution over one dataset version | Fast columnar SQL over Parquet, embedded, isolated from app DB | implemented |
 | LangGraph | Stateful multi-step agent workflow with branching and retries | Explicit, testable control flow instead of free-running agents | implemented |
 | LLMProvider | Provider-agnostic structured LLM calls (Anthropic, OpenAI-compatible, offline fake): intent routing, `AnalysisPlan` planning, grounded narrative | Swap providers by configuration; deterministic fake provider for tests and key-less demos; model output always validated before use (ADR-009, ADR-025) | implemented |
@@ -287,34 +299,43 @@ Design notes:
 
 ## 6. Delivery pipeline (CI/CD)
 
-Planned, not implemented yet.
+**CI is implemented** ([.github/workflows/ci.yml](../.github/workflows/ci.yml), ADR-016): every
+push and pull request runs the same checks as `make check`, in the same Compose containers.
+**CD is planned** with the AWS deployment ([aws.md](aws.md)).
 
 ```mermaid
 flowchart LR
     dev[Developer push / PR] --> gh[GitHub]
     gh --> ci
 
-    subgraph ci["CI workflow (every push and PR)"]
+    subgraph ci["CI workflow (implemented; every push and PR)"]
         direction TB
-        lint[Ruff lint + format check] --> types[MyPy]
-        types --> tests["Pytest: unit, integration, API<br/>Postgres and Redis service containers"]
-        tests --> build[Docker build verification]
-        fe[Frontend typecheck + build]
-        tf[terraform fmt + validate]
+        subgraph be[backend job]
+            direction TB
+            cfg[Compose config check] --> lint[Ruff lint + format check]
+            lint --> types[MyPy strict]
+            types --> tests["Pytest: unit, API, integration<br/>PostgreSQL + S3 emulator via Compose"]
+            tests --> alembic[alembic check] --> evals[Evaluation, 33 cases, offline]
+        end
+        fe["frontend job<br/>format, lint, typecheck, tests, nginx image"]
+        img["images job<br/>backend runtime, MLflow"]
     end
 
-    ci -- "all green, main branch only" --> cd
+    ci -- "all green, main branch only (planned)" --> cd
 
-    subgraph cd["CD workflow"]
+    subgraph cd["CD workflow (planned)"]
         direction TB
-        oidc["Assume AWS role via GitHub OIDC<br/>no stored AWS keys"] --> push["Build and push images to ECR<br/>tags: git SHA + semver"]
+        tf[terraform fmt + validate] --> oidc["Assume AWS role via GitHub OIDC<br/>no stored AWS keys"]
+        oidc --> push["Build and push images to ECR<br/>tags: git SHA + semver"]
         push --> deploy["Deploy: update EC2 via SSM<br/>pull the tagged images, restart"]
         deploy --> smoke["Smoke test /health and /ready"]
     end
 ```
 
-Deployment only runs after CI succeeds on `main`. Images are tagged with the immutable git
-SHA, so every deploy can be traced back to an exact commit and rolled back.
+CI uses no secrets: the stack gets throwaway credentials per run, the LLM is the offline fake
+provider, permissions are read-only, and nothing is deployed. Once CD exists, deployment will
+run only after CI succeeds on `main`, with images tagged by the immutable git SHA so every
+deploy traces back to an exact commit and can be rolled back.
 
 ## 7. Related documents
 

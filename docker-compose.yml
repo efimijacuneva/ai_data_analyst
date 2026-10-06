@@ -20,6 +20,7 @@ x-backend-environment: &backend-environment
   LOG_LEVEL: ${LOG_LEVEL:-INFO}
   LOG_FORMAT: ${LOG_FORMAT:-json}
   API_CORS_ORIGINS: ${API_CORS_ORIGINS:-http://localhost:5173}
+  API_DOCS_ENABLED: ${API_DOCS_ENABLED:-}
   # Built here so the host part always points at the compose service.
   DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
   TEST_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}_test
@@ -45,11 +46,11 @@ x-backend-environment: &backend-environment
   AGENT_PLANNER: ${AGENT_PLANNER:-llm}
   AGENT_MAX_PLANNING_ATTEMPTS: ${AGENT_MAX_PLANNING_ATTEMPTS:-2}
   AGENT_REPORT_NARRATIVE: ${AGENT_REPORT_NARRATIVE:-true}
-  # LLM provider. "fake" = offline demo model, no key. A real key lives only in .env
-  # (git-ignored) and is passed through here, never written in this file.
+  # LLM provider. "fake" = offline demo model, no key. Shared settings are non-secret:
+  # the API needs to know which provider answers (for the daily LLM limit), not the key.
+  # LLM_API_KEY goes to the worker only (below), the one process that calls the model.
   LLM_PROVIDER: ${LLM_PROVIDER:-fake}
   LLM_MODEL: ${LLM_MODEL:-}
-  LLM_API_KEY: ${LLM_API_KEY:-}
   LLM_BASE_URL: ${LLM_BASE_URL:-}
   LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-60}
   LLM_MAX_RETRIES: ${LLM_MAX_RETRIES:-2}
@@ -71,11 +72,10 @@ x-backend-environment: &backend-environment
   ML_THREADS: ${ML_THREADS:-2}
   ML_RANDOM_SEED: ${ML_RANDOM_SEED:-42}
   # LLM/agent observability. Off unless LANGFUSE_ENABLED=true in .env. The local server
-  # is the optional "observability" profile below; the keys live only in .env.
+  # is the optional "observability" profile below; its keys go to the worker only (the
+  # one process that traces workflows) and live only in .env.
   LANGFUSE_ENABLED: ${LANGFUSE_ENABLED:-false}
   LANGFUSE_BASE_URL: ${LANGFUSE_BASE_URL:-http://langfuse-web:3000}
-  LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
-  LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
   LANGFUSE_SAMPLE_RATE: ${LANGFUSE_SAMPLE_RATE:-1.0}
   LANGFUSE_TIMEOUT_SECONDS: ${LANGFUSE_TIMEOUT_SECONDS:-5}
   # langchain-core (a LangGraph dependency) ships the LangSmith client; keep its
@@ -293,16 +293,24 @@ services:
     restart: unless-stopped
 
   # Celery worker: runs the LangGraph workflow for each job (analysis and ml queues).
-  # Same image, code and settings as the API; runs as the non-root "app" user (uid 10001).
+  # Same image, code and settings as the API, plus the secrets only it needs: the LLM key
+  # and the Langfuse keys. Runs as the non-root "app" user (uid 10001).
   # No autoreload: after changing backend code, `docker compose restart worker`.
   # Healthy = it answers a control ping through the broker.
   worker:
     build: *backend-build
     image: ai-data-analyst-backend:dev
     command: ["celery", "-A", "app.workers.main", "worker", "--queues", "analysis,ml"]
-    environment: *backend-environment
+    environment:
+      <<: *backend-environment
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+      # For `docker compose run --rm worker python -m evals --mode configured` only.
+      SAMPLE_DATA_DIR: /sample_data
     volumes:
       - ./backend:/app
+      - ./sample_data:/sample_data:ro
     depends_on:
       migrate:
         condition: service_completed_successfully

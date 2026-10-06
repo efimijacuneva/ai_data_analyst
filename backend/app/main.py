@@ -100,6 +100,10 @@ def create_app(
         description=API_DESCRIPTION,
         lifespan=lifespan,
         responses={500: {"model": ErrorResponse, "description": "Unexpected server error."}},
+        # Off in production unless API_DOCS_ENABLED=true (Settings.docs_enabled).
+        docs_url="/docs" if settings.docs_enabled else None,
+        redoc_url="/redoc" if settings.docs_enabled else None,
+        openapi_url="/openapi.json" if settings.docs_enabled else None,
     )
     app.state.settings = settings
     app.state.database = db
