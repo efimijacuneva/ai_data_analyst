@@ -117,7 +117,7 @@ flowchart TB
 | scikit-learn (+ skops) | Allowlisted classification/regression pipelines, evaluation, pickle-free model files | Standard, explainable tabular ML; deterministic and bounded (ADR-026) | implemented |
 | MLflow | Experiment tracking (runs, params, metrics, lineage tags) and model artifacts | ML lifecycle and reproducibility; separate from LLM observability (ADR-011) | implemented |
 | Langfuse | Per-workflow traces: nodes, LLM generations (tokens, latency, attempts), retries, error categories, MLflow link; metadata only, optional, non-fatal | LLM-specific observability that APM tools lack (ADR-012, ADR-027) | implemented |
-| Redis + Celery | Job queue (job ids only) and workers that run the workflow; bounded retries; execution only, state stays in PostgreSQL | Workflows take longer than an HTTP request should (ADR-010, ADR-028) | implemented |
+| Redis + Celery | Job queue (job ids only) and workers that run the workflow; bounded retries; execution only, state stays in PostgreSQL. Redis also holds the shared rate-limit and LLM-usage counters | Workflows take longer than an HTTP request should (ADR-010, ADR-028, ADR-030) | implemented |
 | React frontend (nginx) | Sign-in, upload, ask, follow and cancel jobs, inspect results, models and predictions; charts from backend specs; `/api` proxied on the same origin | Usable product for non-API users; strict CSP, no secrets in the browser (ADR-014, ADR-029) | implemented |
 | AWS (S3, ECR, IAM, EC2, CloudWatch) | Hosting | Realistic cloud deployment | planned |
 | GitHub Actions | CI (lint, types, tests, build) and CD (ECR push, deploy) | Every change is verified before deploy | planned |

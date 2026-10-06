@@ -143,6 +143,9 @@ limits, so no job stays `queued` or `running` forever. Details: [docs/jobs.md](d
   from declarative specs only, never renders HTML from the backend, and is served with a strict
   Content Security Policy
   ([ADR-029](docs/decisions.md#adr-029-web-ui-same-origin-spa-backend-chart-specs-cooperative-job-ux)).
+- Abuse protection: failed-login throttling, per-user request budgets and quotas, and a
+  per-user daily limit on real language-model calls; private API responses are never
+  cached ([docs/security.md](docs/security.md#6-rate-limits-and-quotas)).
 - Local services publish ports on `127.0.0.1` only; Redis publishes none.
 - Threat model, controls and review log: [docs/security.md](docs/security.md).
 
@@ -224,11 +227,15 @@ The API reloads on code changes; the worker does not (`docker compose restart wo
 | `test-unit` | tests that need no database |
 | `lint` / `format` / `typecheck` | ruff check + format check / auto-fix / mypy strict |
 | `frontend-check` | frontend format check, lint, typecheck and unit tests (in Docker) |
-| `check` | lint + typecheck + test + frontend-check |
+| `eval` | evaluation of the analytics/LLM workflow: 33 cases, three scored layers, offline |
+| `check` | lint + typecheck + test + frontend-check + eval |
 | `migrate` / `revision` | apply migrations / create one |
 
 The suite is offline and deterministic: the LLM is a scripted fake, MLflow a temporary store or
 fake, Celery is replaced by the real job runner executing inline, Langfuse exports into memory.
+The evaluation runs questions through the real workflow and scores the answer, the plan
+and the summary deterministically against independently computed ground truth
+([docs/testing.md](docs/testing.md#5-llm--agent-evaluation-framework)).
 A browser smoke test drives the real UI against the running stack
 ([frontend/README.md](frontend/README.md)). See [docs/testing.md](docs/testing.md).
 
@@ -260,17 +267,18 @@ reference: [docs/api.md](docs/api.md) and the live OpenAPI spec at `/docs`.
   by the CSP) and has no token refresh; the job list does not include the question text.
 - Local services have no authentication beyond network isolation (MLflow, Redis) and are bound
   to localhost / the Compose network.
-- No rate limiting or per-user LLM budget.
+- Rate limits use fixed windows and fail open if Redis is down; the LLM limit counts calls,
+  not tokens. Behind a reverse proxy, `API_TRUSTED_PROXIES` must be set.
 
 ## Future technical improvements
 
 - httpOnly cookie sessions with CSRF protection for the UI.
-- Rate limiting and per-user quotas; authentication and TLS for Redis and MLflow outside local
-  development.
+- Authentication and TLS for Redis and MLflow outside local development.
 - Cloud deployment with managed PostgreSQL, S3 and Redis, and CI/CD with infrastructure as code
   ([docs/aws.md](docs/aws.md)).
 - Moving explicit-plan training to the job queue; per-queue worker scaling.
-- An evaluation set and Langfuse scores for answer quality.
+- Running the evaluation against a real provider regularly, and publishing its layers as
+  Langfuse scores.
 
 ## Documentation
 

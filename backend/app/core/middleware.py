@@ -151,3 +151,34 @@ class BodySizeLimitMiddleware:
 
 def _format_bytes(size: int) -> str:
     return f"{size / (1024 * 1024):.0f} MB" if size >= 1024 * 1024 else f"{size} bytes"
+
+
+class SecurityHeadersMiddleware:
+    """Headers every API response needs, including error responses.
+
+    * ``X-Content-Type-Options: nosniff`` on everything;
+    * ``Cache-Control: no-store`` (and ``Pragma: no-cache``) on ``/api/`` responses: they
+      carry private data and, for login, a bearer token, which must never be stored by a
+      browser or an intermediate cache (RFC 6749 section 5.1). A route that sets its own
+      Cache-Control keeps it.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        private = scope.get("path", "").startswith("/api/")
+
+        async def send_with_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers["X-Content-Type-Options"] = "nosniff"
+                if private and "cache-control" not in headers:
+                    headers["Cache-Control"] = "no-store"
+                    headers["Pragma"] = "no-cache"
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)

@@ -27,6 +27,7 @@ import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -34,12 +35,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
-from app.core.errors import ConflictError, NotFoundError, ServiceUnavailableError
+from app.core.errors import AppError, ConflictError, NotFoundError, ServiceUnavailableError
 from app.db.database import Database
 from app.db.models.job import Job, JobStatus, JobType
 from app.db.repositories.datasets import DatasetRepository
 from app.db.repositories.jobs import JobRepository, is_terminal
 from app.services.datasets import DatasetNotFoundError, DatasetVersionNotFoundError
+from app.services.llm_usage import LLMUsageLimiter
 from app.services.storage import keys
 from app.services.storage.base import ObjectNotFoundError, ObjectStorage, StorageUnavailableError
 
@@ -87,6 +89,12 @@ class JobNotFinishedError(ConflictError):
 class JobNotCancellableError(ConflictError):
     code = "JOB_NOT_CANCELLABLE"
     message = "The job has already finished and cannot be cancelled."
+
+
+class TooManyActiveJobsError(AppError):
+    status_code = HTTPStatus.TOO_MANY_REQUESTS
+    code = "TOO_MANY_ACTIVE_JOBS"
+    message = "Too many of your jobs are queued or running. Wait for one to finish."
 
 
 class JobResultUnavailableError(ServiceUnavailableError):
@@ -299,14 +307,17 @@ class JobService:
         queue: JobQueue | None,
         *,
         ml_available: bool,
+        llm_usage: LLMUsageLimiter | None = None,
         clock: Clock = utc_now,
     ) -> None:
-        """``ml_available``: ML jobs need the LLM planner (the ML route) and MLflow."""
+        """``ml_available``: ML jobs need the LLM planner (the ML route) and MLflow.
+        ``llm_usage``: the per-user daily LLM limit (applies to real providers only)."""
         self._session = session
         self._storage = storage
         self._settings = settings
         self._queue = queue
         self._ml_available = ml_available
+        self._llm_usage = llm_usage
         self._jobs = JobRepository(session)
         self._reconciler = JobReconciler(settings, queue, clock)
 
@@ -325,6 +336,11 @@ class JobService:
         if job_type is JobType.ML and not self._ml_available:
             raise MLJobsUnavailableError()
         pinned_version = self._resolve_version(owner_id, dataset_id, version_id)
+        active_limit = self._settings.job_max_active_per_user
+        if active_limit and self._jobs.count_unfinished(owner_id) >= active_limit:
+            raise TooManyActiveJobsError(details={"max_active_jobs": active_limit})
+        if self._llm_usage is not None and self._settings.llm_usage_limited:
+            self._llm_usage.check(owner_id)  # fail fast: no job that could only fail
         document = JobRequestDocument(question=question)
 
         job_id = uuid.uuid4()

@@ -13,7 +13,13 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Query, status
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.api.dependencies import CurrentUser, MLServiceDep
+from app.api.dependencies import (
+    MAX_LIST_OFFSET,
+    CurrentUser,
+    MLServiceDep,
+    PredictionRateLimit,
+    TrainingRateLimit,
+)
 from app.schemas.errors import ErrorResponse
 from app.services.analysis.results import JsonScalar
 from app.services.ml.plan import MLPlan
@@ -73,8 +79,10 @@ def _error(description: str) -> dict[str, Any]:
             "ML_TOO_FEW_ROWS, ML_TARGET_LEAKAGE, ...) or a resource limit (ML_TOO_MANY_ROWS, "
             "ML_MATRIX_TOO_LARGE, ML_TRAINING_TIMEOUT, ML_MEMORY_LIMIT, ML_MODEL_TOO_LARGE)."
         ),
+        429: _error("Training rate limit reached (RATE_LIMITED); see Retry-After."),
         503: _error("MLflow not configured or unavailable (ML_TRACKING_*)."),
     },
+    dependencies=[TrainingRateLimit],
 )
 def train_model(
     dataset_id: uuid.UUID, body: TrainModelRequest, user: CurrentUser, service: MLServiceDep
@@ -91,7 +99,7 @@ def list_models(
     user: CurrentUser,
     service: MLServiceDep,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=MAX_LIST_OFFSET)] = 0,
 ) -> ModelList:
     items, total = service.list_models(user.id, limit=limit, offset=offset)
     return ModelList(items=items, total=total, limit=limit, offset=offset)
@@ -118,9 +126,11 @@ def get_model(model_id: uuid.UUID, user: CurrentUser, service: MLServiceDep) -> 
         401: _error("Not authenticated."),
         404: _error("Model not found (or owned by another user)."),
         422: _error("Rows do not match the feature schema (INVALID_PREDICTION_INPUT)."),
+        429: _error("Prediction rate limit reached (RATE_LIMITED); see Retry-After."),
         500: _error("The stored artifact is missing or failed its integrity check."),
         503: _error("MLflow unavailable."),
     },
+    dependencies=[PredictionRateLimit],
 )
 def predict(
     model_id: uuid.UUID, body: PredictionRequest, user: CurrentUser, service: MLServiceDep

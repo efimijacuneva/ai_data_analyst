@@ -1,8 +1,8 @@
 # Security
 
 > **Status:** threat model and controls. Each control is marked implemented (✅, with the
-> area that implements it) or planned. Reviews of each implemented area are recorded at the
-> end of this document; a full hardening review is still planned.
+> area that implements it) or planned. Reviews of each implemented area, and the full
+> hardening review (2026-09-28), are recorded at the end of this document.
 
 ## 1. Trust boundaries
 
@@ -21,7 +21,7 @@
 | 1 | Credential theft / weak password storage | ✅ Argon2id (`pwdlib`, argon2-cffi defaults m=64 MiB, t=3, p=4) with transparent rehash on login when parameters change. Passwords 12–128 chars. Plaintext never stored or logged | implemented |
 | 2 | Token forgery / misuse | ✅ JWT HS256, secret ≥ 32 chars from env (`SecretStr`). Algorithm pinned in config and at decode (`none`/HS512 rejected). Required and validated claims: `sub`, `exp`, `iat`, `nbf`, `iss`, `aud`, `jti`, `type`. 30-minute expiry. Deleted or disabled users are rejected even with a valid token | implemented |
 | 3 | User enumeration | ✅ Login: identical `401 INVALID_CREDENTIALS` body for unknown email and wrong password; timing equalised by verifying a dummy hash; disabled status revealed only after a correct password. *Registration does reveal that an email exists (`409`); see Limitations* | implemented (registration trade-off: see Limitations) |
-| 4 | Brute force | Rate limiting on the login endpoint | planned |
+| 4 | Brute force | ✅ *Hardening:* failed logins are counted per account and client address (5), per account (20) and per client address (50) in a 15-minute window, and checked **before** the password hash: a blocked attempt answers `429 TOO_MANY_LOGIN_ATTEMPTS` with `Retry-After`, costs no Argon2 work and reads the same for unknown accounts; registration is limited per address (section 6) | implemented |
 | 5 | **Broken object-level authorization (IDOR)** | All repository reads are scoped by `owner_id`. Foreign resources return `404` (existence is not revealed). Tests cover cross-user access for every resource. ✅ *Datasets: every dataset repository read takes `owner_id`; cross-user tests cover list, detail, version detail (including pairing one's own dataset id with another user's version id), delete and add-version, and check the owner's data is unchanged afterwards* | implemented |
 | 6 | Malicious uploads | ✅ Extension allowlist + declared-MIME check + content sniffing (binary signatures, NUL bytes, strict UTF-8; OOXML structure). Size limit enforced in middleware (declared and streamed) and while spooling. XLSX: zip-bomb limits (entries, total size, ratio), macro (`vbaProject.bin`) and encrypted packages rejected, formulas never evaluated (`data_only`), external links not loaded, XML via **defusedxml**. Row/column limits. Parser errors become 422 without echoing content | implemented |
 | 7 | Path traversal via filename | ✅ The client filename is display-only (sanitised: last component, control/format characters removed). Temp files have fixed server names. Object keys come from UUIDs and an enum, and **every storage call re-validates its key** (no `..`, `\`, absolute paths or control characters) | implemented |
@@ -30,7 +30,7 @@
 | 10 | Analytics escaping the sandbox | ✅ Fresh in-memory DuckDB per query over a registered Arrow table; `enable_external_access=false`, extensions off, configuration locked, no disk spill; single-SELECT check (parser + prefix); memory, thread, time, row, column and plan-size limits. App Postgres unreachable. Tests attack it with `COPY`, `ATTACH`, `INSTALL`, `LOAD`, file readers, `glob`, the metadata URL, multi-statements, runaway and memory-hungry queries | implemented |
 | 11 | **Arbitrary code execution** | No `eval`/`exec`, no shell, no pickle from untrusted sources. The LLM can only return data, never code that runs | implemented |
 | 12 | **Prompt injection** | ✅ *(agent architecture)* Planners can only return an `AnalysisPlan`; every other output (e.g. SQL text) is `PLAN_NOT_STRUCTURED`. Tools are owner-bound with no identity/SQL/code inputs. Plans are validated three times (structure round-trip, schema rules, the engine). The planner's context is bounded metadata. ✅ *LLM integration:* model output parsed strictly into closed models with no SQL/code/identity/secret fields; untrusted text only in allowlisted, JSON-encoded, `<>&`-escaped data blocks; versioned system prompts with data-not-instructions rules; routing through an allowlist that fails closed; grounding check on generated prose with a fact-only fallback. Tests inject "ignore previous instructions", SQL, fake system messages, secret requests and chart/code instructions through column names, values, dataset names and the question, and script a "compromised" model | implemented |
-| 13 | Resource exhaustion | Upload size limit, query timeout, row caps, Celery time limits. ✅ *LLM integration:* per-request `LLM_TIMEOUT_SECONDS`, SDK retries ≤ 3 (transient only), planning attempts ≤ 3, one narrative regeneration, per-task output caps (512 / 4,096 / 2,048 tokens) and a 20,000-character answer limit | implemented |
+| 13 | Resource exhaustion | Upload size limit, query timeout, row caps, Celery time limits. ✅ *LLM integration:* per-request `LLM_TIMEOUT_SECONDS`, SDK retries ≤ 3 (transient only), planning attempts ≤ 3, one narrative regeneration, per-task output caps (512 / 4,096 / 2,048 tokens) and a 20,000-character answer limit. ✅ *Hardening:* per-user request budgets for uploads, job submissions, direct queries, training and predictions; at most 5 unfinished jobs, 100 datasets and 50 versions per dataset per user; list offsets bounded (section 6) | implemented |
 | 14 | Secret leakage | Secrets only via env / SSM. `.env` git-ignored. Log redaction filter. Settings errors never echo input (`hide_input_in_errors`). SQL errors hide bound parameters (`hide_parameters`), and PostgreSQL `DETAIL:` lines (row values) are scrubbed from logged tracebacks. A secret scan is part of every review. ✅ *LLM integration:* `LLM_API_KEY` is a `SecretStr` passed only to the SDK client; provider exceptions are replaced by fixed messages (`from None`), so an upstream error echoing the key never reaches logs or clients (tested); prompts, completions and questions are never logged; SDK/HTTP-client loggers pinned to WARNING | implemented (SSM with the cloud deployment) |
 | 21 | **LLM output controlling security decisions** | ✅ User, owner, dataset and version ids, storage keys, connections, keys and authorization come from trusted application state only; the model receives no identifiers and none of its output structures can carry one (tested over the model tree). Architecture tests confine provider SDKs to their modules and forbid data, storage, process and filesystem imports in LLM-facing code | implemented |
 | 15 | CORS abuse | Explicit origin allowlist from config. No `*` together with credentials | implemented |
@@ -44,6 +44,8 @@
 | 25 | Observability outage as a denial of service | ✅ *Observability:* exports run on a background thread with a bounded timeout; every trace call is guarded (first failure → one `observability_error` with the exception type, then the trace is inert); misconfiguration falls back to the no-op tracer; tested against SDK exceptions and a local server that is unreachable, rejects credentials, errors, returns garbage or hangs | implemented |
 | 26 | **Arbitrary task execution / injection through the job queue** | ✅ *Background jobs:* user input selects a closed `JobType` enum, mapped by a fixed table to one of exactly two registered tasks (no task names, functions or modules from input; no dynamic imports or `getattr` dispatch in the worker, architecture-tested); JSON-only serialisation in both directions (pickle refused); the message is the job id only (tested on the raw broker message); the worker loads everything else from PostgreSQL and object storage and acts for the owner recorded on the job | implemented |
 | 27 | **Script injection in the web UI** (dataset names, column names, questions, LLM narratives and chart specs rendered in the browser; token theft) | ✅ *Web UI:* all content is rendered as text by React (lint rules forbid `dangerouslySetInnerHTML`, `eval`, `new Function`); chart specs are data mapped to a fixed set of chart components, unsupported specs degrade to a message; strict CSP from nginx (`default-src 'self'`, no inline scripts or styles, `object-src 'none'`, `base-uri 'none'`, `frame-ancestors 'none'`) plus `nosniff`, `no-referrer`, COOP and a restrictive Permissions-Policy; the token lives in memory and `sessionStorage` only (lint forbids `localStorage`), never in a URL; the bundle has no configuration or secrets (no `VITE_*` variables); nginx runs as a non-root user | implemented |
+| 28 | **Runaway language-model cost** (a loop, a script or a stolen account asking questions without end) | ✅ *Hardening:* a per-user daily limit of real-provider calls (`LLM_DAILY_CALL_LIMIT_PER_USER`, default 200), checked at job submission and before every call, so a refused call is never made; fails closed if the counter store is unreachable; never applied to the offline fake provider | implemented |
+| 29 | Private responses cached by a browser or proxy (a bearer token, datasets, results) | ✅ *Hardening:* every `/api/` response carries `Cache-Control: no-store` and `Pragma: no-cache` (RFC 6749 §5.1 for the token response) and `X-Content-Type-Options: nosniff` | implemented |
 | 27 | Sensitive data in the queue or the jobs table | ✅ *Background jobs:* no question, prompt, completion, plan, row, prediction or credential in task messages or job columns (architecture test over the column names; privacy tests over rows, responses and logs); the question and outcome are objects under the dataset's prefix, deleted with it; Redis publishes no port | implemented |
 | 28 | Cross-user job access and duplicate execution | ✅ *Background jobs:* every job read, cancellation and result is owner-scoped in the repository (foreign jobs are `404`); owner, dataset, version and workflow id are immutable (trigger); a job can be claimed once (conditional update, tested with concurrent workers), so redelivery never runs a workflow twice; one model per workflow (unique index) | implemented |
 | 29 | Runaway background work | ✅ *Background jobs:* bounded retries of transient failures only; soft time limit between workflow steps, hard limit enforced by reconciliation; every step keeps its own limits (query timeout, training timeout and memory limit, LLM timeout/retries) | implemented |
@@ -88,7 +90,9 @@
 
 | Limitation | Why accepted | Planned |
 |---|---|---|
-| No rate limiting / lockout on login | Needs a shared counter (Redis is now available) | Hardening (planned) |
+| An attacker can lock one account out of logging in for up to 15 minutes (20 failures from any addresses) | The price of capping guesses spread over many addresses; the owner is not blocked by one guesser's address (5-failure limit per address) | Revisit with second-factor or CAPTCHA flows if accounts are targeted |
+| Rate limits fail open when Redis is unreachable (logged as `rate_limit_unavailable`) | An abuse aid must not take the API down; Redis is also the job broker, so an outage is visible anyway | Alert on the log event in production |
+| Fixed windows allow up to twice a limit across a window boundary | Simple, atomic, memory-bounded counters | Sliding windows if limits ever need to be exact |
 | Registration reveals whether an email exists (`409`) | Avoiding it needs an email-verification flow (outbound email) | Documented trade-off; revisit if email is added |
 | No refresh tokens or server-side revocation | Short (30 min) access tokens limit exposure; `jti` is included so a denylist can be added | Revisit in hardening |
 | HS256 (shared secret) rather than asymmetric keys | One service both issues and verifies tokens | RS256/EdDSA only if other services need to verify |
@@ -97,7 +101,7 @@
 | Web UI token storage (`sessionStorage`) is readable by scripts in the tab | Bearer tokens keep CSRF out of scope; exposure is limited by the strict CSP and text-only rendering (threat 27) and the 30-minute expiry | httpOnly cookies with CSRF protection are the hardening path |
 | Prompts and dataset-derived context are sent to the configured LLM provider | Needed for planning; bounded to schema, profile statistics and ≤ 5 short frequent values per column, never rows or identifiers | Choose a provider/data-processing agreement fit for the data; `AGENT_PLANNER=deterministic` sends nothing |
 | The grounding check is lexical (English phrase lists, cannot verify number↔category attribution) | Deterministic and testable; failure mode is the fact-only narrative; grounding outcomes are now visible per trace in Langfuse | Langfuse evaluation scores (later) |
-| No per-user LLM budget or rate limit | Single-tenant demo scale | Hardening (planned, with login rate limiting) |
+| The LLM limit counts calls, not tokens or money | A call-level cap reliably prevents runaway usage; token accounting depends on each provider's pricing | Langfuse usage/cost dashboards |
 | Local MLflow server has no authentication | Bound to 127.0.0.1 and the Compose network; host-header allowlist | With the cloud deployment (auth / private network on AWS) |
 | MLflow runs and artifacts are not deleted with their dataset | The app row cascades; MLflow cleanup needs its own job | Hardening (planned) |
 | Explicit-plan training (`POST /datasets/{id}/models`) is synchronous inside the API request (separate killable process) | Bounded by `ML_TRAIN_TIMEOUT_SECONDS` and the memory limit; questions that train models run as jobs | Move to the job queue |
@@ -202,3 +206,54 @@
 | Secrets in the bundle | the UI reads no build-time configuration (no `VITE_*` variables); a scan of the built files found no key, secret or credential names |
 | Error display | the backend's message and request id only; raw bodies, HTML error pages and stack traces are never shown; `503 JOB_RESULT_UNAVAILABLE` has a fixed message |
 | Transport and origin | same origin through the nginx `/api` proxy, so the API's CORS allowlist is not widened; nginx runs as uid 101 with `server_tokens off`; the port is published on `127.0.0.1` only |
+
+### Hardening review (2026-09-28)
+
+A review of the whole backend and UI against the threat table above: authentication and JWT
+handling, ownership of datasets, versions, jobs, results and models, input and upload
+validation, storage keys, the SQL/DuckDB boundary, plan validation, prompt injection, CORS and
+headers, errors and logs, secrets, and the Redis/Celery task path.
+
+| Finding | Fix |
+|---|---|
+| No protection against password guessing or registration floods | login throttle and registration limit (threat 4, section 6), tested end to end, including a spoofed `X-Forwarded-For` |
+| No per-user limits on expensive operations (uploads, jobs, synchronous training, queries, predictions) and no quotas (unfinished jobs, datasets, versions) | request budgets and quotas (section 6) |
+| Runaway language-model cost possible with a real provider | per-user daily call limit (threat 28) |
+| An `offset` past 2^63 on list endpoints reached PostgreSQL (`bigint out of range`) and answered 500 | offsets bounded (`<= 1,000,000`, larger is a 422); regression test on all three list endpoints |
+| API responses, including the login token, carried no `Cache-Control` | `no-store` / `no-cache` / `nosniff` middleware (threat 29) |
+| The UI showed a generic message for every 429 | the server's client-safe message and wait time, titled by code |
+| Confirmed, no change needed | owner scoping on every repository read (cross-user tests); JWT algorithm pinned, all claims required; timing-equalised login; uploads sniffed, size-limited in middleware and while spooling; storage keys re-validated; no SQL from any client or model (compiler with bound parameters); plan, route and narrative outputs validated strictly; untrusted text only in data blocks; job payloads are ids only, JSON-only serialisation; errors never echo input; logs carry ids and codes only (the new rate-limit and usage events carry no email or address; counter keys are hashes) |
+
+## 6. Rate limits and quotas
+
+Design: [ADR-030](decisions.md#adr-030-abuse-protection-shared-counters-in-redis-quotas-in-postgresql-a-per-user-llm-limit).
+Every limit is a setting (`.env.example`), and `0` disables one; `RATE_LIMIT_ENABLED=false`
+disables all rate limits (not the quotas or the LLM limit).
+
+| What | Default | Key | Answer when exceeded |
+|---|---|---|---|
+| Failed logins per account + client address | 5 / 15 min | hashed email + address | `429 TOO_MANY_LOGIN_ATTEMPTS`, `Retry-After` |
+| Failed logins per account | 20 / 15 min | hashed email | same |
+| Failed logins per client address | 50 / 15 min | hashed address | same |
+| Registrations per client address | 10 / hour | hashed address | `429 RATE_LIMITED`, `Retry-After` |
+| Uploads per user | 30 / hour | user id | same |
+| Job submissions per user | 10 / minute | user id | same |
+| Direct queries (`/query`) per user | 60 / minute | user id | same |
+| Explicit-plan training per user | 10 / hour | user id | same |
+| Predictions per user | 60 / minute | user id | same |
+| Unfinished (queued + running) jobs per user | 5 | PostgreSQL count | `429 TOO_MANY_ACTIVE_JOBS` |
+| Datasets per user; versions per dataset | 100; 50 | PostgreSQL count | `409 DATASET_QUOTA_REACHED`, `409 DATASET_VERSION_QUOTA_REACHED` |
+| Real-provider LLM calls per user per UTC day | 200 | user id + date | `429 LLM_USAGE_LIMIT_EXCEEDED` at submission; a job that reaches it fails with that code, or, for the summary, falls back to the fact-only narrative |
+
+* **Where counters live:** in the Redis that already is the Celery broker (key prefix `ada:`),
+  shared by every API process and worker. Without a Redis broker (tests, a single process) an
+  in-process store with the same semantics is used.
+* **Client address:** the socket peer, unless it is one of `API_TRUSTED_PROXIES`; then the
+  right-most `X-Forwarded-For` entry that is not itself a trusted proxy (nginx appends the
+  address it saw). A client-supplied header is never trusted by itself (tested). Behind a
+  load balancer, set `API_TRUSTED_PROXIES` to its address; otherwise every client shares the
+  proxy's address for the per-address limits.
+* **Order:** authentication first (an anonymous request is a 401, never a 429), then the budget;
+  the login throttle runs before the password is verified.
+* **Failure modes:** rate limits fail open (logged); the LLM limit fails closed
+  (`LLM_USAGE_UNAVAILABLE`, retried like other transient failures).

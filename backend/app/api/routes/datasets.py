@@ -5,7 +5,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, File, Form, Query, Response, UploadFile, status
 
-from app.api.dependencies import CurrentUser, DatasetServiceDep
+from app.api.dependencies import MAX_LIST_OFFSET, CurrentUser, DatasetServiceDep, UploadRateLimit
 from app.schemas.datasets import (
     DatasetDetail,
     DatasetList,
@@ -43,10 +43,13 @@ _NOT_FOUND: OpenAPIResponses = {404: _error("Dataset not found (or owned by anot
         **_NOT_FOUND,
         400: _error("Name/description sent together with dataset_id."),
         413: _error("File exceeds the upload size limit."),
+        409: _error("Dataset or version quota reached (DATASET_QUOTA_REACHED, ...)."),
         415: _error("Not a supported CSV/XLSX file."),
         422: _error("Empty, malformed, or over the row/column limits."),
+        429: _error("Upload rate limit reached (RATE_LIMITED); see Retry-After."),
         503: _error("File storage unavailable."),
     },
+    dependencies=[UploadRateLimit],
 )
 def upload_dataset(
     user: CurrentUser,
@@ -74,7 +77,7 @@ def list_datasets(
     user: CurrentUser,
     service: DatasetServiceDep,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=MAX_LIST_OFFSET)] = 0,
 ) -> DatasetList:
     return service.list(user.id, limit=limit, offset=offset)
 

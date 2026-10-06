@@ -12,7 +12,7 @@ consequences. **Accepted** means the decision is final unless new information ap
 | PostgreSQL | Relational application state with integrity constraints | 004 |
 | S3 (SeaweedFS locally) | Durable, cheap storage for large files (datasets, charts, models, reports) | 005 |
 | DuckDB | Fast, embeddable, sandboxable SQL over Parquet for analysis | 007, 023 |
-| Redis | Celery message broker (job ids only; no result backend) | 010, 028 |
+| Redis | Celery message broker (job ids only; no result backend); shared counters for rate limits and the LLM usage limit | 010, 028, 030 |
 | Celery | Executes background jobs; state, retries and limits are owned by the job layer | 010, 028 |
 | LangGraph | Explicit, stateful, testable multi-step agent workflow | 008, 024 |
 | Anthropic / OpenAI SDKs | Official clients behind one `LLMProvider` interface; timeouts, bounded retries, typed errors | 009, 025 |
@@ -756,3 +756,71 @@ rather than papered over: the job list carries no question text (the jobs table 
 content), so history shows dataset, type, status and times, and the question appears on the
 result page. The token remains readable by JavaScript in the tab (mitigated by the CSP; httpOnly
 cookies are the hardening path).
+
+---
+
+## ADR-030: Abuse protection: shared counters in Redis, quotas in PostgreSQL, a per-user LLM limit
+**Status:** Accepted · implemented
+
+*Context:* a public deployment needs protection against password guessing, request floods on
+expensive endpoints, unbounded storage and job use, and runaway language-model cost, without
+new infrastructure and without making the API depend on an abuse aid for availability.
+
+*Decision:*
+
+1. **Fixed-window counters in the broker's Redis** (`INCR` + `EXPIRE NX` in one transaction,
+   keys prefixed `ada:` and hashed, so no email or address is stored). One small interface
+   (`CounterStore`) with an in-process implementation for tests and broker-less processes.
+2. **Rate limits are route dependencies** after authentication: per user for uploads, job
+   submission, queries, training and predictions; per client address for registration.
+3. **Login throttle** counts failures per account+address, per account and per address, and
+   is checked before the password hash; a success clears the account+address counter.
+4. **Quotas are counted where the data is** (PostgreSQL): unfinished jobs per user, datasets per
+   user, versions per dataset.
+5. **Per-user daily LLM call limit** for real providers only: checked at job submission (API) and
+   charged before every call by a provider wrapper in the worker (`UsageLimitedProvider`), so
+   concurrent jobs cannot overshoot it and a refused call costs nothing. The counting lives in
+   `app/services/llm_usage.py` because the API must never import the LLM layer.
+6. **Failure modes:** rate limits fail open (the API stays up; the event is logged); the LLM
+   limit fails closed (it protects money).
+7. **Client address:** `X-Forwarded-For` only from `API_TRUSTED_PROXIES`, right-most untrusted
+   entry.
+
+*Alternatives:* an API gateway or nginx `limit_req` (no per-user or per-account knowledge, and a
+second place for policy); sliding-window or token-bucket counters (more state for little gain
+at these limits); counting tokens or cost instead of calls (provider-specific pricing, and the
+count is only known after the call); account lockout until reset (a denial-of-service lever).
+
+*Consequences:* each limit is one setting, and `0` disables it; limits need no migration. An
+attacker can lock one account out for up to 15 minutes with 20 failures (documented trade-off);
+a fixed window can admit up to twice a limit across its boundary; behind a proxy,
+`API_TRUSTED_PROXIES` must be set or all clients share one address.
+
+---
+
+## ADR-031: Evaluation: deterministic, three layers, a free scripted baseline
+**Status:** Accepted · implemented
+
+*Context:* unit tests prove the code; they do not show whether the system answers questions
+correctly, plans them sensibly, or explains them truthfully. LLM-as-judge scores are noisy and
+biased, and a real provider costs money, so neither can be the baseline.
+
+*Decision:* an evaluation set (`backend/evals/cases.json`, validated on load) run through the
+**real** workflow, compiler and DuckDB engine over a synthetic, seeded dataset
+(`sample_data/student_performance.csv`), scored deterministically in three separate layers:
+analytics (the answer equals ground truth computed independently from the CSV in plain Python),
+plan (route, plan shape, stable failure codes, per-call error codes) and narrative (source and
+grounding status, every number traceable to the answer, required mentions, forbidden claims).
+The baseline scripts the model's answers with the fake provider, including failures a real model
+cannot be asked to produce (malformed JSON, cut-off output, timeouts, rate limits, invented
+numbers). The same cases run against the configured provider with `--mode configured`, which
+skips the injected-failure cases.
+
+*Alternatives:* LLM-as-judge scoring (rejected as a gate: subjective, costly, non-deterministic);
+golden narratives (brittle: any rewording fails); evaluating against the live API (needs the
+whole stack and mixes persistence failures into answer quality).
+
+*Consequences:* the baseline is free, fast and part of `make check`; it proves the pipeline
+around the model, not a model's quality, until it is run with `--mode configured`. The dataset is
+synthetic, so values are known by construction; ML training is outside the evaluation (routing
+to ML is covered).

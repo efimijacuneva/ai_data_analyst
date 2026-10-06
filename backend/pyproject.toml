@@ -90,7 +90,7 @@ known-first-party = ["app"]
 python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]
-files = ["app", "migrations", "tests"]
+files = ["app", "migrations", "tests", "evals"]
 
 # pyarrow ships no type information (no py.typed); its values are typed as Any.
 [[tool.mypy.overrides]]

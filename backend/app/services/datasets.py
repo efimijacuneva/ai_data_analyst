@@ -20,7 +20,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
-from app.core.errors import BadRequestError, NotFoundError
+from app.core.errors import BadRequestError, ConflictError, NotFoundError
 from app.core.logging import bind_context
 from app.db.models.dataset import Dataset, DatasetVersion
 from app.db.repositories.datasets import DatasetRepository
@@ -55,6 +55,16 @@ class DatasetVersionNotFoundError(NotFoundError):
     message = "Dataset version not found."
 
 
+class DatasetQuotaReachedError(ConflictError):
+    code = "DATASET_QUOTA_REACHED"
+    message = "You have reached the maximum number of datasets. Delete one to upload another."
+
+
+class DatasetVersionQuotaReachedError(ConflictError):
+    code = "DATASET_VERSION_QUOTA_REACHED"
+    message = "This dataset has reached the maximum number of versions."
+
+
 class DatasetService:
     def __init__(self, session: Session, storage: ObjectStorage, settings: Settings) -> None:
         self._session = session
@@ -83,8 +93,16 @@ class DatasetService:
                     "Name and description can only be set when creating a dataset."
                 )
             # Fail fast (before reading the file) if the target is missing or not owned.
-            if self._datasets.get_owned(dataset_id, owner_id) is None:
+            dataset = self._datasets.get_owned(dataset_id, owner_id)
+            if dataset is None:
                 raise DatasetNotFoundError()
+            max_versions = self._settings.dataset_max_versions
+            if max_versions and self._datasets.next_version_number(dataset) > max_versions:
+                raise DatasetVersionQuotaReachedError(details={"max_versions": max_versions})
+        else:
+            max_datasets = self._settings.dataset_max_per_user
+            if max_datasets and self._datasets.count_owned(owner_id) >= max_datasets:
+                raise DatasetQuotaReachedError(details={"max_datasets": max_datasets})
 
         target_dataset_id = dataset_id or uuid.uuid4()
         version_id = uuid.uuid4()

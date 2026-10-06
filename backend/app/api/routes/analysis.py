@@ -11,7 +11,7 @@ from typing import Any
 from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.api.dependencies import AnalysisEngineDep, CurrentUser
+from app.api.dependencies import AnalysisEngineDep, CurrentUser, QueryRateLimit
 from app.schemas.errors import ErrorResponse
 from app.services.analysis.plan import AnalysisPlan
 from app.services.analysis.results import AnalysisResult
@@ -47,7 +47,9 @@ def _error(description: str) -> dict[str, Any]:
             "Invalid plan (VALIDATION_ERROR / INVALID_ANALYSIS_PLAN), or result/time/memory "
             "limit exceeded (RESULT_TOO_LARGE, QUERY_TIMEOUT, QUERY_RESOURCE_LIMIT)."
         ),
+        429: _error("Query rate limit reached (RATE_LIMITED); see Retry-After."),
     },
+    dependencies=[QueryRateLimit],
 )
 def run_query(
     dataset_id: uuid.UUID, body: QueryRequest, user: CurrentUser, engine: AnalysisEngineDep

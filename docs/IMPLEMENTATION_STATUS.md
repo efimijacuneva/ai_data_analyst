@@ -17,7 +17,7 @@ Legend: ✅ implemented and verified · 🟡 in progress · ⬜ not started · �
 | LLM/agent observability (Langfuse) | ✅ | +96 tests | Provider-neutral tracing interface with one Langfuse adapter; one trace per workflow; node and LLM observations; retry kinds; error categories; MLflow link; metadata only; never fatal; optional self-hosted profile. Evaluation scores and an evaluation set are not implemented |
 | Background jobs (Redis + Celery) | ✅ | 1413 tests in the suite (unit 1106, API 206, integration 101), 99% branch coverage; ruff + mypy strict clean | Durable `jobs` table (migration 0005) with an explicit state machine, Redis broker, Celery worker (threads pool), job-id-only payloads, single-claim idempotency, bounded retries, cooperative cancellation, soft/hard limits, PostgreSQL-backed reconciliation, owner-scoped `/jobs` API replacing the synchronous workflow endpoint. See [jobs.md](jobs.md) |
 | Frontend | ✅ | 60 unit tests (Vitest, in the image build with lint, typecheck and format check); browser smoke test passed against the running stack | React + TypeScript + Vite, served by nginx with a strict CSP and a same-origin `/api` proxy; authentication, datasets and upload with progress, questions as jobs with polling and cancellation, results with charts from backend specs, history, models and predictions (ADR-029). See [frontend/README.md](../frontend/README.md) |
-| Hardening | ⬜ | – | rate limiting, remaining coverage gaps, full security review |
+| Hardening and evaluation | ✅ | 1553 backend tests (unit 1225, API 227, integration 101), 99% branch coverage; ruff + mypy strict clean; frontend 65 tests; evaluation 33/33 | Full security review; login throttle; per-user request budgets and quotas; per-user daily LLM call limit (real providers only); no-store headers; bounded offsets; evaluation framework with deterministic three-layer scoring ([security.md](security.md#6-rate-limits-and-quotas), [testing.md](testing.md#5-llm--agent-evaluation-framework), ADR-030, ADR-031) |
 | AWS deployment | ⏸ | – | requires owner approval before any cloud action |
 | CI/CD | ⬜ | – | GitHub Actions CI + CD (OIDC, ECR) |
 | Terraform | ⬜ | – | S3, ECR, IAM, EC2, CloudWatch, SSM |
@@ -56,7 +56,7 @@ Legend: ✅ implemented and verified · 🟡 in progress · ⬜ not started · �
 - [ ] ECR configuration works
 - [ ] AWS deployment is documented
 - [ ] Terraform validates
-- [ ] Security review completed
+- [x] Security review completed (code-level review of backend and UI, 2026-09-28; cloud controls follow the deployment)
 - [ ] Documentation complete
 - [ ] End-to-end demo completed
 
@@ -321,4 +321,29 @@ asked again, left no trace of what was wrong, and was reported as "could not be 
   refusal, timeout, rate limit).
 - Verified: 1476 backend tests (+32), 99% branch coverage, ruff and mypy strict clean; frontend
   61 tests. Offline fake provider only; no live LLM check yet.
+
+### Hardening and evaluation (2026-09-28)
+
+- **Security review** of the backend and UI (log in [security.md](security.md#hardening-review-2026-09-28)).
+  Fixed: no brute-force or flood protection; no per-user limits or quotas on expensive
+  operations; possible runaway LLM cost; list `offset` past 2^63 answered 500 (PostgreSQL
+  `bigint out of range`); API responses (including the login token) had no `Cache-Control`.
+- **Abuse protection** (ADR-030): fixed-window counters in the broker's Redis (`app/core/counters.py`,
+  in-process without a broker); login throttle checked before the password hash; per-user
+  budgets for uploads, job submission, queries, training and predictions; registration per
+  client address (`X-Forwarded-For` only from `API_TRUSTED_PROXIES`); quotas for unfinished
+  jobs, datasets and versions; `Cache-Control: no-store` middleware. The UI shows each 429's
+  message and wait time.
+- **Per-user daily LLM limit** (`LLM_DAILY_CALL_LIMIT_PER_USER`, default 200 calls): checked at
+  job submission and charged before every real-provider call in the worker; never applied to
+  the fake provider; fails closed (`LLM_USAGE_UNAVAILABLE`, retried).
+- **Evaluation** (ADR-031): `backend/evals/` with 33 cases in 15 categories over a synthetic,
+  seeded `sample_data/student_performance.csv`; the real workflow and engine; deterministic
+  scoring of analytics (independent ground truth), plan and narrative; text and JSON reports;
+  `make eval`, part of `make check`; `--mode configured` for a real provider (not run).
+- 16 new settings (Compose and `.env.example`, no secrets); no migration; no new dependency.
+- Cleanup: two leftover numbered-stage labels in `scripts/smoke_analysis_engine.py` test emails.
+- Verified: 1553 backend tests, 99% branch coverage, ruff and mypy strict clean (now including
+  `evals/`); frontend 65 tests; evaluation 33/33; `alembic check` clean; Compose valid for the
+  default stack and the observability profile. Offline fake provider only; no live LLM check.
 

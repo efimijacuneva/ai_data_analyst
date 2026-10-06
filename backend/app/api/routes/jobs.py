@@ -14,7 +14,14 @@ from fastapi import APIRouter, BackgroundTasks, Query, Response, status
 from pydantic import ValidationError
 
 from app.agents.outcome import WorkflowOutcome
-from app.api.dependencies import CurrentUser, DatabaseDep, JobQueueDep, JobServiceDep
+from app.api.dependencies import (
+    MAX_LIST_OFFSET,
+    CurrentUser,
+    DatabaseDep,
+    JobQueueDep,
+    JobServiceDep,
+    JobSubmitRateLimit,
+)
 from app.core.logging import request_id_var
 from app.db.models.job import JobStatus
 from app.schemas.errors import ErrorResponse
@@ -45,11 +52,16 @@ def _error(description: str) -> dict[str, Any]:
         401: _error("Not authenticated."),
         404: _error("Dataset or version not found (or owned by another user)."),
         422: _error("Invalid body: unknown job_type, empty or too long question."),
+        429: _error(
+            "Submission rate limit (RATE_LIMITED), too many unfinished jobs "
+            "(TOO_MANY_ACTIVE_JOBS) or the daily LLM limit (LLM_USAGE_LIMIT_EXCEEDED)."
+        ),
         503: _error(
             "Background processing (JOB_QUEUE_UNAVAILABLE), ML (ML_UNAVAILABLE) or storage "
             "(STORAGE_UNAVAILABLE) is not available."
         ),
     },
+    dependencies=[JobSubmitRateLimit],
 )
 def submit_job(
     dataset_id: uuid.UUID,
@@ -81,7 +93,7 @@ def list_jobs(
     user: CurrentUser,
     service: JobServiceDep,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=MAX_LIST_OFFSET)] = 0,
     job_status: Annotated[JobStatus | None, Query(alias="status")] = None,
     dataset_id: uuid.UUID | None = None,
 ) -> JobList:

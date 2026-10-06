@@ -111,6 +111,13 @@ tokens per minute (8,000 at the time of writing) and per day; a question uses ro
 retries (it shows as a slower call). Only the bounded context of section 3.3 leaves the
 machine: question, schema, profile statistics and a few frequent values, never rows.
 
+**Per-user daily limit.** In the worker, a real provider is wrapped per job in
+`UsageLimitedProvider` (`app/llm/usage.py`), which charges each call to the job's owner before
+making it (`LLM_DAILY_CALL_LIMIT_PER_USER`, counted in `app/services/llm_usage.py`). Over the
+limit, the call raises `LLM_USAGE_LIMIT_EXCEEDED` (not retried): routing or planning then fails
+the job, a summary falls back to the fact-only narrative with a warning naming the cause. The
+fake provider is never wrapped ([security.md](security.md#6-rate-limits-and-quotas)).
+
 `app/llm/factory.py` is **the only code that branches on `LLM_PROVIDER`**, and the provider
 modules are the only importers of their SDKs (both tested). The application builds one provider
 per process at startup (`create_app`), which makes no network call; with `fake` no key is needed,

@@ -9,7 +9,7 @@
 param(
     [Parameter(Position = 0)]
     [ValidateSet("help", "up", "down", "restart", "logs", "ps", "migrate", "revision",
-                 "test", "test-unit", "lint", "format", "typecheck", "frontend-check", "check",
+                 "test", "test-unit", "lint", "format", "typecheck", "frontend-check", "eval", "check",
                  "shell")]
     [string]$Task = "help",
 
@@ -47,11 +47,13 @@ switch ($Task) {
     "format"    { Invoke-Step ($runApiNoDeps + @("sh", "-c", "ruff format . && ruff check --fix .")) }
     "typecheck" { Invoke-Step ($runApiNoDeps + @("mypy")) }
     "frontend-check" { Invoke-Step @("build", "--target", "check", "frontend") }
+    "eval"      { Invoke-Step ($runApiNoDeps + @("python", "-m", "evals")) }
     "check"     {
         Invoke-Step ($runApiNoDeps + @("sh", "-c", "ruff check . && ruff format --check ."))
         Invoke-Step ($runApiNoDeps + @("mypy"))
         Invoke-Step ($runApi + @("pytest", "--cov"))
         Invoke-Step @("build", "--target", "check", "frontend")
+        Invoke-Step ($runApiNoDeps + @("python", "-m", "evals"))
     }
     "shell"     { Invoke-Step ($runApiNoDeps + @("bash")) }
 }

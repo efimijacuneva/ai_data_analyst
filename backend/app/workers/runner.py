@@ -40,6 +40,7 @@ from app.db.database import Database
 from app.db.models.job import Job, JobStatus, JobType
 from app.db.repositories.jobs import CANCELLED_CODE, CANCELLED_MESSAGE, JobRepository
 from app.llm.base import LLMProvider
+from app.llm.usage import limit_usage
 from app.observability.base import NOOP_TRACER, Tracer
 from app.services.jobs import (
     TIMED_OUT_CODE,
@@ -49,6 +50,7 @@ from app.services.jobs import (
     remove_object,
     store_document,
 )
+from app.services.llm_usage import LLMUsageLimiter
 from app.services.ml.tracking import ExperimentTracker
 from app.services.storage import keys
 from app.services.storage.base import ObjectNotFoundError, ObjectStorage, StorageUnavailableError
@@ -64,7 +66,9 @@ ROUTES_BY_TYPE: dict[JobType, frozenset[Route]] = {
 }
 # Workflow error codes worth another attempt: the provider SDK already retried the call,
 # so these mean "the provider is having a bad minute", not "this request cannot work".
-RETRYABLE_CODES = frozenset({"LLM_UNAVAILABLE", "LLM_RATE_LIMITED", "LLM_TIMEOUT"})
+RETRYABLE_CODES = frozenset(
+    {"LLM_UNAVAILABLE", "LLM_RATE_LIMITED", "LLM_TIMEOUT", "LLM_USAGE_UNAVAILABLE"}
+)
 # Nodes with lasting side effects (an MLflow run, a model row): never repeated by a retry.
 SIDE_EFFECT_NODES = frozenset({"ml_trainer"})
 RETRY_BASE_SECONDS = 10
@@ -125,11 +129,13 @@ class JobRunner:
         ml_tracker: ExperimentTracker | None = None,
         tracer: Tracer = NOOP_TRACER,
         monotonic: Callable[[], float] = time.monotonic,
+        llm_usage: LLMUsageLimiter | None = None,
     ) -> None:
         self._database = database
         self._storage = storage
         self._settings = settings
         self._provider = provider
+        self._llm_usage = llm_usage
         self._ml_tracker = ml_tracker
         self._tracer = tracer
         self._monotonic = monotonic
@@ -238,7 +244,12 @@ class JobRunner:
                 storage=self._storage,
                 settings=self._settings,
                 owner_id=job.owner_id,  # tools act for the job's owner, nobody else
-                provider=self._provider,
+                # Every real-provider call is charged to the owner before it is made.
+                provider=(
+                    limit_usage(self._provider, self._llm_usage, job.owner_id)
+                    if self._provider is not None
+                    else None
+                ),
                 ml_tracker=self._ml_tracker,
                 tracer=self._tracer,
                 allowed_routes=ROUTES_BY_TYPE[job_type],

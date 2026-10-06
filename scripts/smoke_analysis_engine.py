@@ -72,7 +72,7 @@ def main() -> int:
     stamp = int(time.time())
 
     print("1. Authenticate and upload sample_data/sales.csv")
-    owner = login(base, f"phase4-owner-{stamp}@example.com")
+    owner = login(base, f"engine-owner-{stamp}@example.com")
     dataset = upload_csv(base, owner, SAMPLE)
     print(f"   dataset_id = {dataset}")
     query_path = f"/api/v1/datasets/{dataset}/query"
@@ -131,7 +131,7 @@ def main() -> int:
     check("count is 0 (value compared literally)", status == 200 and body["rows"] == [[0]], str(body and body.get("rows")))
 
     print("6. Another user cannot query the dataset")
-    intruder = login(base, f"phase4-intruder-{stamp}@example.com")
+    intruder = login(base, f"engine-intruder-{stamp}@example.com")
     status, body = call(base, "POST", query_path, intruder, {"plan": {"aggregations": [{"function": "count", "alias": "n"}]}})
     check("404 DATASET_NOT_FOUND", status == 404 and body["error"]["code"] == "DATASET_NOT_FOUND", str(status))
 

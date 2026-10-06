@@ -8,7 +8,7 @@ import logging
 from collections.abc import Mapping
 from http import HTTPStatus
 from types import MappingProxyType
-from typing import Any, ClassVar
+from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -28,7 +28,8 @@ class AppError(Exception):
     code: str = "INTERNAL_ERROR"
     message: str = "An unexpected error occurred."
 
-    headers: ClassVar[Mapping[str, str] | None] = None
+    # Response headers; a class default, or set per instance (e.g. Retry-After).
+    headers: Mapping[str, str] | None = None
 
     def __init__(
         self,

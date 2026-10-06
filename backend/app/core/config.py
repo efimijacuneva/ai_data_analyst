@@ -5,6 +5,7 @@ instead of failing on the first request that needs the missing value.
 """
 
 from functools import lru_cache
+from ipaddress import IPv4Network, IPv6Network, ip_network
 from typing import Annotated, Literal, Self
 
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -161,9 +162,46 @@ class Settings(BaseSettings):
     # A job that has not started within this time (lost message, broker down) is failed.
     job_queue_timeout_seconds: int = Field(default=3600, ge=60, le=604_800)
 
+    # --- Abuse protection (docs/security.md, "Rate limits and quotas") ------------------------
+    # Counters live in the broker's Redis (in-process without a broker). 0 disables one limit.
+    rate_limit_enabled: bool = True
+    # Reverse proxies whose X-Forwarded-For is trusted for the client address (CIDRs,
+    # comma-separated). Empty: the socket peer is the client (no header is trusted).
+    api_trusted_proxies: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    login_failure_window_seconds: int = Field(default=900, ge=60, le=86_400)
+    login_max_failures_per_account_ip: int = Field(default=5, ge=0, le=1000)
+    login_max_failures_per_account: int = Field(default=20, ge=0, le=10_000)
+    login_max_failures_per_ip: int = Field(default=50, ge=0, le=100_000)
+    register_max_per_ip_per_hour: int = Field(default=10, ge=0, le=10_000)
+    upload_max_per_user_per_hour: int = Field(default=30, ge=0, le=10_000)
+    job_submit_max_per_user_per_minute: int = Field(default=10, ge=0, le=10_000)
+    query_max_per_user_per_minute: int = Field(default=60, ge=0, le=100_000)
+    training_max_per_user_per_hour: int = Field(default=10, ge=0, le=10_000)
+    prediction_max_per_user_per_minute: int = Field(default=60, ge=0, le=100_000)
+    # Quotas (counted in PostgreSQL, not windows). 0 disables one.
+    job_max_active_per_user: int = Field(default=5, ge=0, le=1000)
+    dataset_max_per_user: int = Field(default=100, ge=0, le=100_000)
+    dataset_max_versions: int = Field(default=50, ge=0, le=10_000)
+    # Language-model calls per user per UTC day, real providers only (the fake provider is
+    # never counted). Checked at job submission and before every call. 0 = unlimited.
+    llm_daily_call_limit_per_user: int = Field(default=200, ge=0, le=1_000_000)
+
     @property
     def max_upload_bytes(self) -> int:
         return self.max_upload_size_mb * 1024 * 1024
+
+    @property
+    def llm_usage_limited(self) -> bool:
+        """Workflows call a real (billable) provider, and the daily limit is on."""
+        return (
+            self.agent_planner == "llm"
+            and self.llm_provider != "fake"
+            and self.llm_daily_call_limit_per_user > 0
+        )
+
+    @property
+    def trusted_proxy_networks(self) -> list[IPv4Network | IPv6Network]:
+        return [ip_network(cidr, strict=False) for cidr in self.api_trusted_proxies]
 
     @field_validator(
         "s3_endpoint_url",
@@ -187,11 +225,21 @@ class Settings(BaseSettings):
         # `AWS_ACCESS_KEY_ID=` in an env file means "not set", not "empty key".
         return None if isinstance(value, str) and not value.strip() else value
 
-    @field_validator("api_cors_origins", mode="before")
+    @field_validator("api_cors_origins", "api_trusted_proxies", mode="before")
     @classmethod
     def _split_origins(cls, value: object) -> object:
         if isinstance(value, str):
             return [origin.strip() for origin in value.split(",") if origin.strip()]
+        return value
+
+    @field_validator("api_trusted_proxies")
+    @classmethod
+    def _check_proxies(cls, value: list[str]) -> list[str]:
+        for cidr in value:
+            try:
+                ip_network(cidr, strict=False)
+            except ValueError:
+                raise ValueError("API_TRUSTED_PROXIES must be IP addresses or CIDRs") from None
         return value
 
     @field_validator("log_level", mode="before")

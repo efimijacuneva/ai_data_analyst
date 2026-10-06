@@ -12,12 +12,14 @@ from celery import Celery
 
 from app.agents.demo import demo_responder
 from app.core.config import Settings
+from app.core.counters import build_counter_store
 from app.db.database import Database
 from app.llm.base import LLMProvider
 from app.llm.factory import build_llm_provider
 from app.observability.base import Tracer
 from app.observability.factory import build_tracer
 from app.services.jobs import JobReconciler
+from app.services.llm_usage import LLMUsageLimiter
 from app.services.ml.tracking import ExperimentTracker, build_tracker
 from app.services.storage.base import ObjectStorage
 from app.services.storage.s3 import S3ObjectStorage
@@ -95,6 +97,9 @@ def create_worker(
         provider=llm_provider,
         ml_tracker=ml_tracker,
         tracer=workflow_tracer,
+        llm_usage=LLMUsageLimiter(
+            build_counter_store(settings), settings.llm_daily_call_limit_per_user
+        ),
     )
     runtime = WorkerRuntime(
         runner=runner,

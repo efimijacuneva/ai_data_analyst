@@ -4,9 +4,16 @@ from typing import Any
 
 from fastapi import APIRouter, status
 
-from app.api.dependencies import AuthServiceDep, CurrentUser
+from app.api.dependencies import (
+    AuthServiceDep,
+    ClientAddressDep,
+    CurrentUser,
+    LoginThrottleDep,
+    RegistrationRateLimit,
+)
 from app.schemas.auth import LoginRequest, RegisterRequest, TokenResponse, UserRead
 from app.schemas.errors import ErrorResponse
+from app.services.auth import InvalidCredentialsError, normalize_email
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -21,6 +28,12 @@ _FORBIDDEN: OpenAPIResponses = {
 _VALIDATION: OpenAPIResponses = {
     422: {"model": ErrorResponse, "description": "Request validation failed."}
 }
+_RATE_LIMITED: OpenAPIResponses = {
+    429: {
+        "model": ErrorResponse,
+        "description": "Too many attempts; the Retry-After header says when to try again.",
+    }
+}
 
 
 @router.post(
@@ -30,7 +43,9 @@ _VALIDATION: OpenAPIResponses = {
     responses={
         409: {"model": ErrorResponse, "description": "Email already registered."},
         **_VALIDATION,
+        **_RATE_LIMITED,
     },
+    dependencies=[RegistrationRateLimit],
 )
 def register(body: RegisterRequest, auth: AuthServiceDep) -> UserRead:
     user = auth.register(body.email, body.password)
@@ -41,10 +56,22 @@ def register(body: RegisterRequest, auth: AuthServiceDep) -> UserRead:
     "/login",
     summary="Exchange email and password for an access token",
     description="Use the returned token as `Authorization: Bearer <access_token>`.",
-    responses={**_UNAUTHORIZED, **_FORBIDDEN, **_VALIDATION},
+    responses={**_UNAUTHORIZED, **_FORBIDDEN, **_VALIDATION, **_RATE_LIMITED},
 )
-def login(body: LoginRequest, auth: AuthServiceDep) -> TokenResponse:
-    token = auth.login(body.email, body.password)
+def login(
+    body: LoginRequest,
+    auth: AuthServiceDep,
+    throttle: LoginThrottleDep,
+    address: ClientAddressDep,
+) -> TokenResponse:
+    email = normalize_email(body.email)
+    throttle.check(email, address)  # before the password hash: a blocked guess costs nothing
+    try:
+        token = auth.login(email, body.password)
+    except InvalidCredentialsError:
+        throttle.failed(email, address)
+        raise
+    throttle.succeeded(email, address)
     return TokenResponse(access_token=token.token, expires_in=token.expires_in)
 
 

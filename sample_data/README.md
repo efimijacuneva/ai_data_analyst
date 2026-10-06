@@ -9,6 +9,7 @@ They contain no real personal data.
 |---|---|---|---|
 | `sales.csv` | 5,010 (5,000 orders 2024–2025 + 10 exact duplicates) | order_id, order_date, customer_id, region, product_category, product, quantity, unit_price, discount, revenue | aggregation, grouping, filtering, time series (Nov/Dec peak, ~15% growth in 2025), comparison |
 | `customers.csv` | 1,000 | customer_id, signup_date, region, segment, age_band | grouping, "most customers" questions |
+| `student_performance.csv` | 1,000 | Hours Studied, Previous Scores, Extracurricular Activities, Sleep Hours, Sample Question Papers Practiced, Performance Index | the evaluation set ([docs/testing.md](../docs/testing.md#5-llm--agent-evaluation-framework)): regression, grouping, top-N with missing keys (16 missing `Extracurricular Activities`, a small group with the highest average; 20 missing `Sleep Hours`). Generated separately by [`scripts/generate_student_performance.py`](../scripts/generate_student_performance.py) |
 | `churn.csv` | 3,000 | subscriber_id, tenure_months, plan, contract, payment_method, monthly_charges, total_charges, support_tickets, has_streaming, churned | binary classification (churn rate ≈ 16.5%) with a known ground truth: churn rises with support tickets and month-to-month contracts and falls with tenure |
 
 Deliberate data-quality issues exercise profiling: ~1% missing `region` and ~0.5% missing

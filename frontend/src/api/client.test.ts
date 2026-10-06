@@ -125,10 +125,36 @@ describe("toUserError", () => {
       "The job has already finished.",
     ],
     [
-      apiError(429, "RATE_LIMITED", "x"),
+      apiError(429, "RATE_LIMITED", "Too many requests. Try again later.", {
+        retry_after_seconds: 1800,
+      }),
       "Too many requests",
-      "Please wait a moment and try again.",
+      "Too many requests. Try again later. You can try again in about 30 minutes.",
     ],
+    [
+      apiError(429, "TOO_MANY_LOGIN_ATTEMPTS", "Too many failed login attempts. Try again later.", {
+        retry_after_seconds: 45,
+      }),
+      "Too many login attempts",
+      "Too many failed login attempts. Try again later. You can try again in about 45 seconds.",
+    ],
+    [
+      apiError(
+        429,
+        "LLM_USAGE_LIMIT_EXCEEDED",
+        "This account has reached its daily limit of language model requests. Try again tomorrow (UTC).",
+      ),
+      "Daily limit reached",
+      "This account has reached its daily limit of language model requests. Try again tomorrow (UTC).",
+    ],
+    [
+      apiError(429, "TOO_MANY_ACTIVE_JOBS", "Too many of your jobs are queued or running.", {
+        max_active_jobs: 5,
+      }),
+      "Too many jobs in progress",
+      "Too many of your jobs are queued or running.",
+    ],
+    [apiError(429, "RATE_LIMITED", ""), "Too many requests", "Please wait a moment and try again."],
     [
       apiError(500, "INTERNAL_ERROR", "stack trace here"),
       "Server error",

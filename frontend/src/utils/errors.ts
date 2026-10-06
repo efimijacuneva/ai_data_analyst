@@ -32,6 +32,23 @@ function validationDetails(details: unknown): string[] {
     .filter(Boolean);
 }
 
+// 429s carry fixed, client-safe messages (a daily limit says "tomorrow", a job cap says
+// "wait for one to finish"); the title names the limit.
+const TOO_MANY_TITLES: Record<string, string> = {
+  TOO_MANY_LOGIN_ATTEMPTS: "Too many login attempts",
+  TOO_MANY_ACTIVE_JOBS: "Too many jobs in progress",
+  LLM_USAGE_LIMIT_EXCEEDED: "Daily limit reached",
+};
+
+function withRetryHint(message: string, error: ApiError): string {
+  const details = error.details as { retry_after_seconds?: unknown } | null;
+  const seconds = details?.retry_after_seconds;
+  if (typeof seconds !== "number" || seconds <= 0) return message;
+  const minutes = Math.ceil(seconds / 60);
+  const wait = seconds < 60 ? `${seconds} seconds` : `${minutes} minute${minutes === 1 ? "" : "s"}`;
+  return `${message} You can try again in about ${wait}.`;
+}
+
 export function toUserError(error: unknown): UserError {
   if (!(error instanceof ApiError)) {
     return {
@@ -99,8 +116,8 @@ export function toUserError(error: unknown): UserError {
       };
     case 429:
       return {
-        title: "Too many requests",
-        message: "Please wait a moment and try again.",
+        title: TOO_MANY_TITLES[error.code] ?? "Too many requests",
+        message: withRetryHint(error.message || "Please wait a moment and try again.", error),
         details: [],
         reference,
       };

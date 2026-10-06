@@ -135,8 +135,8 @@ not in assumptions about the broker:
 |---|---|---|
 | Database unreachable before the claim | yes | Celery retry of the message (job still queued) |
 | Object storage unreachable reading the question | yes | `running → queued`, Celery retry |
-| `LLM_UNAVAILABLE`, `LLM_RATE_LIMITED`, `LLM_TIMEOUT` | yes, unless the attempt reached ML training | `running → queued`, Celery retry |
-| Everything else: invalid plan, unsupported question, validation, not found, provider authentication, malformed output, engine limits, `JOB_TYPE_MISMATCH`, unexpected errors | **no** | job `failed` at once |
+| `LLM_UNAVAILABLE`, `LLM_RATE_LIMITED`, `LLM_TIMEOUT`, `LLM_USAGE_UNAVAILABLE` (the usage counter was unreachable) | yes, unless the attempt reached ML training | `running → queued`, Celery retry |
+| Everything else: invalid plan, unsupported question, validation, not found, provider authentication, malformed output, engine limits, `JOB_TYPE_MISMATCH`, `LLM_USAGE_LIMIT_EXCEEDED`, unexpected errors | **no** | job `failed` at once |
 
 * At most `CELERY_TASK_MAX_RETRIES` (default 2) retries per **job**, backoff 10 s, 20 s, 40 s …
   capped at 5 min. The persisted `retry_count` is the authority: a claim stores the larger of the
@@ -267,6 +267,12 @@ ran. A stored result that is missing, not JSON or no longer matches the schema i
 server-generated UUIDs and validated by the storage layer. Every job endpoint is owner-scoped:
 another user's job is a `404`. Full reference:
 [api.md](api.md#6-background-jobs).
+
+Submission is limited per user: a request budget (`JOB_SUBMIT_MAX_PER_USER_PER_MINUTE`),
+at most `JOB_MAX_ACTIVE_PER_USER` queued or running jobs (`429 TOO_MANY_ACTIVE_JOBS`), and,
+with a real provider, the daily language-model limit (`429 LLM_USAGE_LIMIT_EXCEEDED`, before
+anything is stored or queued). The worker charges every real-provider call to the job's owner
+before making it ([security.md](security.md#6-rate-limits-and-quotas)).
 
 ## 13. Local development
 

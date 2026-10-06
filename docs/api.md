@@ -44,12 +44,14 @@ traces are never returned.
 | 400 | `BAD_REQUEST` | e.g. `name`/`description` sent together with `dataset_id` on upload |
 | 404 | `NOT_FOUND`, `DATASET_NOT_FOUND`, `DATASET_VERSION_NOT_FOUND`, `JOB_NOT_FOUND`, `MODEL_NOT_FOUND` | missing **or owned by another user** |
 | 409 | `EMAIL_ALREADY_REGISTERED`, `JOB_NOT_FINISHED`, `JOB_NOT_CANCELLABLE` | conflict with current state |
+| 409 | `DATASET_QUOTA_REACHED`, `DATASET_VERSION_QUOTA_REACHED` | `DATASET_MAX_PER_USER` / `DATASET_MAX_VERSIONS` reached; `details` names the limit |
 | 413 | `FILE_TOO_LARGE`, `PAYLOAD_TOO_LARGE` | upload over `MAX_UPLOAD_SIZE_MB`; any other body over 1 MiB |
 | 415 | `UNSUPPORTED_FILE_TYPE` | not CSV/XLSX |
 | 422 | `VALIDATION_ERROR`, `EMPTY_DATASET`, `MALFORMED_DATASET`, `DATASET_LIMIT_EXCEEDED` | body/file failed validation; too many rows/columns |
 | 422 | `INVALID_ANALYSIS_PLAN` | plan invalid for the dataset's schema; `details` = `[{path, code, message}]` |
 | 422 | `RESULT_TOO_LARGE`, `QUERY_TIMEOUT`, `QUERY_RESOURCE_LIMIT`, `QUERY_EXECUTION_FAILED` | analysis limits exceeded, or a runtime failure such as overflow |
-| 429 | `RATE_LIMITED` | too many requests |
+| 429 | `RATE_LIMITED`, `TOO_MANY_LOGIN_ATTEMPTS` | a request budget or the failed-login limit; `Retry-After` header and `details.retry_after_seconds` |
+| 429 | `TOO_MANY_ACTIVE_JOBS`, `LLM_USAGE_LIMIT_EXCEEDED` | too many unfinished jobs (`details.max_active_jobs`); the account's daily language-model limit (real providers only) |
 | 500 | `INTERNAL_ERROR`, `DATASET_DATA_UNAVAILABLE` | unexpected; a version's stored Parquet is missing or unreadable. Details only in the logs, by `request_id` |
 | 503 | `SERVICE_UNAVAILABLE`, `STORAGE_UNAVAILABLE`, `JOB_QUEUE_UNAVAILABLE`, `ML_UNAVAILABLE`, `JOB_RESULT_UNAVAILABLE` | dependency down (readiness); object storage unreachable; no job queue / ML configured; a stored result unreadable |
 
@@ -60,6 +62,12 @@ traces are never returned.
 2. `POST /api/v1/auth/login` with the same body returns
    `{"access_token": "<jwt>", "token_type": "bearer", "expires_in": 1800}`.
 3. Send `Authorization: Bearer <jwt>` on every other `/api/v1` request. In Swagger UI, use **Authorize**.
+4. Repeated failed logins are throttled (`429 TOO_MANY_LOGIN_ATTEMPTS` with `Retry-After`, even
+   for a correct password until the window passes); registrations are limited per client
+   address. Limits and settings: [security.md](security.md#6-rate-limits-and-quotas).
+
+Every `/api/` response carries `Cache-Control: no-store`, `Pragma: no-cache` and
+`X-Content-Type-Options: nosniff`. List endpoints accept `offset` up to 1,000,000.
 
 Access tokens are HS256 JWTs with the claims `sub` (user id), `type=access`, `iat`, `nbf`, `exp`,
 `iss`, `aud` and `jti`. All claims are required and checked on every request. There is no refresh

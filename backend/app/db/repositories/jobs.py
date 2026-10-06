@@ -86,6 +86,18 @@ class JobRepository:
         )
         return int(self._session.scalar(statement) or 0)
 
+    def count_unfinished(self, owner_id: uuid.UUID) -> int:
+        """The owner's queued and running jobs."""
+        statement = (
+            select(func.count())
+            .select_from(Job)
+            .where(
+                Job.owner_id == owner_id,
+                Job.status.in_([JobStatus.QUEUED.value, JobStatus.RUNNING.value]),
+            )
+        )
+        return int(self._session.scalar(statement) or 0)
+
     @staticmethod
     def _owned_filters(
         owner_id: uuid.UUID, status: JobStatus | None, dataset_id: uuid.UUID | None

@@ -730,6 +730,8 @@ _FALLBACK_CAUSES = {
     "LLM_REFUSED": "The language model declined to write the summary",
     "LLM_TIMEOUT": "The language model did not respond in time for the summary",
     "LLM_RATE_LIMITED": "The language model provider's rate limit was reached",
+    "LLM_USAGE_LIMIT_EXCEEDED": "This account's daily limit of language model requests was reached",
+    "LLM_USAGE_UNAVAILABLE": "The language model usage limit could not be checked",
 }
 _FALLBACK_DEFAULT_CAUSE = "The language model could not write the summary"
 

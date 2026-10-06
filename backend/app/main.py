@@ -16,16 +16,20 @@ from app.api.router import api_v1_router
 from app.api.routes import health
 from app.api.routes.datasets import UPLOAD_PATH
 from app.core.config import Settings, get_settings
+from app.core.counters import CounterStore, build_counter_store
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import (
     REQUEST_ID_HEADER,
     BodySizeLimitMiddleware,
     RequestContextMiddleware,
+    SecurityHeadersMiddleware,
 )
+from app.core.rate_limit import RateLimiter
 from app.db.database import Database
 from app.schemas.errors import ErrorResponse
 from app.services.jobs import JobQueue
+from app.services.llm_usage import LLMUsageLimiter
 from app.services.ml.tracking import ExperimentTracker, build_tracker
 from app.services.storage.base import ObjectStorage
 from app.services.storage.s3 import S3ObjectStorage
@@ -57,6 +61,7 @@ def create_app(
     storage: ObjectStorage | None = None,
     ml_tracker: ExperimentTracker | None = None,
     job_queue: JobQueue | None = None,
+    counters: CounterStore | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level, settings.log_format)
@@ -71,6 +76,8 @@ def create_app(
     # Celery app makes no network call; without CELERY_BROKER_URL, submission answers 503.
     if job_queue is None and settings.celery_broker_url is not None:
         job_queue = CeleryJobQueue(build_celery_app(settings))
+    # Rate limits and the LLM usage limit share the broker's Redis (no network call here).
+    counter_store = counters or build_counter_store(settings)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -99,6 +106,8 @@ def create_app(
     app.state.storage = object_storage
     app.state.ml_tracker = ml_tracker
     app.state.job_queue = job_queue
+    app.state.rate_limiter = RateLimiter(counter_store, enabled=settings.rate_limit_enabled)
+    app.state.llm_usage = LLMUsageLimiter(counter_store, settings.llm_daily_call_limit_per_user)
 
     register_exception_handlers(app)
 
@@ -117,6 +126,7 @@ def create_app(
         path_limits={UPLOAD_PATH: settings.max_upload_bytes + MULTIPART_OVERHEAD_BYTES},
         path_error_codes={UPLOAD_PATH: "FILE_TOO_LARGE"},
     )
+    app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(RequestContextMiddleware)
 
     app.include_router(health.router)
