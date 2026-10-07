@@ -110,7 +110,9 @@ curl localhost:8000/api/v1/datasets -H "Authorization: Bearer $TOKEN"
 
 `POST /api/v1/datasets/{dataset_id}/query` with body `{"version_id"?: "<uuid>", "plan": {...}}`
 runs a structured **AnalysisPlan** (no SQL is accepted) and returns
-`{columns, rows, row_count, truncated, row_limit, query: {sql, parameters}, execution}`.
+`{columns, rows, row_count, truncated, row_limit, query: {sql, parameters}, execution}`;
+each column is `{name, type, unit}`, where `unit` is `"percent"` for engine-computed
+percentages (shares, growth, percent ratios) and `null` otherwise.
 DSL reference, semantics, limits and examples: [analytics-engine.md](analytics-engine.md).
 
 ## 6. Background jobs

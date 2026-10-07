@@ -164,10 +164,10 @@ answer; the strict Pydantic model remains the boundary. `AnalysisPlan` itself is
 
 | Task | Version | Input the model sees | Output cap |
 |---|---|---|---|
-| route | `router-v2` (v2 adds `ml`) | the question only (no dataset access happens before routing) | 512 tokens |
-| plan | `planner-v2` | question + bounded dataset context (+ previous plan and issues when repairing); v2 asks for an `is_not_null` filter on the group keys of top-N plans (also enforced in code, section 4) | `LLM_MAX_OUTPUT_TOKENS` (4,096) |
+| route | `router-v3` (v2 adds `ml`; v3 names shares, growth and correlation as analysis) | the question only (no dataset access happens before routing) | 512 tokens |
+| plan | `planner-v3` | question + bounded dataset context (+ previous plan and issues when repairing); v3 adds conditional aggregation, measures and correlation, and forbids computing numbers itself; v2 asks for an `is_not_null` filter on the group keys of top-N plans (also enforced in code, section 4) | `LLM_MAX_OUTPUT_TOKENS` (4,096) |
 | ml_plan | `ml-planner-v1` | question + bounded dataset context (+ previous MLPlan and issues); rules for task type, target, feature choice (no ids, dates, high-cardinality text, target-derived columns) and the `MLPlannerOutput` schema | `LLM_MAX_OUTPUT_TOKENS` |
-| report | `report-v2` / `ml-report-v2` | the report facts (section 3.5) (+ grounding issues when regenerating); v2 adds an explicit rounding rule (two decimals, or three significant digits below 1); the ML variant forbids causal readings of feature importance and promises about future performance | 2,048 tokens |
+| report | `report-v3` / `ml-report-v2` | the report facts (section 3.5) (+ grounding issues when regenerating); v3: quote engine-computed shares, growth and correlations (with strength and pairs), never as causes; v2 adds an explicit rounding rule (two decimals, or three significant digits below 1); the ML variant forbids causal readings of feature importance and promises about future performance | 2,048 tokens |
 
 Each system prompt is a static, versioned constant: the role, the capabilities of the plan
 language (a DSL guide plus the `PlannerOutput` JSON schema for the planner), the rules, and a
@@ -213,7 +213,7 @@ verifies the generated text against **that same payload**:
 | numbers | every number (`1,234.5`, `1.2M`, `45%`, `-3`) must equal a fact within the rounding its written precision implies (`179.97` covers 179.965–179.975; `1.2M` covers 1.15M–1.25M); percentages also compare as ratio/100. So computed shares, differences and growth rates are rejected: they are not facts |
 | dates | ISO dates must prefix a date in the facts; year, month and day also count as numbers |
 | categories | quoted strings and capitalised words that do not start a sentence must occur in the facts' vocabulary |
-| claims | causal, predictive, correlational and prescriptive phrasing ("because", "will", "correlated", "should", ...) is rejected: the engine computes descriptive results only |
+| claims | causal, predictive, correlational and prescriptive phrasing ("because", "will", "correlated", "should", ...) is rejected: the engine computes descriptive results only. **Exception:** "correlat..." wording is allowed when the plan computed a correlation (the coefficient is then a fact); causal wording never is |
 
 Flow: first answer → an **unusable** answer (wrong structure `LLM_SCHEMA_MISMATCH`, invalid JSON
 `LLM_MALFORMED_OUTPUT`, too long `LLM_OUTPUT_TOO_LONG`) or a failed grounding check gets **one**
@@ -240,9 +240,9 @@ statement may be rejected (the failure mode is the fact-only text, never an unch
 
 | Question | Dataset |
 |---|---|
-| total revenue by category · monthly revenue trend · top customers · average order value | sales |
+| total revenue by category · monthly revenue trend · top customers · average order value · share of revenue by category · percentage of revenue from electronics · revenue growth from 2024 to 2025 | sales |
 | customers by region | customers |
-| churned customers by contract · average monthly charges by plan · tenure vs monthly charges | churn |
+| churned customers by contract · average monthly charges by plan · tenure vs monthly charges · correlation between tenure and monthly charges | churn |
 
 `DEMO_ML_CATALOG` (churn sample): "predict churn" (classification of `churned`) and
 "predict monthly charges" (regression). The demo responder routes these to `ml` and returns
@@ -455,3 +455,23 @@ production calls it from the job runner. The job layer adds only the two context
 and a caller-supplied `workflow_id` (so every attempt of a job is one logical workflow: one
 Langfuse trace id, one MLflow `ada.workflow_id`). Retries, cancellation state, time limits and
 recovery live in the job layer ([jobs.md](jobs.md)), never in nodes.
+
+## Shares, growth and correlation in the workflow
+
+The planner expresses them as **measures** and the `correlation` aggregate
+([analytics-engine.md](analytics-engine.md#shares-differences-growth-and-correlation)); DuckDB computes
+every value. Around the engine, deterministic code (`app/agents/analysis_notes.py`) adds:
+
+- **labels** for every computed output ("share of total sum of revenue (%)", "change from
+  revenue_2024 to revenue_2025 (%)", "correlation of A and B"), used by key metrics and charts;
+- a **correlation strength** key metric on a fixed scale (|r| < 0.1 negligible, < 0.3 weak,
+  < 0.5 moderate, otherwise strong; with the sign), so a narrative can say "moderate positive"
+  from a fact;
+- **notes** after execution: a measure that could not be computed (zero or missing denominator,
+  baseline or total), a negative growth baseline, shares over known groups only, an undefined or
+  thinly supported correlation, and the caveat that a correlation is not evidence that one
+  column changes another;
+- the **chart** plots the measure (e.g. shares by category) when the plan computes one.
+
+The narrative may quote these computed numbers (percentages compare as written or ÷ 100), but a
+share, difference or growth rate the model computes itself is rejected as before.

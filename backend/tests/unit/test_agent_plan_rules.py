@@ -32,7 +32,7 @@ AVG_BY_REGION: dict[str, Any] = {
 }
 TOP_REGION: dict[str, Any] = {**AVG_BY_REGION, "limit": 1}
 NOT_NULL_REGION = {"column": "region", "op": "is_not_null"}
-# The live case: the planner (prompt planner-v2) wrote the filter itself.
+# The live case: the planner itself wrote the filter (the planner prompt asks for it).
 TOP_REGION_FILTERED_BY_PLANNER: dict[str, Any] = {**TOP_REGION, "filters": [NOT_NULL_REGION]}
 NOTE = "Rows with a missing 'region' were excluded from this top-N result."
 

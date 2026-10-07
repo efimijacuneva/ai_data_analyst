@@ -2,6 +2,8 @@ import type { JobStatus, JsonScalar } from "../api/types";
 
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 4 });
+// Computed shares and growth rates: two decimals read as a percentage (36.34%).
+const percentResult = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 
 export function formatDateTime(value: string | null | undefined): string {
   if (!value) return "–";
@@ -30,6 +32,12 @@ export function formatBytes(bytes: number): string {
 
 export function formatPercent(value: number): string {
   return `${number.format(value)}%`;
+}
+
+/** A result value in its column's unit: percentages get a % sign, everything else as is. */
+export function formatCell(value: JsonScalar | undefined, unit?: string | null): string {
+  if (unit === "percent" && typeof value === "number") return `${percentResult.format(value)}%`;
+  return formatValue(value);
 }
 
 export function formatDuration(ms: number): string {

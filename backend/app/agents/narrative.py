@@ -120,7 +120,9 @@ def fact_only_output(facts: dict[str, Any]) -> NarrativeOutput:
 
 def _metric_sentence(metric: dict[str, Any]) -> str:
     label = str(metric["label"])
-    sentence = f"{label[:1].upper()}{label[1:]}: {format_value(metric['value'])}"
+    # The facts omit null values (report_facts dumps with exclude_none): a missing value is
+    # a null one, e.g. an aggregate over no rows or a growth rate without a baseline.
+    sentence = f"{label[:1].upper()}{label[1:]}: {format_value(metric.get('value'))}"
     group = metric.get("group")
     if group:
         sentence += " (" + ", ".join(f"{k}: {format_value(v)}" for k, v in group.items()) + ")"
@@ -161,6 +163,10 @@ class LLMReportWriter:
         facts = report_facts(report)
         vocabulary = FactVocabulary.from_facts(facts)
         is_ml = report.kind == "ml"
+        # Correlation wording is a fact only when the plan computed a correlation.
+        computes_correlation = report.plan is not None and any(
+            a.function == "correlation" for a in report.plan.aggregations
+        )
         system = ML_REPORT_SYSTEM_PROMPT if is_ml else REPORT_SYSTEM_PROMPT
         version = ML_REPORT_PROMPT_VERSION if is_ml else REPORT_PROMPT_VERSION
         issues: list[GroundingIssue] = []
@@ -193,7 +199,12 @@ class LLMReportWriter:
                 issues, code = [], exc.code
                 continue
             structure_feedback = []
-            issues = check_grounding(output.texts(), vocabulary, allow_predictive=is_ml)
+            issues = check_grounding(
+                output.texts(),
+                vocabulary,
+                allow_predictive=is_ml,
+                allow_correlation=computes_correlation,
+            )
             if not issues:
                 return ReportNarrative(
                     summary=output.summary,

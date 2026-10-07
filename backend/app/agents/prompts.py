@@ -26,10 +26,10 @@ from app.services.analysis.plan import AnalysisPlan
 from app.services.ml.plan import MLPlan
 from app.services.ml.validation import MLLimits
 
-ROUTER_PROMPT_VERSION = "router-v2"  # v2: adds the "ml" intent
-PLANNER_PROMPT_VERSION = "planner-v2"  # v2: top-N groups exclude missing keys
+ROUTER_PROMPT_VERSION = "router-v3"  # v3: shares, growth and correlation are analysis
+PLANNER_PROMPT_VERSION = "planner-v3"  # v3: conditional aggregation, measures, correlation
 ML_PLANNER_PROMPT_VERSION = "ml-planner-v1"
-REPORT_PROMPT_VERSION = "report-v2"  # v2: explicit rounding rule
+REPORT_PROMPT_VERSION = "report-v3"  # v3: computed shares, growth and correlation
 ML_REPORT_PROMPT_VERSION = "ml-report-v2"  # v2: explicit rounding rule
 
 _DATA_RULES = """\
@@ -54,9 +54,12 @@ Intents (the only allowed values):
 - "analysis": a descriptive question about the dataset that can be answered by \
 filtering rows, grouping, aggregating (count, count distinct, sum, average, min, max, \
 standard deviation, median, percentile), simple per-row arithmetic, sorting and \
-top-N limits. Examples: totals by category, trends by month, top customers, averages \
-per segment, rows matching a condition. Whether the dataset has the needed columns is \
-checked later; do not guess it here.
+top-N limits, shares or percentages of a total, differences and percentage growth \
+between two periods or groups, and the correlation between two numeric columns. \
+Examples: totals by category, trends by month, top customers, averages per segment, rows \
+matching a condition, the share of revenue by category, growth from 2024 to 2025, whether \
+two columns are correlated. Whether the dataset has the needed columns is checked later; \
+do not guess it here.
 - "ml": a request to train a supervised model that predicts one column of the dataset \
 from other columns: classification (a category or yes/no outcome, e.g. "predict \
 whether a customer will churn", "classify the segment") or regression (a numeric \
@@ -81,6 +84,19 @@ alias), "having" (filters on an aggregation alias), "order_by" (by group key or 
 "limit" (top-N). Never combine "select" with aggregations.
 - "count" without a column counts rows; every other function needs a column; \
 "percentile" also needs "percentile" between 0 and 1.
+- An aggregation may have its own "filters" (conditional aggregation): only matching rows \
+count. Two filtered aggregations compare periods or groups, e.g. revenue with an \
+order_date "between" 2024-01-01 and 2024-12-31, and the same for 2025.
+- "measures" are computed by the engine after aggregation, from aggregation aliases only: \
+"ratio" (numerator, denominator, optional "percent": true), "share_of_total" (of: a sum or \
+count alias; each group's share of the total over all groups, in percent; needs group_by), \
+"difference" (value - baseline) and "percent_change" (growth from baseline to value, in \
+percent). For growth, "baseline" is the earlier period and "value" the later one. Each \
+measure has its own alias and can be used in "order_by".
+- "correlation" (Pearson) is an aggregation with "column" and "other_column", both \
+numeric; the engine adds the number of complete pairs as "<alias>_pairs".
+- Never calculate a number yourself: express shares, percentages, differences, growth \
+and correlations with measures or aggregations, so the engine computes them.
 - "filters" are combined with AND. Operators: eq, ne, gt, gte, lt, lte, in, not_in, \
 between, is_null, is_not_null, contains, starts_with, ends_with. Filter values must use \
 the column's type (numbers for numeric columns, "YYYY-MM-DD" strings for dates, \
@@ -128,12 +144,15 @@ Rules:
 - Use only the facts in <analysis_facts>. Every number you write must appear in the \
 facts (you may round it and use thousands separators). Do not compute new numbers: no \
 percentages, shares, differences, ratios, growth rates or averages that are not in the \
-facts.
+facts. Shares, growth rates and correlations that the engine computed are in the facts; \
+quote them as given (a value with unit "percent" is a percentage: 36.3 means 36.3%).
 - Round numbers for readability: at most two decimal places (44.12, not 44.1163), or \
 three significant digits for values below 1 (0.989). Keep counts and whole numbers exact.
 - Mention only categories, names and dates that appear in the facts.
-- Describe what the result shows. Do not explain why (no causes), do not predict, do not \
-claim correlations and do not recommend actions.
+- Describe what the result shows. Do not explain why (no causes), do not predict and do \
+not recommend actions. Mention a correlation only if the facts contain a computed one: \
+give its value, its strength label and the number of pairs, and never say that one \
+column causes, drives or explains another.
 - Write rankings in words ("the highest", "second") rather than digits that are not in \
 the facts.
 - If warnings are listed, mention the relevant ones in "caveats". If the result was \

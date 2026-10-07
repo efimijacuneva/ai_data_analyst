@@ -69,6 +69,49 @@ describe("job page", () => {
     expect(screen.getByText(/Executed SQL/)).toBeInTheDocument();
   });
 
+  it("shows engine-computed percentages with a % sign", async () => {
+    const base = ANALYSIS_RESULT.analysis_result!;
+    const shares: JobResult = succeededResult({
+      ...ANALYSIS_RESULT,
+      visualization_spec: null,
+      analysis_result: {
+        ...base,
+        columns: [...base.columns, { name: "revenue_share", type: "float", unit: "percent" }],
+        rows: [
+          ["Electronics", 234820.04, 61.2134],
+          ["Clothing", 148796.35, 38.7866],
+        ],
+      },
+      report_data: {
+        ...ANALYSIS_RESULT.report_data!,
+        key_metrics: [
+          {
+            label: "Highest share of total sum of revenue (%)",
+            value: 61.2134,
+            field: "revenue_share",
+            group: { product_category: "Electronics" },
+          },
+          { label: "Highest sum of revenue", value: 234820.04, field: "revenue", group: null },
+        ],
+      },
+    });
+    mockApi({
+      ...ME,
+      "GET /jobs/j-1": { status: 200, body: job({ status: "succeeded", result_available: true }) },
+      "GET /jobs/j-1/result": { status: 200, body: shares },
+    });
+
+    renderApp("/jobs/j-1");
+
+    const table = await screen.findByRole("table", { name: "2 rows" });
+    expect(within(table).getByText("61.21%")).toBeInTheDocument();
+    expect(within(table).getByText("38.79%")).toBeInTheDocument();
+    expect(within(table).getByText("234,820.04")).toBeInTheDocument(); // no unit: unchanged
+    const metrics = screen.getByRole("region", { name: "Key numbers" });
+    expect(within(metrics).getByText("61.21%")).toBeInTheDocument();
+    expect(within(metrics).getByText("234,820.04")).toBeInTheDocument();
+  });
+
   it("renders ML results with metrics and backend chart specs", async () => {
     const mlResult: JobResult = succeededResult({
       ...ANALYSIS_RESULT,

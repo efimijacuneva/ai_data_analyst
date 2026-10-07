@@ -17,7 +17,9 @@ checker verifies generated text against *that same payload*:
   is rejected: the engine computes descriptive results only. For an ML report
   the verb family "predict..." is allowed, because describing what a
   trained model predicts is the fact being reported; causal, future-tense ("will"),
-  correlational and prescriptive claims stay forbidden.
+  correlational and prescriptive claims stay forbidden. Likewise, "correlat..." wording is
+  allowed only when the analysis computed a correlation (the coefficient is then a fact);
+  causal wording ("because", "causes", "drives", "leads to") never is.
 
 Limitations (documented in docs/agents.md): the checker is lexical. It cannot tell
 whether a correct number is attributed to the right category, it does not check
@@ -114,7 +116,10 @@ def _analysis_facts(report: ReportData) -> dict[str, Any]:
         },
         "plan": report.plan.model_dump(mode="json", exclude_defaults=True),
         "result": {
-            "columns": [{"name": c.name, "type": c.type.value} for c in result.columns],
+            "columns": [
+                {"name": c.name, "type": c.type.value, **({"unit": c.unit} if c.unit else {})}
+                for c in result.columns
+            ],
             "row_count": result.row_count,
             "rows_shown": len(result.preview_rows),
             "truncated": result.truncated,
@@ -233,16 +238,20 @@ def _number_matches(number: _Number, facts: Iterable[float]) -> bool:
 
 
 def check_grounding(
-    texts: Iterable[str], vocabulary: FactVocabulary, *, allow_predictive: bool = False
+    texts: Iterable[str],
+    vocabulary: FactVocabulary,
+    *,
+    allow_predictive: bool = False,
+    allow_correlation: bool = False,
 ) -> list[GroundingIssue]:
     issues: list[GroundingIssue] = []
     for text in texts:
-        issues.extend(_check_text(text, vocabulary, allow_predictive))
+        issues.extend(_check_text(text, vocabulary, allow_predictive, allow_correlation))
     return issues[:MAX_ISSUES]
 
 
 def _check_text(
-    text: str, vocabulary: FactVocabulary, allow_predictive: bool
+    text: str, vocabulary: FactVocabulary, allow_predictive: bool, allow_correlation: bool
 ) -> Iterator[GroundingIssue]:
     for match in _DATE.finditer(text):
         written = match.group(0).replace(" ", "T")
@@ -273,7 +282,10 @@ def _check_text(
         yield _issue("category", word, "This name does not appear in the analysis result.")
 
     for match in _UNSUPPORTED_CLAIMS.finditer(text):
-        if allow_predictive and match.group(0).lower().startswith("predict"):
+        word = match.group(0).lower()
+        if allow_predictive and word.startswith("predict"):
+            continue
+        if allow_correlation and word.startswith("correlat"):
             continue
         yield _issue(
             "unsupported_claim",

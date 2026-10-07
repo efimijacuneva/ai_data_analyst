@@ -2,6 +2,7 @@
 wrong plans and ungrounded summaries in the right layer (offline, fake provider only)."""
 
 import json
+import statistics
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,7 @@ from app.agents.demo import demo_responder
 from app.core.config import Settings
 from app.llm.providers.fake import FakeLLMProvider
 from evals import __main__ as cli
-from evals.cases import CATEGORIES, DEFAULT_CASES, Case, load_cases
+from evals.cases import CATEGORIES, DEFAULT_CASES, Case, CaseFile, load_cases
 from evals.dataset import LocalDataset
 from evals.runner import (
     CaseResult,
@@ -22,7 +23,7 @@ from evals.runner import (
     scripted_provider,
     write_json,
 )
-from evals.truth import TruthFilter, TruthSpec, expected_answer, load_rows
+from evals.truth import TruthFilter, TruthSpec, expected_answer, expected_pairs, load_rows
 from tests.conftest import make_settings
 
 DATASET = "student_performance.csv"
@@ -237,6 +238,141 @@ def test_ground_truth_filter_semantics_match_sql() -> None:
     ne = TruthSpec(aggregate="count", filters=[TruthFilter(column="group", op="ne", value="a")])
 
     assert expected_answer(ne, ROWS) == [(None, 1.0)]  # "ne" does not match a missing value
+
+
+DATED = [
+    {"day": "2024-03-01", "segment": "x", "amount": "10", "other": "1"},
+    {"day": "2024-07-01", "segment": "y", "amount": "30", "other": "2"},
+    {"day": "2025-02-01", "segment": "x", "amount": "15", "other": "3"},
+    {"day": "2025-08-01", "segment": "y", "amount": "30", "other": ""},
+    {"day": "2025-09-01", "segment": "", "amount": "5", "other": "5"},
+]
+Y24 = {"column": "day", "op": "between", "value": ["2024-01-01", "2024-12-31"]}
+Y25 = {"column": "day", "op": "between", "value": ["2025-01-01", "2025-12-31"]}
+
+
+@pytest.mark.parametrize(
+    ("spec", "answer"),
+    [
+        pytest.param(
+            {"aggregate": "sum", "column": "amount", "filters": [Y25]}, [(None, 50.0)], id="between"
+        ),
+        pytest.param(
+            {
+                "aggregate": "sum",
+                "column": "amount",
+                "measure": {
+                    "kind": "percent_change",
+                    "value_filters": [Y25],
+                    "baseline_filters": [Y24],
+                },
+            },
+            [(None, 25.0)],
+            id="growth: (50 - 40) / 40",
+        ),
+        pytest.param(
+            {
+                "aggregate": "sum",
+                "column": "amount",
+                "measure": {
+                    "kind": "difference",
+                    "value_filters": [Y25],
+                    "baseline_filters": [Y24],
+                },
+            },
+            [(None, 10.0)],
+            id="difference",
+        ),
+        pytest.param(
+            {
+                "aggregate": "sum",
+                "column": "amount",
+                "measure": {"kind": "ratio", "value_filters": [Y24]},
+            },
+            [(None, pytest.approx(40 / 90 * 100))],  # 2024 is 40 of all 90
+            id="ratio of a part to all rows, in percent",
+        ),
+        pytest.param(
+            {
+                "aggregate": "sum",
+                "column": "amount",
+                "group_by": "segment",
+                "measure": {"kind": "share_of_total"},
+            },
+            [
+                ("x", pytest.approx(25 / 90 * 100)),
+                ("y", pytest.approx(60 / 90 * 100)),
+                (None, pytest.approx(5 / 90 * 100)),
+            ],
+            id="shares of all groups",
+        ),
+        pytest.param(
+            {
+                "aggregate": "sum",
+                "column": "amount",
+                "group_by": "segment",
+                "measure": {"kind": "share_of_total"},
+                "order": "desc",
+                "limit": 1,
+            },
+            [("y", pytest.approx(60 / 85 * 100))],  # of x + y = 85: the missing group is out
+            id="top share: missing group excluded from the total, before the limit",
+        ),
+        pytest.param(
+            {
+                "aggregate": "sum",
+                "column": "amount",
+                "group_by": "segment",
+                "measure": {
+                    "kind": "percent_change",
+                    "value_filters": [Y25],
+                    "baseline_filters": [Y24],
+                },
+            },
+            [("x", 50.0), ("y", 0.0), (None, None)],
+            id="growth per group; no baseline -> None",
+        ),
+    ],
+)
+def test_ground_truth_measures(spec: dict[str, Any], answer: list[Any]) -> None:
+    assert expected_answer(TruthSpec.model_validate(spec), DATED) == answer
+
+
+def test_ground_truth_correlation_uses_complete_pairs() -> None:
+    spec = TruthSpec(aggregate="correlation", column="amount", other_column="other")
+    pairs = [(10.0, 1.0), (30.0, 2.0), (15.0, 3.0), (5.0, 5.0)]
+
+    [(key, r)] = expected_answer(spec, DATED)
+
+    assert key is None
+    assert r == pytest.approx(statistics.correlation(*zip(*pairs, strict=True)))
+    assert expected_pairs(spec, DATED) == {None: 4}
+    constant = TruthSpec(aggregate="correlation", column="amount", other_column="day")
+    assert expected_answer(constant, [{"amount": "1", "day": "2"}]) == [(None, None)]
+
+
+def test_the_evaluation_detects_a_reversed_growth(
+    dataset: LocalDataset, settings: Settings
+) -> None:
+    case = _case("growth-from-1-to-9-hours")
+    script = json.loads(json.dumps(case.script))
+    measure = script["plan"][0]["plan"]["measures"][0]
+    measure["value"], measure["baseline"] = measure["baseline"], measure["value"]  # misread
+
+    result = _run(case.model_copy(update={"script": script}), dataset, settings)
+
+    assert result.layers["analytics"] == "fail"
+    assert any(r.startswith("analytics:") for r in result.reasons)
+    assert result.layers["plan"] == "pass"  # a valid plan, answering the wrong question
+
+
+def test_a_case_can_use_another_dataset(dataset_path: Path, settings: Settings) -> None:
+    case = _case("sales-revenue-growth-2024-2025")
+
+    report = run_suite(CaseFile(dataset=DATASET, cases=[case]), dataset_path, settings)
+
+    assert case.dataset == "sales.csv"
+    assert report.failed == 0, report.render()
 
 
 # --- modes, report, case file --------------------------------------------------------------------

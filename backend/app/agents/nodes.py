@@ -26,6 +26,7 @@ from typing import Any, Literal, Protocol
 from langgraph.runtime import Runtime
 from pydantic import ValidationError
 
+from app.agents.analysis_notes import result_notes
 from app.agents.ml_planner import MLPlanner, MLPlanningRequest
 from app.agents.models import (
     DatasetContext,
@@ -533,6 +534,8 @@ def analysis_executor(state: WorkflowState, context: WorkflowContext) -> Update:
     except AppError as exc:  # RESULT_TOO_LARGE, QUERY_TIMEOUT, STORAGE_UNAVAILABLE, ...
         return _from_app_error("analysis_executor", "execution", exc)
     warnings = ["The result was cut to the plan's limit (top-N)."] if result.truncated else []
+    # Deterministic notes on computed measures and correlations (zero baselines, few pairs...).
+    warnings += result_notes(state.analysis_plan, result)
     return {"analysis_result": result, "warnings": warnings}
 
 

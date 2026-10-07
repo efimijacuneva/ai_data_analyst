@@ -38,6 +38,10 @@ Category = Literal[
     "ungrounded_summary",
     "provider_failure",
     "routing",
+    "share",
+    "difference",
+    "growth",
+    "correlation",
 ]
 CATEGORIES: tuple[str, ...] = Category.__args__  # type: ignore[attr-defined]
 Status = Literal["succeeded", "planning_failed", "validation_failed", "execution_failed", "failed"]
@@ -92,6 +96,8 @@ class Case(_Spec):
     category: Category
     question: str = Field(min_length=1, max_length=2000)
     operation: str = Field(description="The analysis type/operation the question asks for.")
+    # A file in the sample data directory; default: the case file's dataset.
+    dataset: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.-]+\.csv$")
     scripted_only: bool = False
     script: dict[Literal["route", "plan", "ml_plan", "report"], list[Any]] = {}
     expect: Expectation

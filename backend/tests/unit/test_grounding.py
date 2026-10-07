@@ -10,7 +10,7 @@ from app.agents.narrative import fact_only_narrative, fact_only_output, format_v
 from app.agents.report import ReportData
 from app.services.analysis.results import AnalysisResult, ResultColumn
 from app.services.analysis.types import LogicalType
-from tests.agent_fakes import FakeExecutionTool, category_result, run_workflow
+from tests.agent_fakes import FakeExecutionTool, ScriptedPlanner, category_result, run_workflow
 
 
 def _report(result: AnalysisResult | None = None, **kwargs: Any) -> ReportData:
@@ -263,3 +263,29 @@ def test_predictive_wording_is_allowed_only_for_ml_reports(vocabulary: FactVocab
     assert check_grounding([text], vocabulary, allow_predictive=True) == []
     future = check_grounding(["Revenue will rise."], vocabulary, allow_predictive=True)
     assert [(i.kind, i.text) for i in future] == [("unsupported_claim", "will")]
+
+
+def test_a_null_key_metric_is_written_as_no_value() -> None:
+    """Regression: the facts omit null values, and the fact-only writer crashed on a key
+    metric without one (e.g. a sum over no rows), failing the whole job."""
+    result = AnalysisResult.model_validate(
+        {
+            **category_result().model_dump(),
+            "columns": [ResultColumn(name="revenue", type=LogicalType.FLOAT)],
+            "rows": [[None]],
+            "row_count": 1,
+        }
+    )
+    state = run_workflow(
+        execution_tool=FakeExecutionTool(result),
+        planner=ScriptedPlanner(
+            {"aggregations": [{"function": "sum", "column": "revenue", "alias": "revenue"}]}
+        ),
+    )
+
+    assert state.status == "succeeded"
+    assert state.report_data is not None
+    assert state.report_data.narrative is not None
+    assert state.report_data.narrative.key_points == ["Sum of revenue: no value."]
+    facts = report_facts(state.report_data)
+    assert "value" not in facts["key_metrics"][0]  # the omission the writer must tolerate

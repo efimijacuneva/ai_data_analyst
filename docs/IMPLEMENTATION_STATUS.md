@@ -374,3 +374,27 @@ Follow-ups from the read-only project audit (2026-10-06):
   profiles; actionlint clean; on the running stack the API has no `LLM_API_KEY` and the worker
   has it. The first CI run on GitHub follows the owner's push.
 
+### Shares, differences, growth and correlation (2026-10-07)
+
+- **Engine** (ADR-032): conditional aggregation (an aggregation's own `filters`, compiled to
+  `FILTER (WHERE ...)`), post-aggregation **measures** from aggregation aliases only (`ratio`,
+  `share_of_total`, `difference`, `percent_change`; `NULLIF` guards; growth relative to
+  |baseline|), and a `correlation` aggregate (Pearson over complete pairs, with an automatic
+  `<alias>_pairs` count). Validation for every rule; percentages carry `unit: "percent"`.
+- **Agent layer:** deterministic labels, a correlation strength scale, notes for null measures,
+  negative baselines, shares over known groups and thin or undefined correlations; charts plot
+  the measure; grounding allows "correlation" wording only when one was computed (causal
+  wording never); prompts router-v3, planner-v3, report-v3; four new demo questions.
+- **UI:** percentages shown with a % sign (two decimals) in the result table and key numbers.
+- **Evaluation:** 43 cases (was 33) in 19 categories; the ground truth computes the new
+  measures and correlations independently; a case may use another sample file (`sales.csv` for
+  dated growth). The former "correlation is unsupported" case now expects a computed
+  correlation; a p-value question is the new unsupported case.
+- **Found and fixed:** the fact-only summary writer crashed on a key metric with no value (the
+  facts omit nulls), which would have failed any job whose overall aggregate matched no rows,
+  including the summary fallback with a real model. Found by the new missing-baseline
+  evaluation case; regression test added.
+- Verified: 1652 backend tests (unit 1313, API 238, integration 101), 99% branch coverage, ruff
+  and mypy strict clean, `alembic check` clean; frontend 66 tests (also in the image's check
+  stage); evaluation 43/43; actionlint clean; doc links clean. Fake provider only.
+

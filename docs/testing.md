@@ -72,7 +72,18 @@ make frontend-check  # frontend only: format check, lint, typecheck, unit tests
 These run `docker compose run --rm api pytest --cov` inside the dev image. `TEST_DATABASE_URL`
 is injected by Compose.
 
-Current suite: **1560 tests** (unit 1227, API 232, integration 101), 99% branch coverage.
+Current suite: **1652 tests** (unit 1313, API 238, integration 101), 99% branch coverage.
+
+**Shares, growth and correlation** added 92 tests: the engine (`test_analysis_measures.py`:
+exact SQL and bound parameters for conditional aggregation, every measure and the correlation
+with its pair count; every validation rule; real DuckDB results for zero, missing and negative
+baselines, empty conditional aggregates, constant columns and single pairs; property-based
+comparisons with plain Python for growth, ratio, difference and correlation), the agent layer
+(`test_agent_analysis_notes.py`: labels, the strength scale, notes, key metrics, charts, and the
+narrow grounding exception end to end), the API on the sample data (Electronics share, 2024 →
+2025 growth and tenure/charges correlation recomputed from the CSVs; growth per region and an
+invalid measure through `/query`), the evaluator's ground truth, and a regression for a crash
+of the fact-only writer on a null key metric. The frontend has 66 tests (percent formatting).
 
 **Cleanup** added 7: settings validate without the LLM key, the factory and a worker refuse a
 real provider without it, the API starts without it; the API documentation is off in
@@ -315,7 +326,9 @@ Performance dataset, generated from a known linear relationship plus noise, with
 `Extracurricular Activities` values (a small group with the highest average, the trap for
 "which group is highest?") and 20 missing `Sleep Hours`.
 
-**Cases** (`backend/evals/cases.json`, schema in `evals/cases.py`): 33 cases in 15 categories.
+**Cases** (`backend/evals/cases.json`, schema in `evals/cases.py`): 43 cases in 19 categories,
+on `student_performance.csv` unless a case names another sample file (`sales.csv` for growth
+between dated periods).
 
 | Category | Cases | What is checked |
 |---|---|---|
@@ -326,13 +339,17 @@ Performance dataset, generated from a known linear relationship plus noise, with
 | relationship | 1 | the answer shows the positive trend; the summary claims no correlation or cause |
 | comparison | 2 | selected groups compared |
 | missing_values | 3 | a breakdown keeps the missing group; top-N excludes it with a note, also when the model wrote the filter; counting missing values |
-| unsupported | 3 | correlation coefficient (no such operation), forecasting, prompt injection: stable `UNSUPPORTED_REQUEST`, no number invented |
+| unsupported | 3 | a correlation p-value (no such operation), forecasting, prompt injection: stable `UNSUPPORTED_REQUEST`, no number invented |
+| share | 2 | a percentage of students (ratio of counts); each group's share of the total |
+| difference | 1 | difference between two conditional averages |
+| growth | 3 | percent change between two groups; 2024 → 2025 revenue on `sales.csv`; a baseline with no rows (no number, and a note) |
+| correlation | 2 | Pearson r with its strength label; complete pairs only (pair count checked) |
 | routing | 1 | a prediction question reaches the ML route (the evaluation has no ML engine: `ML_UNAVAILABLE`) |
 | invalid_plan | 2 | repaired with the validator's feedback; never fixed: `PLANNING_ATTEMPTS_EXHAUSTED` |
 | schema_mismatch | 2 | a plan with an SQL field, a summary with too many points: `LLM_SCHEMA_MISMATCH`, repaired |
 | malformed_json | 2 | plan (exhausted) and summary (fact-only fallback naming the cause) |
 | output_too_long | 1 | a cut-off plan: `LLM_OUTPUT_TOO_LONG`, repaired |
-| ungrounded_summary | 2 | invented number and cause rejected (fact-only); regenerated and grounded |
+| ungrounded_summary | 4 | invented number and cause rejected (fact-only); regenerated and grounded; a correlation read as a cause; a percentage the model computed itself |
 | provider_failure | 3 | refusal, timeout, a rate-limited summary (the answer still stands) |
 
 **Scoring, in three layers** (each `pass`, `fail` or `n/a`; a case passes when no layer fails):
@@ -352,7 +369,7 @@ status is 1 if any case that ran failed.
 
 **Modes.** `scripted` (default) answers with each case's `script` through the fake provider and
 the offline demo responder: free, deterministic, and able to inject failures. `configured` uses
-the provider from `LLM_PROVIDER`, ignores scripts and skips the 12 `scripted_only` cases; it
+the provider from `LLM_PROVIDER`, ignores scripts and skips the 14 `scripted_only` cases; it
 measures a real model's routing, planning and summaries against the same expectations.
 
 **Tests of the evaluator** (`tests/unit/test_evaluation.py`): the baseline passes and covers
@@ -365,7 +382,7 @@ command line.
 
 ### Known limitations of the evaluation
 
-- 33 cases on one synthetic dataset: indicative of behaviour, not a statistical measure.
+- 43 cases on two synthetic datasets: indicative of behaviour, not a statistical measure.
 - The scripted baseline proves the pipeline around the model (validation, repair, grounding,
   fallbacks, answer rules), not a model's quality; that needs `--mode configured`.
 - Plan expectations accept extra harmless operations but require the listed ones; a real model

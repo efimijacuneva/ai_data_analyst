@@ -15,6 +15,7 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.agents.analysis_notes import describe_output
 from app.services.analysis.plan import AnalysisPlan
 from app.services.analysis.results import AnalysisResult, JsonScalar, ResultColumn
 from app.services.analysis.types import NUMERIC, TEMPORAL, LogicalType
@@ -98,9 +99,12 @@ def plan_visualization(plan: AnalysisPlan, result: AnalysisResult) -> Visualizat
         return _table("No rows matched the analysis.", "empty result")
 
     if plan.is_aggregate:
-        aliases = {a.alias for a in plan.aggregations}
-        keys = [c.name for c in result.columns if c.name not in aliases]
-        measures = [a.alias for a in plan.aggregations if types.get(a.alias) in NUMERIC]
+        computed = set(plan.value_aliases)  # aggregations, correlation pair counts, measures
+        keys = [c.name for c in result.columns if c.name not in computed]
+        # Plot what the question asked for: the measures (a share, a growth rate) if the plan
+        # computes any, else the aggregations.
+        plotted = [m.alias for m in plan.measures] or [a.alias for a in plan.aggregations]
+        measures = [alias for alias in plotted if types.get(alias) in NUMERIC]
         if not keys:
             return _table(_title(plan), "single summary row (key figures)")
         if not measures:
@@ -160,10 +164,17 @@ def _table(title: str, rationale: str) -> VisualizationSpec:
 
 
 def _title(plan: AnalysisPlan) -> str:
-    measures = ", ".join(
-        f"{a.function.replace('_', ' ')} of {a.column}" if a.column else "row count"
-        for a in plan.aggregations
-    )
+    if plan.measures:
+        measures = ", ".join(describe_output(plan, m.alias) for m in plan.measures)
+    else:
+        measures = ", ".join(
+            describe_output(plan, a.alias)
+            if a.function == "correlation" or a.filters
+            else f"{a.function.replace('_', ' ')} of {a.column}"
+            if a.column
+            else "row count"
+            for a in plan.aggregations
+        )
     keys = [f"{g.column} ({g.granularity})" if g.granularity else g.column for g in plan.group_by]
     return _clip(f"{measures} by {', '.join(keys)}" if keys else measures)
 

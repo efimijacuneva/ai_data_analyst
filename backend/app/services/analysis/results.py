@@ -3,8 +3,9 @@
 import datetime as dt
 import math
 import uuid
+from collections.abc import Mapping
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -16,6 +17,9 @@ JsonScalar = str | int | float | bool | None
 class ResultColumn(BaseModel):
     name: str
     type: LogicalType = Field(description="Logical type: integer, float, string, date, ...")
+    unit: Literal["percent"] | None = Field(
+        default=None, description="'percent': the values are percentages (36.3 means 36.3%)."
+    )
 
 
 class QueryInfo(BaseModel):
@@ -62,9 +66,16 @@ def to_json_scalar(value: Any) -> JsonScalar:
     return str(value)
 
 
-def result_columns(arrow_schema: Any) -> list[ResultColumn]:
+def result_columns(arrow_schema: Any, units: Mapping[str, str] | None = None) -> list[ResultColumn]:
+    units = units or {}
     return [
-        ResultColumn(name=field.name, type=logical_type_from_arrow(str(field.type)))
+        ResultColumn.model_validate(
+            {
+                "name": field.name,
+                "type": logical_type_from_arrow(str(field.type)),
+                "unit": units.get(field.name),
+            }
+        )
         for field in arrow_schema
     ]
 

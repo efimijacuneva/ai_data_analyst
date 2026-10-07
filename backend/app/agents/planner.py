@@ -143,6 +143,11 @@ class DeterministicPlanner:
 
 # Registered demo questions for the sample datasets: the deterministic planner's
 # catalog and the offline demo responder of the fake LLM provider (demo.py).
+def _year(column: str, year: int) -> dict[str, Any]:
+    """A filter for one calendar year of a date column."""
+    return {"column": column, "op": "between", "low": f"{year}-01-01", "high": f"{year}-12-31"}
+
+
 DEMO_CATALOG: dict[str, dict[str, Any]] = {
     "total revenue by category": {
         "group_by": [{"column": "product_category"}],
@@ -188,6 +193,73 @@ DEMO_CATALOG: dict[str, dict[str, Any]] = {
     "tenure vs monthly charges": {
         "select": ["tenure_months", "monthly_charges"],
         "limit": 500,
+    },
+    # Shares, growth and correlation: computed by the engine's measures, never by a model.
+    "share of revenue by category": {
+        "group_by": [{"column": "product_category"}],
+        "aggregations": [{"function": "sum", "column": "revenue", "alias": "revenue"}],
+        "measures": [{"kind": "share_of_total", "alias": "revenue_share", "of": "revenue"}],
+        "order_by": [{"field": "revenue_share", "direction": "desc"}],
+    },
+    "percentage of revenue from electronics": {
+        "aggregations": [
+            {
+                "function": "sum",
+                "column": "revenue",
+                "alias": "electronics_revenue",
+                "filters": [{"column": "product_category", "op": "eq", "value": "Electronics"}],
+            },
+            {"function": "sum", "column": "revenue", "alias": "total_revenue"},
+        ],
+        "measures": [
+            {
+                "kind": "ratio",
+                "alias": "electronics_share",
+                "numerator": "electronics_revenue",
+                "denominator": "total_revenue",
+                "percent": True,
+            }
+        ],
+    },
+    "revenue growth from 2024 to 2025": {
+        "aggregations": [
+            {
+                "function": "sum",
+                "column": "revenue",
+                "alias": "revenue_2024",
+                "filters": [_year("order_date", 2024)],
+            },
+            {
+                "function": "sum",
+                "column": "revenue",
+                "alias": "revenue_2025",
+                "filters": [_year("order_date", 2025)],
+            },
+        ],
+        "measures": [
+            {
+                "kind": "difference",
+                "alias": "revenue_change",
+                "value": "revenue_2025",
+                "baseline": "revenue_2024",
+            },
+            {
+                "kind": "percent_change",
+                "alias": "revenue_growth",
+                "value": "revenue_2025",
+                "baseline": "revenue_2024",
+            },
+        ],
+    },
+    "correlation between tenure and monthly charges": {
+        "aggregations": [
+            {
+                "function": "correlation",
+                "column": "monthly_charges",
+                "other_column": "tenure_months",
+                "alias": "tenure_charges_correlation",
+            }
+        ],
     },
 }
 

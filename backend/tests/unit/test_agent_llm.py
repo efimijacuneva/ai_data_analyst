@@ -21,6 +21,7 @@ from app.agents.prompts import (
     PLANNER_PROMPT_VERSION,
     REPORT_PROMPT_VERSION,
     REPORT_SYSTEM_PROMPT,
+    ROUTER_PROMPT_VERSION,
     ROUTER_SYSTEM_PROMPT,
     planner_system_prompt,
 )
@@ -538,8 +539,14 @@ def test_prompts_state_the_answer_rules() -> None:
     # Readable numbers in narratives (the grounding check accepts correctly rounded values).
     for prompt in (REPORT_SYSTEM_PROMPT, ML_REPORT_SYSTEM_PROMPT):
         assert "at most two decimal places (44.12, not 44.1163)" in prompt
-    assert (PLANNER_PROMPT_VERSION, REPORT_PROMPT_VERSION, ML_REPORT_PROMPT_VERSION) == (
-        "planner-v2",
-        "report-v2",
-        "ml-report-v2",
-    )
+    # Shares, growth and correlation are computed by the engine, never by the model.
+    assert "Never calculate a number yourself" in planner_system_prompt()
+    assert '"percent_change"' in planner_system_prompt()
+    assert "never say that one column causes" in REPORT_SYSTEM_PROMPT
+    assert "the correlation between two numeric columns" in ROUTER_SYSTEM_PROMPT
+    assert (
+        ROUTER_PROMPT_VERSION,
+        PLANNER_PROMPT_VERSION,
+        REPORT_PROMPT_VERSION,
+        ML_REPORT_PROMPT_VERSION,
+    ) == ("router-v3", "planner-v3", "report-v3", "ml-report-v2")

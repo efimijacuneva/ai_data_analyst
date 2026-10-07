@@ -14,6 +14,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.agents.analysis_notes import correlation_strength, describe_output
 from app.agents.models import DatasetContext, StepRecord
 from app.agents.visualization import VisualizationSpec
 from app.services.analysis.plan import AnalysisPlan
@@ -209,17 +210,30 @@ def key_metrics(plan: AnalysisPlan, result: AnalysisResult) -> list[KeyMetric]:
     if result.row_count == 0:
         return [KeyMetric(label="Groups returned", value=0, field="row_count")]
 
-    aliases = [a.alias for a in plan.aggregations]
-    keys = [n for n in names if n not in aliases]
+    values = [alias for alias in plan.value_aliases if alias in names]
+    keys = [n for n in names if n not in values]
+    correlations = {a.alias for a in plan.aggregations if a.function == "correlation"}
     if not keys:  # overall aggregates: one row of key figures
         row = result.rows[0]
-        return [
-            KeyMetric(label=_label(plan, alias), value=row[names.index(alias)], field=alias)
-            for alias in aliases
-        ]
+        figures: list[KeyMetric] = []
+        for alias in values:
+            value = row[names.index(alias)]
+            figures.append(KeyMetric(label=_label(plan, alias), value=value, field=alias))
+            if alias in correlations:
+                figures.append(
+                    KeyMetric(
+                        label=f"Strength of the {_label(plan, alias)}"[:300],
+                        value=correlation_strength(value),
+                        field=alias,
+                    )
+                )
+        return figures
 
     metrics = [KeyMetric(label="Groups returned", value=result.row_count, field="row_count")]
-    measure = next((a for a in aliases if types[a] in NUMERIC), None)
+    # The headline value: the first measure if the plan computes one (a share, a growth
+    # rate), else the first numeric aggregation, as before.
+    candidates_first = [m.alias for m in plan.measures] or [a.alias for a in plan.aggregations]
+    measure = next((a for a in candidates_first if a in types and types[a] in NUMERIC), None)
     if measure is None:
         return metrics
     index = names.index(measure)
@@ -230,7 +244,7 @@ def key_metrics(plan: AnalysisPlan, result: AnalysisResult) -> list[KeyMetric]:
         row = pick(candidates, key=lambda r: r[index])  # type: ignore[arg-type,return-value]
         metrics.append(
             KeyMetric(
-                label=f"{label} {_label(plan, measure)}",
+                label=f"{label} {_label(plan, measure)}"[:300],
                 value=row[index],
                 field=measure,
                 group={k: row[names.index(k)] for k in keys},
@@ -240,9 +254,7 @@ def key_metrics(plan: AnalysisPlan, result: AnalysisResult) -> list[KeyMetric]:
 
 
 def _label(plan: AnalysisPlan, alias: str) -> str:
-    aggregation = next(a for a in plan.aggregations if a.alias == alias)
-    what = aggregation.column or "rows"
-    return f"{aggregation.function.replace('_', ' ')} of {what}"[:300]
+    return describe_output(plan, alias)
 
 
 # --- ML reports ----------------------------------------------------------------------------

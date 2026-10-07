@@ -6,6 +6,7 @@ Expected values are recomputed from the original CSVs with the csv module.
 
 import csv
 import logging
+import statistics
 import uuid
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -113,7 +114,7 @@ def test_total_revenue_by_category(
         ("route", "ok", "fake"), ("plan", "ok", "fake"), ("report", "ok", "fake"),
     ]  # fmt: skip
     assert all(c["usage"]["total"] > 0 and c["latency_ms"] >= 0 for c in calls)
-    assert {c["prompt_version"] for c in calls} == {"router-v2", "planner-v2", "report-v2"}
+    assert {c["prompt_version"] for c in calls} == {"router-v3", "planner-v3", "report-v3"}
 
 
 def test_monthly_revenue_trend_is_a_line_chart(
@@ -479,3 +480,122 @@ def test_top_region_is_never_the_missing_region(
     metrics = {m["label"]: m for m in body["report_data"]["key_metrics"]}
     assert metrics["Highest avg of revenue"]["group"] == {"region": best}
     assert body["report_data"]["narrative"]["grounding"] in ("passed", "not_applicable")
+
+
+# --- shares, growth and correlation (computed by the engine, recomputed here from the CSVs) -----
+
+
+def _revenue_by(sample_data_dir: Path, key: str) -> dict[str, float]:
+    totals: dict[str, float] = defaultdict(float)
+    for row in _rows(sample_data_dir / "sales.csv"):
+        totals[row[key]] += float(row["revenue"])
+    return totals
+
+
+def _columns(body: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {c["name"]: c for c in body["analysis_result"]["columns"]}
+
+
+def test_share_of_revenue_by_category(
+    api_client: TestClient, owner: dict[str, str], uploaded: Any, sample_data_dir: Path
+) -> None:
+    revenue = _revenue_by(sample_data_dir, "product_category")
+    total = sum(revenue.values())
+
+    body = ok(ask(api_client, owner, uploaded("sales.csv"), "Share of revenue by category?"))
+
+    rows = body["analysis_result"]["rows"]
+    assert {r[0]: r[2] for r in rows} == pytest.approx(
+        {k: v / total * 100 for k, v in revenue.items()}
+    )
+    assert [r[2] for r in rows] == sorted((r[2] for r in rows), reverse=True)
+    assert sum(r[2] for r in rows) == pytest.approx(100.0)
+    assert _columns(body)["revenue_share"]["unit"] == "percent"
+    assert _columns(body)["revenue"]["unit"] is None
+    spec = body["visualization_spec"]
+    assert (spec["chart_type"], spec["x"], spec["y"]) == (
+        "bar",
+        "product_category",
+        ["revenue_share"],
+    )
+    metrics = {m["label"]: m for m in body["report_data"]["key_metrics"]}
+    top = max(revenue, key=lambda k: revenue[k])
+    assert metrics["Highest share of total sum of revenue (%)"]["group"] == {
+        "product_category": top
+    }
+    assert "OVER ()" in body["report_data"]["provenance"]["sql"]  # computed by DuckDB
+
+
+def test_percentage_of_revenue_from_electronics(
+    api_client: TestClient, owner: dict[str, str], uploaded: Any, sample_data_dir: Path
+) -> None:
+    revenue = _revenue_by(sample_data_dir, "product_category")
+    expected = revenue["Electronics"] / sum(revenue.values()) * 100
+
+    body = ok(
+        ask(api_client, owner, uploaded("sales.csv"), "Percentage of revenue from Electronics")
+    )
+
+    [row] = body["analysis_result"]["rows"]
+    assert row == [
+        pytest.approx(revenue["Electronics"]),
+        pytest.approx(sum(revenue.values())),
+        pytest.approx(expected),
+    ]
+    assert _columns(body)["electronics_share"]["unit"] == "percent"
+    assert body["analysis_plan"]["aggregations"][0]["filters"] == [
+        {"column": "product_category", "op": "eq", "value": "Electronics"}
+    ]
+
+
+def test_revenue_growth_from_2024_to_2025(
+    api_client: TestClient, owner: dict[str, str], uploaded: Any, sample_data_dir: Path
+) -> None:
+    by_year: dict[str, float] = defaultdict(float)
+    for row in _rows(sample_data_dir / "sales.csv"):
+        by_year[row["order_date"][:4]] += float(row["revenue"])
+    growth = (by_year["2025"] - by_year["2024"]) / abs(by_year["2024"]) * 100
+
+    body = ok(ask(api_client, owner, uploaded("sales.csv"), "Revenue growth from 2024 to 2025"))
+
+    [row] = body["analysis_result"]["rows"]
+    values = dict(zip([c["name"] for c in body["analysis_result"]["columns"]], row, strict=True))
+    assert values["revenue_2024"] == pytest.approx(by_year["2024"])
+    assert values["revenue_2025"] == pytest.approx(by_year["2025"])
+    assert values["revenue_change"] == pytest.approx(by_year["2025"] - by_year["2024"])
+    assert values["revenue_growth"] == pytest.approx(growth)
+    assert 10 < growth < 20  # the sample data has ~15% growth by construction
+    assert _columns(body)["revenue_growth"]["unit"] == "percent"
+    assert body["visualization_spec"]["chart_type"] == "table"
+    labels = [m["label"] for m in body["report_data"]["key_metrics"]]
+    assert "change from revenue_2024 to revenue_2025 (%)" in labels
+
+
+def test_correlation_between_tenure_and_monthly_charges(
+    api_client: TestClient, owner: dict[str, str], uploaded: Any, sample_data_dir: Path
+) -> None:
+    rows = _rows(sample_data_dir / "churn.csv")
+    pairs = [
+        (float(r["tenure_months"]), float(r["monthly_charges"]))
+        for r in rows
+        if r["tenure_months"] and r["monthly_charges"]
+    ]
+    expected = statistics.correlation(*zip(*pairs, strict=True))
+
+    body = ok(
+        ask(
+            api_client,
+            owner,
+            uploaded("churn.csv"),
+            "Correlation between tenure and monthly charges",
+        )
+    )
+
+    assert body["analysis_result"]["rows"] == [[pytest.approx(expected), len(pairs)]]
+    metrics = {m["label"]: m["value"] for m in body["report_data"]["key_metrics"]}
+    strength = metrics["Strength of the correlation of monthly_charges and tenure_months"]
+    assert strength.split()[0] in {"negligible", "weak", "moderate", "strong"}
+    assert (
+        "A correlation describes how two columns move together; it is not evidence that one "
+        "changes the other."
+    ) in body["warnings"]

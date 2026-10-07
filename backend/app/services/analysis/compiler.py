@@ -21,16 +21,23 @@ from typing import Any, Literal
 
 from app.services.analysis.errors import InvalidPlanError, PlanIssue
 from app.services.analysis.plan import (
+    Aggregation,
     AnalysisPlan,
     BetweenFilter,
     BinaryExpression,
     ColumnOperand,
     ComparisonFilter,
+    DifferenceMeasure,
     Expression,
     InFilter,
+    Measure,
     NullFilter,
     NumberOperand,
+    PercentChangeMeasure,
+    RatioMeasure,
+    ShareOfTotalMeasure,
     TextFilter,
+    correlation_pairs_alias,
 )
 from app.services.analysis.types import (
     COMPARABLE,
@@ -70,7 +77,11 @@ _AGGREGATE_INPUTS: dict[str, frozenset[LogicalType] | None] = {
     "percentile": NUMERIC,
     "min": ORDERABLE,
     "max": ORDERABLE,
+    "correlation": NUMERIC,
 }
+# Measures express a share of a total: only additive aggregates make sense as the base.
+_SHARE_BASES = frozenset({"sum", "count"})
+PERCENT = "percent"
 
 
 def quote_identifier(name: str) -> str:
@@ -98,6 +109,7 @@ class CompiledQuery:
     mode: Literal["rows", "aggregate"]
     row_limit: int  # rows the caller may receive (the SQL fetches row_limit + 1)
     explicit_limit: bool  # True: truncation to row_limit is intended (top-N)
+    output_units: dict[str, str] = field(default_factory=dict)  # e.g. {"share": "percent"}
 
 
 @dataclass
@@ -123,6 +135,7 @@ class _Compiler:
         self.parameters: dict[str, Any] = {}
         self.source_columns: set[str] = set()
         self.scope = _Scope()
+        self.output_units: dict[str, str] = {}
 
     # --- entry point ----------------------------------------------------------------
 
@@ -186,6 +199,7 @@ class _Compiler:
             mode="aggregate" if self.plan.is_aggregate else "rows",
             row_limit=self.plan.limit or self.limits.max_result_rows,
             explicit_limit=self.plan.limit is not None,
+            output_units=self.output_units,
         )
 
     # --- helpers --------------------------------------------------------------------------
@@ -443,22 +457,51 @@ class _Compiler:
                 select_sql.append(f"{expr} AS {quote_identifier(name)}")
                 output_types[name] = out_type
 
+        functions: dict[str, str] = {}
         for index, aggregation in enumerate(self.plan.aggregations):
             path = f"aggregations[{index}]"
-            compiled = self._aggregate(
-                aggregation.function, aggregation.column, aggregation.percentile, path
-            )
+            compiled = self._aggregate(aggregation, path)
             if compiled is None:
                 continue
-            expr, out_type = compiled
+            expr, out_type, pairs_expr = compiled
             if add_output(aggregation.alias, f"{path}.alias"):
                 select_sql.append(f"{expr} AS {quote_identifier(aggregation.alias)}")
                 output_types[aggregation.alias] = out_type
                 aggregate_sql[aggregation.alias] = expr
+                functions[aggregation.alias] = aggregation.function
+            if pairs_expr is not None:
+                pairs = correlation_pairs_alias(aggregation.alias)
+                if add_output(pairs, f"{path}.alias"):  # a clash with another output name
+                    select_sql.append(f"{pairs_expr} AS {quote_identifier(pairs)}")
+                    output_types[pairs] = LogicalType.INTEGER
+
+        measure_names: set[str] = set()
+        for index, measure in enumerate(self.plan.measures):
+            path = f"measures[{index}]"
+            compiled_measure = self._measure(
+                measure, aggregate_sql, output_types, functions, bool(group_exprs), path
+            )
+            if compiled_measure is None:
+                continue
+            expr, unit = compiled_measure
+            if add_output(measure.alias, f"{path}.alias"):
+                select_sql.append(f"{expr} AS {quote_identifier(measure.alias)}")
+                output_types[measure.alias] = LogicalType.FLOAT
+                measure_names.add(measure.alias)
+                if unit is not None:
+                    self.output_units[measure.alias] = unit
 
         having_terms = []
         for index, condition in enumerate(self.plan.having):
             path = f"having[{index}]"
+            if condition.aggregation in measure_names:
+                self._issue(
+                    f"{path}.aggregation",
+                    "unsupported_measure_filter",
+                    f"{_show(condition.aggregation)} is a measure; 'having' filters aggregations "
+                    "only. Filter rows (or an aggregation) instead.",
+                )
+                continue
             if condition.aggregation not in aggregate_sql:
                 self._issue(
                     f"{path}.aggregation",
@@ -510,10 +553,44 @@ class _Compiler:
         return select_sql, group_sql, having_sql, order_sql, outputs
 
     def _aggregate(
-        self, function: str, column: str | None, percentile: float | None, path: str
-    ) -> tuple[str, LogicalType] | None:
+        self, aggregation: Aggregation, path: str
+    ) -> tuple[str, LogicalType, str | None] | None:
+        """(SQL, output type, pair-count SQL for a correlation) or None after issues."""
+        compiled = self._aggregate_call(aggregation, path)
+        if compiled is None:
+            return None
+        call, out_type, pairs = compiled
+        condition = self._aggregation_filter(aggregation, path)
+        if condition is None:
+            return None
+        if condition:
+            call = f"{call} FILTER (WHERE {condition})"
+            pairs = f"{pairs} FILTER (WHERE {condition})" if pairs is not None else None
+        return call, out_type, pairs
+
+    def _aggregation_filter(self, aggregation: Aggregation, path: str) -> str | None:
+        """The conjunction of the aggregation's own filters ("" if none); None after issues."""
+        conditions: list[str] = []
+        ok = True
+        for index, flt in enumerate(aggregation.filters):
+            flt_path = f"{path}.filters[{index}]"
+            resolved = self._resolve(flt.column, f"{flt_path}.column")
+            if resolved is None:
+                ok = False
+                continue
+            condition = self._condition(flt, resolved[0], resolved[1], flt_path)
+            if condition is None:
+                ok = False
+                continue
+            conditions.append(condition)
+        return " AND ".join(conditions) if ok else None
+
+    def _aggregate_call(
+        self, aggregation: Aggregation, path: str
+    ) -> tuple[str, LogicalType, str | None] | None:
+        function, column = aggregation.function, aggregation.column
         if column is None:  # count(*) (plan validation guarantees function == "count")
-            return "count(*)", LogicalType.INTEGER
+            return "count(*)", LogicalType.INTEGER, None
         resolved = self._resolve(column, f"{path}.column")
         if resolved is None:
             return None
@@ -525,24 +602,108 @@ class _Compiler:
             return None
         match function:
             case "count":
-                return f"count({column_sql})", LogicalType.INTEGER
+                return f"count({column_sql})", LogicalType.INTEGER, None
             case "count_distinct":
-                return f"count(DISTINCT {column_sql})", LogicalType.INTEGER
+                return f"count(DISTINCT {column_sql})", LogicalType.INTEGER, None
             case "sum":
-                return f"sum({column_sql})", logical_type
+                return f"sum({column_sql})", logical_type, None
             case "avg":
-                return f"avg({column_sql})", LogicalType.FLOAT
+                return f"avg({column_sql})", LogicalType.FLOAT, None
             case "stddev":
-                return f"stddev_samp({column_sql})", LogicalType.FLOAT
+                return f"stddev_samp({column_sql})", LogicalType.FLOAT, None
             case "median":
-                return f"quantile_cont({column_sql}, 0.5)", LogicalType.FLOAT
+                return f"quantile_cont({column_sql}, 0.5)", LogicalType.FLOAT, None
             case "percentile":
-                return f"quantile_cont({column_sql}, {self._param(percentile)})", LogicalType.FLOAT
+                param = self._param(aggregation.percentile)
+                return f"quantile_cont({column_sql}, {param})", LogicalType.FLOAT, None
             case "min":
-                return f"min({column_sql})", logical_type
+                return f"min({column_sql})", logical_type, None
             case "max":
-                return f"max({column_sql})", logical_type
+                return f"max({column_sql})", logical_type, None
+            case "correlation":
+                assert aggregation.other_column is not None  # noqa: S101 - plan validation
+                other = self._resolve(aggregation.other_column, f"{path}.other_column")
+                if other is None or not self._require_type(
+                    aggregation.other_column,
+                    other[1],
+                    NUMERIC,
+                    f"{path}.other_column",
+                    "'correlation'",
+                ):
+                    return None
+                # Pearson r over complete pairs; DuckDB returns NaN (-> null) when a column
+                # does not vary or there are fewer than two pairs.
+                return (
+                    f"corr({column_sql}, {other[0]})",
+                    LogicalType.FLOAT,
+                    f"regr_count({column_sql}, {other[0]})",
+                )
         raise AssertionError(f"unhandled aggregate {function}")  # pragma: no cover
+
+    def _measure(
+        self,
+        measure: Measure,
+        aggregate_sql: dict[str, str],
+        output_types: dict[str, LogicalType],
+        functions: dict[str, str],
+        grouped: bool,
+        path: str,
+    ) -> tuple[str, str | None] | None:
+        """(SQL, unit) of a post-aggregation measure, or None after issues.
+
+        Inputs are aggregation aliases only, resolved to their own SQL expressions (no
+        alias text reaches the SQL). Every division guards against zero with NULLIF.
+        """
+        if isinstance(measure, ShareOfTotalMeasure):
+            inputs = {"of": measure.of}
+        elif isinstance(measure, RatioMeasure):
+            inputs = {"numerator": measure.numerator, "denominator": measure.denominator}
+        else:
+            inputs = {"value": measure.value, "baseline": measure.baseline}
+        sql: dict[str, str] = {}
+        for field_name, alias in inputs.items():
+            if alias not in aggregate_sql:
+                self._issue(
+                    f"{path}.{field_name}",
+                    "unknown_aggregation",
+                    f"{_show(alias)} is not an aggregation alias in this plan (measures are "
+                    "computed from aggregations).",
+                )
+                continue
+            if not self._require_type(
+                alias, output_types[alias], NUMERIC, f"{path}.{field_name}", f"'{measure.kind}'"
+            ):
+                continue
+            sql[field_name] = f"CAST({aggregate_sql[alias]} AS DOUBLE)"
+        if len(sql) != len(inputs):
+            return None
+
+        if isinstance(measure, ShareOfTotalMeasure):
+            if not grouped:
+                self._issue(
+                    f"{path}.kind",
+                    "invalid_measure",
+                    "'share_of_total' needs group_by: a single row is always 100% of itself.",
+                )
+                return None
+            if functions.get(measure.of) not in _SHARE_BASES:
+                self._issue(
+                    f"{path}.of",
+                    "invalid_measure",
+                    "'share_of_total' needs a 'sum' or 'count' aggregation (a share of an "
+                    "average or a maximum is not meaningful).",
+                )
+                return None
+            base = sql["of"]
+            return f"{base} / NULLIF(sum({base}) OVER (), 0) * 100", PERCENT
+        if isinstance(measure, RatioMeasure):
+            ratio = f"{sql['numerator']} / NULLIF({sql['denominator']}, 0)"
+            return (f"{ratio} * 100", PERCENT) if measure.percent else (ratio, None)
+        if isinstance(measure, DifferenceMeasure):
+            return f"{sql['value']} - {sql['baseline']}", None
+        assert isinstance(measure, PercentChangeMeasure)  # noqa: S101 - discriminated union
+        value, baseline = sql["value"], sql["baseline"]
+        return f"({value} - {baseline}) / NULLIF(abs({baseline}), 0) * 100", PERCENT
 
 
 # --- value conversion ---------------------------------------------------------------------------

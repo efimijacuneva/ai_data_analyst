@@ -151,6 +151,8 @@ export interface Job {
 export interface ResultColumn {
   name: string;
   type: string;
+  /** "percent": the values are percentages computed by the engine (36.3 means 36.3%). */
+  unit?: "percent" | null;
 }
 
 export interface AnalysisResult {

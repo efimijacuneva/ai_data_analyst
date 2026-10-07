@@ -54,7 +54,7 @@ def ok(response: Any) -> dict[str, Any]:
     return body
 
 
-# --- sales.csv -----------------------------------------------------------------------------
+# --- sales.csv -----------------------------------------------------------------------------------
 
 
 def test_revenue_by_category(
@@ -274,7 +274,7 @@ def test_empty_result(api_client: TestClient, owner: dict[str, str], upload_samp
     assert body["rows"] == [[0, None]]
 
 
-# --- customers.csv / churn.csv --------------------------------------------------------------
+# --- customers.csv / churn.csv -------------------------------------------------------------------
 
 
 def test_customers_per_region(
@@ -371,7 +371,7 @@ def test_churn_statistics_with_missing_values(
     assert tenure_p90 == pytest.approx(p90)
 
 
-# --- versions, validation, authorization -------------------------------------------------------
+# --- versions, validation, authorization ---------------------------------------------------------
 
 
 def test_version_selection(
@@ -548,3 +548,84 @@ def test_response_is_auditable_and_logs_hold_no_values(
     )
     assert secret not in server_logs
     assert "North" not in server_logs
+
+
+# --- measures and correlation through the engine endpoint ----------------------------------------
+
+
+def test_growth_per_region_through_the_engine_endpoint(
+    api_client: TestClient, owner: dict[str, str], upload_sample: Any, sample_data_dir: Path
+) -> None:
+    sales = upload_sample("sales.csv")
+    by_region: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    for row in _csv_rows(sample_data_dir / "sales.csv"):
+        if row["region"]:
+            by_region[row["region"]][row["order_date"][:4]] += float(row["revenue"])
+
+    def year(value: int) -> dict[str, Any]:
+        return {
+            "column": "order_date",
+            "op": "between",
+            "low": f"{value}-01-01",
+            "high": f"{value}-12-31",
+        }
+
+    body = ok(
+        query(
+            api_client,
+            owner,
+            sales,
+            {
+                "filters": [{"column": "region", "op": "is_not_null"}],
+                "group_by": [{"column": "region"}],
+                "aggregations": [
+                    {
+                        "function": "sum",
+                        "column": "revenue",
+                        "alias": "r24",
+                        "filters": [year(2024)],
+                    },
+                    {
+                        "function": "sum",
+                        "column": "revenue",
+                        "alias": "r25",
+                        "filters": [year(2025)],
+                    },
+                ],
+                "measures": [
+                    {"kind": "percent_change", "alias": "growth", "value": "r25", "baseline": "r24"}
+                ],
+                "order_by": [{"field": "growth", "direction": "desc"}],
+            },
+        )
+    )
+
+    growth = {r[0]: r[3] for r in body["rows"]}
+    assert growth == pytest.approx(
+        {k: (v["2025"] - v["2024"]) / abs(v["2024"]) * 100 for k, v in by_region.items()}
+    )
+    assert [c["unit"] for c in body["columns"]] == [None, None, None, "percent"]
+    assert "FILTER (WHERE" in body["query"]["sql"]
+
+
+def test_invalid_measures_are_rejected_by_the_engine_endpoint(
+    api_client: TestClient, owner: dict[str, str], upload_sample: Any
+) -> None:
+    sales = upload_sample("sales.csv")
+
+    response = query(
+        api_client,
+        owner,
+        sales,
+        {
+            "aggregations": [{"function": "avg", "column": "revenue", "alias": "avg_revenue"}],
+            "measures": [{"kind": "share_of_total", "alias": "share", "of": "avg_revenue"}],
+        },
+    )
+
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert error["code"] == "INVALID_ANALYSIS_PLAN"
+    assert [(i["path"], i["code"]) for i in error["details"]] == [
+        ("measures[0].kind", "invalid_measure")
+    ]

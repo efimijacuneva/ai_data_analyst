@@ -35,6 +35,8 @@ MAX_EXPRESSION_DEPTH = 4
 MAX_EXPRESSION_NODES = 15
 MAX_STRING_VALUE = 1000
 MAX_COLUMN_REFERENCE = 256
+MAX_AGGREGATION_FILTERS = 5
+MAX_MEASURES = 10
 
 # Output names chosen by the plan author: conservative on purpose (they label results).
 ALIAS_PATTERN = r"^[A-Za-z_][A-Za-z0-9_]{0,63}$"
@@ -47,8 +49,9 @@ Scalar = bool | int | float | TextValue
 
 Granularity = Literal["day", "week", "month", "quarter", "year"]
 AggregateFunction = Literal[
-    "count", "count_distinct", "sum", "avg", "min", "max", "stddev", "median", "percentile"
-]
+    "count", "count_distinct", "sum", "avg", "min", "max", "stddev", "median", "percentile",
+    "correlation",
+]  # fmt: skip
 ComparisonOp = Literal["eq", "ne", "gt", "gte", "lt", "lte"]
 
 
@@ -177,6 +180,16 @@ class Aggregation(_Node):
     percentile: float | None = Field(
         default=None, gt=0, lt=1, description="Required for `percentile`, e.g. 0.9."
     )
+    other_column: ColumnName | None = Field(
+        default=None,
+        description="Required for, and only for, `correlation`: the second numeric column.",
+    )
+    filters: list[Filter] = Field(
+        default_factory=list,
+        max_length=MAX_AGGREGATION_FILTERS,
+        description="Conditional aggregation: only rows matching all of these (AND) count, "
+        "e.g. one period or one category. Applied after the plan's row filters.",
+    )
 
     @model_validator(mode="after")
     def _arguments(self) -> Self:
@@ -184,7 +197,75 @@ class Aggregation(_Node):
             raise ValueError(f"'{self.function}' requires a column")
         if (self.function == "percentile") != (self.percentile is not None):
             raise ValueError("'percentile' is required for, and only for, function 'percentile'")
+        if (self.function == "correlation") != (self.other_column is not None):
+            raise ValueError("'other_column' is required for, and only for, function 'correlation'")
+        if self.function == "correlation" and self.other_column == self.column:
+            raise ValueError("a correlation needs two different columns")
         return self
+
+
+def correlation_pairs_alias(alias: str) -> str:
+    """The output the engine adds next to a correlation: the number of complete pairs."""
+    return f"{alias}_pairs"
+
+
+# --- Measures: computed after aggregation, from aggregation aliases only ----------------------
+
+
+class _TwoInputs(_Node):
+    alias: Alias
+    value: Alias = Field(description="The compared aggregation alias (e.g. the later period).")
+    baseline: Alias = Field(
+        description="The reference aggregation alias (e.g. the earlier period)."
+    )
+
+    @model_validator(mode="after")
+    def _distinct(self) -> Self:
+        if self.value == self.baseline:
+            raise ValueError("'value' and 'baseline' must be different aggregations")
+        return self
+
+
+class DifferenceMeasure(_TwoInputs):
+    """value - baseline."""
+
+    kind: Literal["difference"]
+
+
+class PercentChangeMeasure(_TwoInputs):
+    """Growth: (value - baseline) / |baseline| * 100; null when the baseline is 0 or missing."""
+
+    kind: Literal["percent_change"]
+
+
+class RatioMeasure(_Node):
+    """numerator / denominator (* 100 with ``percent``); null when the denominator is 0."""
+
+    kind: Literal["ratio"]
+    alias: Alias
+    numerator: Alias
+    denominator: Alias
+    percent: bool = Field(default=False, description="Multiply by 100 (a percentage).")
+
+    @model_validator(mode="after")
+    def _distinct(self) -> Self:
+        if self.numerator == self.denominator:
+            raise ValueError("'numerator' and 'denominator' must be different aggregations")
+        return self
+
+
+class ShareOfTotalMeasure(_Node):
+    """Each group's share of the total over all groups, in percent (needs group_by)."""
+
+    kind: Literal["share_of_total"]
+    alias: Alias
+    of: Alias = Field(description="A `sum` or `count` aggregation alias.")
+
+
+Measure = Annotated[
+    RatioMeasure | ShareOfTotalMeasure | DifferenceMeasure | PercentChangeMeasure,
+    Field(discriminator="kind"),
+]
 
 
 class HavingCondition(_Node):
@@ -222,11 +303,17 @@ class AnalysisPlan(_Node):
     having: list[HavingCondition] = Field(default_factory=list, max_length=MAX_HAVING)
     order_by: list[OrderBy] = Field(default_factory=list, max_length=MAX_ORDER_BY)
     limit: int | None = Field(default=None, ge=1)
+    measures: list[Measure] = Field(
+        default_factory=list,
+        max_length=MAX_MEASURES,
+        description="Computed by the engine after aggregation, from aggregation aliases: "
+        "ratio, share_of_total, difference, percent_change.",
+    )
 
     @model_validator(mode="after")
     def _consistent_mode(self) -> Self:
-        if (self.group_by or self.having) and not self.aggregations:
-            raise ValueError("group_by and having require at least one aggregation")
+        if (self.group_by or self.having or self.measures) and not self.aggregations:
+            raise ValueError("group_by, having and measures require at least one aggregation")
         if self.aggregations and self.select is not None:
             raise ValueError(
                 "select applies to row queries only; aggregate queries return group keys "
@@ -239,17 +326,30 @@ class AnalysisPlan(_Node):
         return bool(self.aggregations)
 
     @property
+    def value_aliases(self) -> list[str]:
+        """Every computed (non-key) output, in result order: aggregations (each correlation
+        followed by its pair count), then measures."""
+        names: list[str] = []
+        for aggregation in self.aggregations:
+            names.append(aggregation.alias)
+            if aggregation.function == "correlation":
+                names.append(correlation_pairs_alias(aggregation.alias))
+        return names + [measure.alias for measure in self.measures]
+
+    @property
     def operation_count(self) -> int:
         """Total size of the plan, bounded by ANALYSIS_MAX_PLAN_OPERATIONS."""
         expression_nodes = sum(expression_size(d.expression)[1] for d in self.derived)
-        in_values = sum(len(f.values) for f in self.filters if isinstance(f, InFilter))
+        all_filters = [*self.filters, *(f for a in self.aggregations for f in a.filters)]
+        in_values = sum(len(f.values) for f in all_filters if isinstance(f, InFilter))
         return (
             len(self.select or [])
             + expression_nodes
-            + len(self.filters)
+            + len(all_filters)
             + in_values
             + len(self.group_by)
             + len(self.aggregations)
             + len(self.having)
             + len(self.order_by)
+            + len(self.measures)
         )

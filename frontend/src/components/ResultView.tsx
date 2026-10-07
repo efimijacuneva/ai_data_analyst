@@ -7,7 +7,7 @@ import type {
   WorkflowFailure,
   WorkflowResult,
 } from "../api/types";
-import { formatDuration, formatValue, humanize } from "../utils/format";
+import { formatCell, formatDuration, formatValue, humanize } from "../utils/format";
 import { ChartView } from "./charts/ChartView";
 import { DataTable } from "./DataTable";
 import { Notice } from "./feedback";
@@ -16,6 +16,8 @@ export function ResultView({ result }: { result: WorkflowResult }) {
   const report = result.report_data;
   const analysis = result.analysis_result;
   const ml = result.ml_result;
+  // A key metric is a value of one result column; it is shown in that column's unit.
+  const unitOf = new Map((analysis?.columns ?? []).map((column) => [column.name, column.unit]));
   return (
     <div className="stack">
       {report && (
@@ -64,7 +66,9 @@ export function ResultView({ result }: { result: WorkflowResult }) {
         <section aria-label="Key numbers" className="metrics">
           {report.key_metrics.map((metric) => (
             <div className="metric" key={`${metric.label}-${metric.field}`}>
-              <span className="metric-value">{formatValue(metric.value)}</span>
+              <span className="metric-value">
+                {formatCell(metric.value, unitOf.get(metric.field))}
+              </span>
               <span className="metric-label">{metric.label}</span>
               {metric.group && (
                 <span className="muted small">

@@ -33,7 +33,7 @@ from app.llm.providers.fake import FakeLLMProvider
 from app.services.analysis.plan import AnalysisPlan, BinaryExpression, ColumnOperand
 from evals.cases import Case, CaseFile, Expectation, NarrativeExpectation, PlanExpectation
 from evals.dataset import DATASET_ID, EVAL_USER, LocalDataset
-from evals.truth import Row, Value, expected_answer, load_rows
+from evals.truth import Row, TruthSpec, Value, expected_answer, expected_pairs, load_rows
 
 Mode = Literal["scripted", "configured"]
 LayerStatus = Literal["pass", "fail", "n/a"]
@@ -134,8 +134,14 @@ def score_analytics(expect: Expectation, state: WorkflowState, rows: Sequence[Ro
     if result is None:
         return ["no analysis result"]
     grouped = expect.result is not None and expect.result.group_by is not None
-    actual = [(_key(row[0]) if grouped else None, row[-1]) for row in result.rows]
+    names = [column.name for column in result.columns]
+    answer = _answer_column(expect.result, state.analysis_plan, names)
+    if answer is None:
+        return ["the plan computes no column for the expected answer"]
+    actual = [(_key(row[0]) if grouped else None, row[answer]) for row in result.rows]
     reasons: list[str] = []
+    if expect.result is not None and expect.result.aggregate == "correlation":
+        reasons += _pairs_reasons(expect.result, state, names, rows, grouped)
     if expect.result is not None:
         wanted = expected_answer(expect.result, rows)
         if expect.result.order is None:  # an unordered breakdown: compare as a mapping
@@ -155,6 +161,41 @@ def score_analytics(expect: Expectation, state: WorkflowState, rows: Sequence[Ro
         ):
             reasons.append(f"answer {actual} != expected {wanted}")
     return reasons + _shape_reasons(expect, actual)
+
+
+def _answer_column(
+    spec: TruthSpec | None, plan: AnalysisPlan | None, names: list[str]
+) -> int | None:
+    """Which result column holds the answer. Found through the plan, never by the alias
+    a model happened to choose: the first measure of the expected kind, the first
+    correlation, or (for plain aggregates) the last column."""
+    if spec is None or plan is None or (spec.measure is None and spec.aggregate != "correlation"):
+        return len(names) - 1 if names else None
+    if spec.measure is not None:
+        aliases = [m.alias for m in plan.measures if m.kind == spec.measure.kind]
+    else:
+        aliases = [a.alias for a in plan.aggregations if a.function == "correlation"]
+    return names.index(aliases[0]) if aliases and aliases[0] in names else None
+
+
+def _pairs_reasons(
+    spec: TruthSpec,
+    state: WorkflowState,
+    names: list[str],
+    rows: Sequence[Row],
+    grouped: bool,
+) -> list[str]:
+    """A correlation is also checked on the number of complete pairs it used."""
+    plan, result = state.analysis_plan, state.analysis_result
+    assert plan is not None  # noqa: S101 - checked by the caller
+    assert result is not None  # noqa: S101
+    alias = next(a.alias for a in plan.aggregations if a.function == "correlation")
+    column = f"{alias}_pairs"
+    if column not in names:
+        return [f"no pair count column {column!r}"]
+    actual = {(_key(row[0]) if grouped else None): row[names.index(column)] for row in result.rows}
+    wanted = {key: n for key, n in expected_pairs(spec, rows).items() if key in actual}
+    return [] if actual == wanted else [f"pairs {actual} != expected {wanted}"]
 
 
 def _slope(points: list[tuple[float, float]]) -> float:
@@ -194,6 +235,8 @@ def _shape_reasons(expect: Expectation, actual: list[tuple[Value, Any]]) -> list
 def _plan_columns(plan: AnalysisPlan) -> set[str]:
     columns = {g.column for g in plan.group_by} | {f.column for f in plan.filters}
     columns |= {a.column for a in plan.aggregations if a.column is not None}
+    columns |= {a.other_column for a in plan.aggregations if a.other_column is not None}
+    columns |= {f.column for a in plan.aggregations for f in a.filters}
     columns |= set(plan.select or [])
     columns |= {o.field for o in plan.order_by}
 
@@ -426,9 +469,16 @@ def run_suite(
     mode: Mode = "scripted",
     provider: LLMProvider | None = None,
 ) -> Report:
-    """Run every case; ``provider`` is required for ``configured`` mode."""
-    dataset = LocalDataset(dataset_path, settings)
-    rows = load_rows(dataset_path)
+    """Run every case; ``provider`` is required for ``configured`` mode. ``dataset_path`` is
+    the default dataset; a case may name another file in the same directory."""
+    loaded: dict[str, tuple[LocalDataset, list[Row]]] = {}
+
+    def dataset_for(case: Case) -> tuple[LocalDataset, list[Row]]:
+        path = dataset_path.parent / case.dataset if case.dataset else dataset_path
+        if path.name not in loaded:  # each file is ingested and profiled once
+            loaded[path.name] = (LocalDataset(path, settings), load_rows(path))
+        return loaded[path.name]
+
     results: list[CaseResult] = []
     for case in cases.cases:
         if mode == "configured" and case.scripted_only:
@@ -438,6 +488,7 @@ def run_suite(
             continue
         case_provider = scripted_provider(case) if mode == "scripted" else provider
         assert case_provider is not None  # noqa: S101 - configured mode passes a provider
+        dataset, rows = dataset_for(case)
         state = run_case(case, dataset, settings, case_provider)
         results.append(score(case, state, rows, mode))
     name = provider.name if provider is not None and mode == "configured" else "fake"

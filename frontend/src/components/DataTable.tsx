@@ -1,5 +1,5 @@
 import type { JsonScalar, ResultColumn } from "../api/types";
-import { formatValue } from "../utils/format";
+import { formatCell } from "../utils/format";
 
 interface Props {
   columns: ResultColumn[];
@@ -35,7 +35,7 @@ export function DataTable({ columns, rows, caption, maxRows = 200 }: Props) {
             <tr key={rowIndex}>
               {columns.map((column, index) => (
                 <td key={column.name} className={NUMERIC.has(column.type) ? "num" : undefined}>
-                  {formatValue(row[index])}
+                  {formatCell(row[index], column.unit)}
                 </td>
               ))}
             </tr>

@@ -45,10 +45,11 @@ optionally grouped). Filters are always combined with AND.
 | `derived` | named numeric columns: `{name, expression}`. Expression nodes: `column`, `number`, `binary` (`add`, `subtract`, `multiply`, `divide`) | ≤ 10, depth ≤ 4, ≤ 15 nodes |
 | `filters` | row filters (see below) | ≤ 20; `in` ≤ 100 values; strings ≤ 1,000 chars |
 | `group_by` | `{column, granularity?, alias?}`; granularity `day` `week` `month` `quarter` `year` (date/timestamp only) | ≤ 5 |
-| `aggregations` | `{function, column?, alias, percentile?}` | ≤ 20 |
+| `aggregations` | `{function, column?, alias, percentile?, other_column?, filters?}`; `filters` make it a **conditional aggregation** (only matching rows count); `other_column` only for `correlation` | ≤ 20; ≤ 5 filters each |
 | `having` | `{aggregation: <alias>, op, value}` (filters on aggregated values) | ≤ 10 |
 | `order_by` | `{field, direction: asc/desc, nulls: first/last}` | ≤ 5 |
 | `limit` | explicit top-N (≤ `ANALYSIS_MAX_RESULT_ROWS`) | ≥ 1 |
+| `measures` | computed after aggregation from **aggregation aliases only** (below) | ≤ 10 |
 
 **Filters**, discriminated by `op`:
 
@@ -115,6 +116,50 @@ percentiles, in one plan (the upload-time profile also has them per column).
 }
 ```
 
+### Shares, differences, growth and correlation
+
+Aggregate functions: `count`, `count_distinct`, `sum`, `avg`, `min`, `max`, `stddev`, `median`,
+`percentile`, and **`correlation`** (Pearson, over complete pairs of `column` and
+`other_column`, both numeric). Every correlation also returns **`<alias>_pairs`**, the number of
+complete pairs it used (`regr_count`).
+
+**Measures** turn aggregations into the numbers questions usually ask for. Each reads
+aggregation aliases only, so a model can never write the arithmetic itself:
+
+| `kind` | Fields | SQL (inputs cast to DOUBLE) | Unit |
+|---|---|---|---|
+| `ratio` | `numerator`, `denominator`, `percent` (default false) | `num / NULLIF(den, 0)` (× 100) | `percent` if `percent` |
+| `share_of_total` | `of` (a `sum` or `count`; needs `group_by`) | `agg / NULLIF(sum(agg) OVER (), 0) * 100` | `percent` |
+| `difference` | `value`, `baseline` | `value - baseline` | — |
+| `percent_change` | `value`, `baseline` | `(value - baseline) / NULLIF(abs(baseline), 0) * 100` | `percent` |
+
+```json
+{
+  "aggregations": [
+    {"function": "sum", "column": "revenue", "alias": "revenue_2024",
+     "filters": [{"column": "order_date", "op": "between", "low": "2024-01-01", "high": "2024-12-31"}]},
+    {"function": "sum", "column": "revenue", "alias": "revenue_2025",
+     "filters": [{"column": "order_date", "op": "between", "low": "2025-01-01", "high": "2025-12-31"}]}
+  ],
+  "measures": [
+    {"kind": "percent_change", "alias": "revenue_growth", "value": "revenue_2025", "baseline": "revenue_2024"}
+  ]
+}
+```
+
+compiles to `sum("revenue") FILTER (WHERE "order_date" BETWEEN $p1 AND $p2)` for each period and
+the growth expression above; with a `group_by` it gives growth per group. A share of one segment
+is a `ratio` of a filtered and an unfiltered aggregate (`percent: true`); shares of every group
+are `share_of_total`. Results mark percentage columns with `unit: "percent"`.
+
+Rules (each reported for repair): measures reference aggregation aliases (not columns or group
+keys, `unknown_aggregation`); inputs are numeric (`type_mismatch`); `ratio`, `difference` and
+`percent_change` take two different aliases; `share_of_total` needs `group_by` and a `sum` or
+`count` base (`invalid_measure`); `having` cannot filter a measure
+(`unsupported_measure_filter`); measure and pair-count names must not clash with other outputs
+(`duplicate_name`); measures can be sorted on. Measures and aggregation filters count toward
+`ANALYSIS_MAX_PLAN_OPERATIONS`.
+
 ### Rejected plans (examples)
 
 | Plan fragment | Result |
@@ -131,7 +176,8 @@ percentiles, in one plan (the upload-time profile also has them per column).
 Schema-aware errors list **every** problem in one response:
 `details: [{"path": "filters[0].value", "code": "invalid_value", "message": "..."}]`. Codes are
 stable: `unknown_column`, `type_mismatch`, `invalid_value`, `empty_range`, `duplicate_name`,
-`unknown_output`, `unknown_aggregation`, `limit_too_large`, `too_many_columns`, `plan_too_complex`.
+`unknown_output`, `unknown_aggregation`, `invalid_measure`, `unsupported_measure_filter`,
+`limit_too_large`, `too_many_columns`, `plan_too_complex`.
 Messages name columns and fields, **never filter values**.
 
 ## 3. Compiler (`compiler.py`): the only place SQL is written
@@ -210,6 +256,12 @@ database, bucket or object key appears.
 | Sorting | nulls go **last** in both directions by default; `nulls: "first"` overrides |
 | Grouping | nulls form their own group (the engine runs plans as written; for questions, the workflow excludes the missing group from top-N answers: [agents.md](agents.md#4-planning-repair-and-routing)) |
 | Division | division by zero yields `null` (`x / NULLIF(y, 0)`); `/` is always floating-point |
+| Conditional aggregation over no matching rows | `null` (`count` is `0`); a measure using it is `null` |
+| `ratio`, `percent_change`, `share_of_total` with a zero or missing denominator / baseline / total | `null`, never an error; the workflow adds a note naming the cause |
+| `percent_change` with a negative baseline | relative to its **absolute** value (from −10 to +5 is +150%); the workflow adds a note |
+| `share_of_total` | of the total over the groups in the result **before** `limit` (a top-3 still shows each group's share of all groups); a `having` or a filter (e.g. the workflow's missing-key filter for top-N) narrows that total |
+| `correlation` | complete pairs only; `null` when fewer than two pairs or a column does not vary (DuckDB's NaN is reported as `null`); the workflow notes fewer than 10 pairs |
+| Non-finite results (e.g. growth from a subnormal baseline overflowing) | `null` (results are JSON) |
 | Integer overflow in derived arithmetic | `422 QUERY_EXECUTION_FAILED` |
 | Coercion | none: `"5"` is not a number, `1` is not `true`, a text column holding ISO dates is not a date |
 | Text dates | only native `date`/`timestamp` columns support date grouping and date comparisons. Ingestion stores ISO dates in CSVs as native `date32` automatically |

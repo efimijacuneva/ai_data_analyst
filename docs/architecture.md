@@ -315,7 +315,7 @@ flowchart LR
             cfg[Compose config check] --> lint[Ruff lint + format check]
             lint --> types[MyPy strict]
             types --> tests["Pytest: unit, API, integration<br/>PostgreSQL + S3 emulator via Compose"]
-            tests --> alembic[alembic check] --> evals[Evaluation, 33 cases, offline]
+            tests --> alembic[alembic check] --> evals[Evaluation, 43 cases, offline]
         end
         fe["frontend job<br/>format, lint, typecheck, tests, nginx image"]
         img["images job<br/>backend runtime, MLflow"]

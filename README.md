@@ -21,7 +21,9 @@ background jobs on Celery workers, so the API answers in milliseconds however lo
 - **Datasets:** validated CSV/XLSX upload (content sniffing, size, row, column and zip-bomb
   limits), immutable versions, a typed Parquet copy and an automatic profile.
 - **Deterministic analytics:** a typed `AnalysisPlan` DSL compiled to parameterised SQL and
-  executed in a sandboxed, read-only DuckDB with time, memory and result limits.
+  executed in a sandboxed, read-only DuckDB with time, memory and result limits: filters,
+  grouping, date buckets, top-N, and shares, differences, growth between periods and
+  correlation, all computed by the engine.
 - **Natural-language questions:** a LangGraph workflow routes the question, plans (with
   bounded repair), validates, executes, picks a chart and writes a grounding-checked narrative.
 - **Machine learning:** classification and regression from a validated `MLPlan`, allowlisted
@@ -230,7 +232,7 @@ The API reloads on code changes; the worker does not (`docker compose restart wo
 | `test-unit` | tests that need no database |
 | `lint` / `format` / `typecheck` | ruff check + format check / auto-fix / mypy strict |
 | `frontend-check` | frontend format check, lint, typecheck and unit tests (in Docker) |
-| `eval` | evaluation of the analytics/LLM workflow: 33 cases, three scored layers, offline |
+| `eval` | evaluation of the analytics/LLM workflow: 43 cases, three scored layers, offline |
 | `check` | lint + typecheck + test + frontend-check + eval |
 | `migrate` / `revision` | apply migrations / create one |
 

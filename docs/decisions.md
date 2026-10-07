@@ -833,3 +833,32 @@ whole stack and mixes persistence failures into answer quality).
 around the model, not a model's quality, until it is run with `--mode configured`. The dataset is
 synthetic, so values are known by construction; ML training is outside the evaluation (routing
 to ML is covered).
+
+---
+
+## ADR-032: Shares, growth and correlation as plan measures computed by the engine
+**Status:** Accepted · implemented
+
+*Context:* questions about shares ("what percentage of revenue is Electronics?"), differences
+and growth between periods, and correlation could not be answered: the plan language had no
+post-aggregation arithmetic, and the narrative may not compute numbers. Letting the model do the
+arithmetic would break the core rule (the LLM plans, code computes).
+
+*Decision:* two general building blocks instead of special cases: **conditional aggregation**
+(an aggregation's own `filters`, compiled to `FILTER (WHERE ...)`) and **measures** computed after
+aggregation from aggregation aliases only (`ratio`, `share_of_total`, `difference`,
+`percent_change`); plus a **`correlation`** aggregate (Pearson, complete pairs) that always
+reports its pair count. All of it compiles to parameterised DuckDB SQL with `NULLIF` guards.
+Growth is relative to |baseline|; shares in a top-N are of the groups with a known key (the
+missing-key rule); results mark percentages with `unit: "percent"`. Deterministic notes explain
+null measures, negative baselines and weak correlations; correlation wording is allowed in a
+narrative only when a correlation was computed, causal wording never.
+
+*Alternatives:* free-form arithmetic expressions over aggregates (larger attack and validation
+surface for little gain); window-function `LAG` for period-over-period trends (deferred: two
+named periods cover the asked questions); letting the narrative compute shares (rejected:
+ungroundable); Spearman or significance tests (out of scope; reported as unsupported).
+
+*Consequences:* the same questions work through `POST /query` and the workflow; old plans and
+stored results stay valid (all new fields are optional). The planner prompt grows by a few
+hundred tokens. Period-over-period trends (`LAG`) remain a follow-up.

@@ -86,7 +86,7 @@ class LocalDataset:
         table = self.table.select(list(query.source_columns))
         raw = execute(query, table, execution_limits(self._settings))
         return AnalysisResult(
-            columns=result_columns(raw.table.schema),
+            columns=result_columns(raw.table.schema, query.output_units),
             rows=result_rows(raw.table),
             row_count=raw.table.num_rows,
             truncated=raw.truncated,
