@@ -564,7 +564,7 @@ def test_revenue_growth_from_2024_to_2025(
     assert values["revenue_2025"] == pytest.approx(by_year["2025"])
     assert values["revenue_change"] == pytest.approx(by_year["2025"] - by_year["2024"])
     assert values["revenue_growth"] == pytest.approx(growth)
-    assert 10 < growth < 20  # the sample data has ~15% growth by construction
+    assert 10 < growth < 20  # the sample data: 293,299.19 -> 328,910.51, i.e. 12.14%
     assert _columns(body)["revenue_growth"]["unit"] == "percent"
     assert body["visualization_spec"]["chart_type"] == "table"
     labels = [m["label"] for m in body["report_data"]["key_metrics"]]

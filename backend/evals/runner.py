@@ -8,15 +8,17 @@ language model is chosen by the caller:
   ``script`` (and the demo responder writes narratives), so the run is free, deterministic
   and exercises failure handling that a real model cannot be asked to produce;
 * ``configured``: the provider from the environment (LLM_PROVIDER, ...). Scripts are
-  ignored and ``scripted_only`` cases are skipped. This spends provider credits.
+  ignored and ``scripted_only`` cases are skipped. This spends provider credits;
+  ``run_paced`` runs it paced, within a token budget, and resumable (pacing.py, store.py).
 
 Scoring never asks a model for an opinion: every check is deterministic.
 """
 
+import datetime as dt
 import json
 import math
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from itertools import pairwise
 from pathlib import Path
@@ -27,16 +29,17 @@ from app.agents.nodes import WorkflowContext
 from app.agents.state import WorkflowState
 from app.agents.workflow import AnalysisWorkflow, build_agent_components
 from app.core.config import Settings
-from app.llm.base import LLMProvider, LLMResponse
+from app.llm.base import LLMProvider, LLMResponse, LLMTask
 from app.llm.errors import LLMRateLimitError, LLMTimeoutError, LLMUnavailableError
 from app.llm.providers.fake import FakeLLMProvider
 from app.services.analysis.plan import AnalysisPlan, BinaryExpression, ColumnOperand
 from evals.cases import Case, CaseFile, Expectation, NarrativeExpectation, PlanExpectation
 from evals.dataset import DATASET_ID, EVAL_USER, LocalDataset
+from evals.pacing import DEFAULT_CALL_TOKENS, PacedProvider, Pacer
+from evals.store import CaseRecord, LayerStatus, RunStore
 from evals.truth import Row, TruthSpec, Value, expected_answer, expected_pairs, load_rows
 
 Mode = Literal["scripted", "configured"]
-LayerStatus = Literal["pass", "fail", "n/a"]
 LAYERS = ("analytics", "plan", "narrative")
 _REL_TOLERANCE = 1e-9
 _DEFAULT_ROUTE = {"intent": "analysis", "reason": "Evaluation case."}
@@ -258,7 +261,12 @@ def _score_plan_shape(expected: PlanExpectation, plan: AnalysisPlan | None) -> l
     reasons: list[str] = []
     if expected.aggregations is not None:
         have = {(a.function, a.column) for a in plan.aggregations}
-        missing = [a for a in expected.aggregations if tuple(a) not in have]
+        # A correlation is symmetric: it matches whichever of its two columns is expected
+        # (the other one is required by ``relevant_columns`` and checked by the analytics layer).
+        matches = have | {
+            (a.function, a.other_column) for a in plan.aggregations if a.function == "correlation"
+        }
+        missing = [a for a in expected.aggregations if tuple(a) not in matches]
         if missing:
             reasons.append(f"aggregations {sorted(have, key=str)} lack {missing}")
     if expected.group_by is not None and [g.column for g in plan.group_by] != expected.group_by:
@@ -471,14 +479,7 @@ def run_suite(
 ) -> Report:
     """Run every case; ``provider`` is required for ``configured`` mode. ``dataset_path`` is
     the default dataset; a case may name another file in the same directory."""
-    loaded: dict[str, tuple[LocalDataset, list[Row]]] = {}
-
-    def dataset_for(case: Case) -> tuple[LocalDataset, list[Row]]:
-        path = dataset_path.parent / case.dataset if case.dataset else dataset_path
-        if path.name not in loaded:  # each file is ingested and profiled once
-            loaded[path.name] = (LocalDataset(path, settings), load_rows(path))
-        return loaded[path.name]
-
+    dataset_for = _Datasets(dataset_path, settings)
     results: list[CaseResult] = []
     for case in cases.cases:
         if mode == "configured" and case.scripted_only:
@@ -496,5 +497,260 @@ def run_suite(
     return Report(mode=mode, provider=name, model=model, dataset=dataset_path.name, results=results)
 
 
+class _Datasets:
+    """The default sample file or the one a case names (same directory), each ingested and
+    profiled once per run."""
+
+    def __init__(self, default: Path, settings: Settings) -> None:
+        self._default = default
+        self._settings = settings
+        self._loaded: dict[str, tuple[LocalDataset, list[Row]]] = {}
+
+    def __call__(self, case: Case) -> tuple[LocalDataset, list[Row]]:
+        path = self._default.parent / case.dataset if case.dataset else self._default
+        if path.name not in self._loaded:
+            self._loaded[path.name] = (LocalDataset(path, self._settings), load_rows(path))
+        return self._loaded[path.name]
+
+
+def dataset_files(cases: CaseFile, dataset_path: Path) -> list[Path]:
+    """Every sample file the case file uses (``dataset_path`` is the default one)."""
+    named = {case.dataset for case in cases.cases if case.dataset}
+    return [dataset_path, *(dataset_path.parent / name for name in sorted(named))]
+
+
 def write_json(report: Report, path: Path) -> None:
     path.write_text(json.dumps(report.to_dict(), indent=2, default=str), encoding="utf-8")
+
+
+def select_cases(
+    cases: CaseFile, *, ids: Sequence[str] = (), categories: Sequence[str] = ()
+) -> CaseFile:
+    """The cases with the given ids, or in the given categories (all cases if neither)."""
+    unknown = sorted(set(ids) - {case.id for case in cases.cases})
+    if unknown:
+        raise ValueError(f"unknown case ids: {unknown}")
+    chosen = [
+        case
+        for case in cases.cases
+        if (not ids or case.id in ids) and (not categories or case.category in categories)
+    ]
+    if not chosen:
+        raise ValueError("no case matches the selection")
+    return CaseFile(dataset=cases.dataset, cases=chosen)
+
+
+# --- paced real-model runs -----------------------------------------------------------------------
+
+# A call that failed for a reason outside the model's answer (quota, network, credentials,
+# the evaluation's own budget). Such a case says nothing about the model: it is not scored or
+# stored, and the run stops. A refusal is the model's answer and is scored.
+INTERRUPTING_CODES = frozenset(
+    {
+        "LLM_NOT_CONFIGURED",
+        "LLM_AUTHENTICATION_FAILED",
+        "LLM_TIMEOUT",
+        "LLM_RATE_LIMITED",
+        "LLM_UNAVAILABLE",
+        "LLM_REQUEST_FAILED",
+        "LLM_USAGE_LIMIT_EXCEEDED",
+        "LLM_USAGE_UNAVAILABLE",
+    }
+)
+# ... of which these may pass: the case runs once more after a pause.
+TRANSIENT_CODES = frozenset({"LLM_RATE_LIMITED", "LLM_TIMEOUT", "LLM_UNAVAILABLE"})
+# Calls a repair repeats once: a second plan, a regenerated summary.
+_REPAIRABLE: frozenset[LLMTask] = frozenset({"plan", "ml_plan", "report"})
+
+
+def interruption(state: WorkflowState) -> str | None:
+    return next((c.error_code for c in state.llm_calls if c.error_code in INTERRUPTING_CODES), None)
+
+
+def expected_calls(case: Case) -> list[LLMTask]:
+    """The calls a case normally makes, by the path its expectation describes."""
+    if case.expect.intent == "unsupported":
+        return ["route"]
+    if case.expect.intent == "ml":
+        return ["route", "ml_plan"]
+    if case.expect.status == "succeeded":
+        return ["route", "plan", "report"]
+    return ["route", "plan"]
+
+
+def most_calls(case: Case) -> list[LLMTask]:
+    """With every repair: a second plan and a regenerated summary."""
+    calls = expected_calls(case)
+    return calls + [task for task in calls if task in _REPAIRABLE]
+
+
+def case_record(case: Case, result: CaseResult, state: WorkflowState) -> CaseRecord:
+    return CaseRecord(
+        id=case.id,
+        category=case.category,
+        question=case.question,
+        passed=result.passed,
+        layers=result.layers,
+        reasons=result.reasons,
+        status=state.status,
+        code=state.fatal_error.code if state.fatal_error is not None else None,
+        intent=state.intent,
+        planning_attempts=state.planning_attempts,
+        narrative=state.report_data.narrative if state.report_data is not None else None,
+        calls=list(state.llm_calls),
+        finished_at=dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+    )
+
+
+def record_result(record: CaseRecord) -> CaseResult:
+    return CaseResult(
+        id=record.id,
+        category=record.category,
+        question=record.question,
+        layers=dict(record.layers),
+        reasons=list(record.reasons),
+    )
+
+
+@dataclass
+class PacedOutcome:
+    report: Report  # the selected cases finished so far (earlier invocations too) + skipped
+    ran: int  # cases finished by this invocation
+    pending: list[str]  # selected cases still to run
+    stop_reason: str | None  # why this invocation stopped before the end, if it did
+    tokens: int  # spent by this invocation's finished cases
+
+
+def _silent(message: str) -> None:
+    """Progress messages are dropped unless the caller passes a log."""
+
+
+def run_paced(
+    cases: CaseFile,
+    dataset_path: Path,
+    settings: Settings,
+    provider: LLMProvider,
+    store: RunStore,
+    *,
+    pacer: Pacer | None = None,
+    max_cases: int | None = None,
+    log: Callable[[str], None] = _silent,
+) -> PacedOutcome:
+    """A configured run that stores every finished case and skips those already stored, so
+    the same command resumes it. With a ``pacer`` (every real provider) each call is spaced
+    and charged to the daily budget, a case starts only if its worst case fits what is left
+    today, and a case cut short by a transient provider failure runs once more after a pause.
+    A case interrupted for good is not scored; the run stops there."""
+    dataset_for = _Datasets(dataset_path, settings)
+    llm: LLMProvider = PacedProvider(provider, pacer) if pacer is not None else provider
+    done = store.completed()
+    todo = [case for case in cases.cases if not case.scripted_only and case.id not in done]
+    ran = tokens = 0
+    stop_reason: str | None = None
+    for position, case in enumerate(todo, start=1):
+        if max_cases is not None and ran >= max_cases:
+            break
+        if pacer is not None and not pacer.can_start_case():
+            stop_reason = (
+                f"daily token budget: {pacer.remaining_today():,} tokens left today, and a "
+                f"case may need up to {pacer.limits.case_reserve:,}"
+            )
+            break
+        log(f"[{position}/{len(todo)}] {case.id}")
+        dataset, rows = dataset_for(case)
+        state = run_case(case, dataset, settings, llm)
+        code = interruption(state)
+        if code in TRANSIENT_CODES and pacer is not None:
+            log(f"  {code}")
+            pacer.cool_down()
+            state = run_case(case, dataset, settings, llm)
+            code = interruption(state)
+        if code is not None:
+            stop_reason = f"{case.id} was interrupted ({code}), so it was not scored"
+            break
+        record = case_record(case, score(case, state, rows, "configured"), state)
+        store.append(record)
+        done[case.id] = record
+        ran += 1
+        tokens += record.tokens
+        log(f"  {'PASS' if record.passed else 'FAIL'}, {record.tokens:,} tokens")
+    results = [
+        CaseResult(id=case.id, category=case.category, question=case.question, skipped=True)
+        if case.scripted_only
+        else record_result(done[case.id])
+        for case in cases.cases
+        if case.scripted_only or case.id in done
+    ]
+    pending = [case.id for case in cases.cases if not case.scripted_only and case.id not in done]
+    report = Report(
+        mode="configured",
+        provider=provider.name,
+        model=provider.model,
+        dataset=dataset_path.name,
+        results=results,
+    )
+    return PacedOutcome(report, ran, pending, stop_reason, tokens)
+
+
+def dry_run(
+    cases: CaseFile,
+    store: RunStore,
+    *,
+    pacer: Pacer | None,
+    max_cases: int | None = None,
+) -> str:
+    """What ``run_paced`` would do, without calling a model or writing anything."""
+    done = store.completed()
+    todo = [case for case in cases.cases if not case.scripted_only and case.id not in done]
+    if max_cases is not None:
+        todo = todo[:max_cases]
+
+    def tokens(tasks: list[LLMTask]) -> int:
+        return sum(
+            pacer.estimate(t) if pacer is not None else DEFAULT_CALL_TOKENS[t] for t in tasks
+        )
+
+    width = max([len(case.id) for case in todo] + [4])
+    lines = [
+        "Dry run: no model is called and nothing is written.",
+        f"Run directory: {store.directory} "
+        f"({'resuming' if store.manifest_path.exists() else 'new'})",
+        f"Selected {len(cases.cases)} case(s): {len(done)} already finished, "
+        f"{sum(c.scripted_only for c in cases.cases)} offline-only (skipped), "
+        f"{len(todo)} to run now.",
+        "",
+        f"{'CASE':<{width}}  CALLS (expected / at most)  TOKENS (expected / at most)",
+    ]
+    lines += [
+        f"{case.id:<{width}}  {len(expected_calls(case)):>8} / {len(most_calls(case)):<15}  "
+        f"{tokens(expected_calls(case)):>8,} / {tokens(most_calls(case)):,}"
+        for case in todo
+    ]
+    expected = sum(tokens(expected_calls(case)) for case in todo)
+    most = sum(tokens(most_calls(case)) for case in todo)
+    calls = sum(len(expected_calls(case)) for case in todo)
+    lines += [
+        "",
+        f"Expected: {calls} calls, about {expected:,} tokens "
+        f"(at most {sum(len(most_calls(c)) for c in todo)} calls, {most:,} tokens).",
+    ]
+    if pacer is None:
+        lines.append("The fake provider is not paced and has no budget (it costs nothing).")
+        return "\n".join(lines)
+    limits = pacer.limits
+    left = pacer.remaining_today()
+    fit = 0
+    for case in todo:
+        if left < limits.case_reserve:
+            break
+        left -= tokens(expected_calls(case))
+        fit += 1
+    lines += [
+        f"Budget: {limits.daily_tokens:,} tokens per UTC day; used today "
+        f"{pacer.used_today().tokens:,}; left {pacer.remaining_today():,}; a case starts only "
+        f"with {limits.case_reserve:,} left.",
+        f"Pacing: at most {limits.requests_per_minute} requests and "
+        f"{limits.tokens_per_minute:,} tokens per minute.",
+        f"About {fit} of the {len(todo)} case(s) fit in today's budget.",
+    ]
+    return "\n".join(lines)

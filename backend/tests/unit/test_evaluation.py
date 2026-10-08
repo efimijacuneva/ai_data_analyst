@@ -119,6 +119,65 @@ def test_a_wrong_plan_fails_the_plan_layer(dataset: LocalDataset, settings: Sett
     assert any("('Sleep Hours', 'gt') missing" in r for r in result.reasons)
 
 
+def _correlation_case(column: str, other_column: str) -> Case:
+    """The correlation case, with the model's plan correlating these two columns."""
+    case = _case("correlation-coefficient")
+    script = json.loads(json.dumps(case.script))
+    aggregation = script["plan"][0]["plan"]["aggregations"][0]
+    aggregation["column"], aggregation["other_column"] = column, other_column
+    return case.model_copy(update={"script": script})
+
+
+@pytest.mark.parametrize(
+    ("column", "other_column"),
+    [
+        pytest.param("Performance Index", "Hours Studied", id="expected order"),
+        # The real-model smoke run: a valid plan once failed the plan layer for this order.
+        pytest.param("Hours Studied", "Performance Index", id="reversed order"),
+    ],
+)
+def test_a_correlation_matches_its_columns_in_either_order(
+    column: str, other_column: str, dataset: LocalDataset, settings: Settings
+) -> None:
+    result = _run(_correlation_case(column, other_column), dataset, settings)
+
+    assert result.layers == {"analytics": "pass", "plan": "pass", "narrative": "pass"}
+    assert result.passed, result.reasons
+
+
+@pytest.mark.parametrize(
+    ("column", "other_column", "reason"),
+    [
+        pytest.param(
+            "Performance Index",
+            "Previous Scores",
+            "plan: columns not used: ['Hours Studied']",
+            id="expected column first",
+        ),
+        pytest.param(
+            "Previous Scores",
+            "Performance Index",
+            "plan: columns not used: ['Hours Studied']",
+            id="expected column second",
+        ),
+        pytest.param(
+            "Hours Studied",
+            "Previous Scores",
+            "lack [('correlation', 'Performance Index')]",
+            id="expected column absent",
+        ),
+    ],
+)
+def test_a_correlation_with_a_wrong_column_still_fails(
+    column: str, other_column: str, reason: str, dataset: LocalDataset, settings: Settings
+) -> None:
+    result = _run(_correlation_case(column, other_column), dataset, settings)
+
+    assert result.layers["plan"] == "fail"
+    assert result.layers["analytics"] == "fail"  # a different r than the ground truth
+    assert any(reason in r for r in result.reasons), result.reasons
+
+
 def test_a_summary_with_an_untraceable_number_fails_the_narrative_layer(
     dataset: LocalDataset, settings: Settings
 ) -> None:

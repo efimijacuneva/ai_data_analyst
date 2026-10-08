@@ -398,3 +398,26 @@ Follow-ups from the read-only project audit (2026-10-06):
   and mypy strict clean, `alembic check` clean; frontend 66 tests (also in the image's check
   stage); evaluation 43/43; actionlint clean; doc links clean. Fake provider only.
 
+### Paced real-model evaluation (2026-10-08)
+
+- **Why:** a free API tier (Groq: about 8,000 tokens per minute, 200,000 per day) cannot take
+  the 29 real-model cases back to back (about 81 calls, ~240,000 tokens), and the configured run
+  kept nothing until the end, counted rate limits as model failures and reported no tokens.
+- **Pacing and budget** (`backend/evals/pacing.py`): every call waits for a request gap (20 per
+  minute) and for room in a 60 s token window (7,000), and is refused before it is sent if it
+  would pass the daily budget (150,000 tokens per UTC day); a case starts only with 20,000 left.
+  Tokens are recorded after every call in a ledger shared by every run (`eval-runs/usage.json`).
+- **Resumable runs** (`backend/evals/store.py`): one line per finished case in
+  `eval-runs/<run>/results.jsonl` (scores, calls, tokens, latency, the final summary; no prompt),
+  a manifest that refuses a different model, prompts, cases, data or settings. A case cut short
+  by the provider or the budget is not scored; transient failures run once more after a pause.
+- **Command line:** `--mode configured` requires `--run-dir`; new `--only`, `--category`,
+  `--max-cases`, `--rpm`, `--tpm-budget`, `--daily-token-budget`, `--case-reserve`, `--dry-run`.
+  The offline run is unchanged. `python -m evals.compare <run-dir>` compares a run with the
+  offline baseline by category and layer, with tokens and latency per task.
+- `eval-runs/` ignored by git and by the backend image build. The sample-data README and a test
+  comment now give the real 2024 → 2025 revenue growth, 12.14% (they said ~15%).
+- Verified offline only (no real model called): 1688 backend tests (unit 1349, API 238,
+  integration 101), 99% branch coverage, ruff and mypy strict clean, `alembic check` clean,
+  evaluation 43/43; doc links clean. The first real-model run is the owner's next step.
+

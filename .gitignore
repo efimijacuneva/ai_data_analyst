@@ -46,6 +46,8 @@ mlartifacts/
 *.duckdb
 *.duckdb.wal
 tmp/
+# Real-model evaluation runs (backend/eval-runs/: model summaries, token ledger)
+eval-runs/
 
 # ---------------------------------------------------------------------------
 # Frontend
