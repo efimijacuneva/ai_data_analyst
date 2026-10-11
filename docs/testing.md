@@ -72,7 +72,27 @@ make frontend-check  # frontend only: format check, lint, typecheck, unit tests
 These run `docker compose run --rm api pytest --cov` inside the dev image. `TEST_DATABASE_URL`
 is injected by Compose.
 
-Current suite: **1688 tests** (unit 1349, API 238, integration 101), 99% branch coverage.
+Current suite: **1721 tests** (unit 1382, API 238, integration 101), 99% branch coverage.
+
+**Findings of the real-model run** added 13 tests: a conditional count matches a count over
+filtered rows (both real-model patterns), a different rule or a per-group conditional count still
+fails (`test_evaluation.py`, 4); records keep the plan that ran, its SQL without values, an ML
+plan, and rejected planning attempts as paths and rule codes only, with invented keys replaced
+and no answer text (`test_evaluation_paced.py`, 9). The property test that groups by a hostile
+column no longer names its count `n`, which a column named `N` legitimately collides with
+(output names are case-insensitive).
+
+**Requests too large for the provider's tier** added 7 tests (`test_evaluation_paced.py`): only
+an HTTP 413 counts as too large; such a case is stored unscored and the run goes on, and resuming
+skips it; records written before the `outcome` field still load; the comparison lists such cases
+apart while their calls count in the usage.
+
+**Groq JSON refusals and the correlation check** added 13 tests: an answer the service rejected
+as invalid JSON is a repairable malformed answer, and a rejected request keeps only its status
+and an identifier-like error code (`test_llm_providers.py`, 6); the evaluation names a failed
+call's cause and repairs and scores such an answer (`test_evaluation_paced.py`, 2); a
+correlation's two columns match in either order, and a wrong column still fails
+(`test_evaluation.py`, 5).
 
 **Paced real-model evaluation** added 36 tests (`test_evaluation_paced.py`, the fake provider
 and a fake clock: nothing waits and no model is called): pacing, the daily budget, the ledger,
@@ -257,11 +277,14 @@ none needing MLflow infrastructure:
 
 LLM integration (suite then 809 tests, 98.6%) added 231:
 
-- `test_llm_providers.py` (37): Anthropic and OpenAI-compatible providers through the real SDKs
+- `test_llm_providers.py` (43): Anthropic and OpenAI-compatible providers through the real SDKs
   over a mock transport: request shape (system prompt caching, `output_config`/`response_format`,
   no tools, no sampling parameters for Anthropic), configurable base URL, usage metadata, stop
   reasons, timeout, connection failure, 401/403/429/5xx/529/4xx mapping, **no key or upstream
-  text in errors or logs**, bounded SDK retries (transient retried, auth not), malformed answers.
+  text in errors or logs**, bounded SDK retries (transient retried, auth not), malformed answers;
+  an answer the service rejected as invalid JSON (Groq `json_validate_failed`) is a repairable
+  `LLM_MALFORMED_OUTPUT` and the rejected text is never read; a rejected request keeps only its
+  HTTP status and an identifier-like error code.
 - `test_llm_core.py` (52): configuration (fake needs no key; missing model/key/base URL,
   temperature with Anthropic, bounds; key never echoed), factory selection, fake provider,
   structured output (valid plan, missing field, invalid enum, wrong type, unknown field,
@@ -364,7 +387,7 @@ between dated periods).
 | Layer | Deterministic check |
 |---|---|
 | analytics | the engine's rows equal the **ground truth** computed from the CSV in plain Python (`evals/truth.py`, no shared code with the engine) with the documented semantics (missing values ignored by aggregates, missing group excluded from top-N); ordered where the question implies an order; `increasing_trend` (least-squares slope) or strict monotonicity for relationship questions |
-| plan | status and stable failure code, intent, planning attempts, required aggregations, group keys, filters (column + operator), limit, relevant columns; warnings; per LLM task, the error code of each call (scripted runs) |
+| plan | status and stable failure code, intent, planning attempts, required aggregations, group keys, filters (column + operator; in a plan without groups, a filter inside a `count` aggregation counts too: a conditional count is the same answer), limit, relevant columns; warnings; per LLM task, the error code of each call (scripted runs) |
 | narrative | source (`llm` / `fact_only`) and grounding status; every number in the text traceable to the ground truth or its context (counts, keys, plan values, warnings) within its written precision; required mentions; forbidden phrases (e.g. "correlat", "because"); the rejected issue codes and kinds |
 
 No layer asks a model for a judgement.
@@ -423,7 +446,16 @@ paced and has no budget.
 answer (rate limit, timeout, provider unavailable, credentials, a rejected request, the budget)
 says nothing about the model, so it is neither scored nor stored. After a rate limit, timeout
 or unavailability the case runs once more after a 65 s pause; otherwise, or if that fails too,
-the run stops. A refusal is the model's answer and is scored.
+the run stops. A refusal is the model's answer and is scored, and so is an answer the service
+rejected as invalid JSON (Groq's `json_validate_failed`, mapped to `LLM_MALFORMED_OUTPUT` and
+repaired by the workflow). The progress output names every failed call's code, with the
+provider's HTTP status and short error code when it gave them.
+
+**Too large for the provider's tier.** A request the provider refuses as larger than it accepts
+(HTTP 413; on Groq's free tier, larger than the whole 8,000-token per-minute limit) cannot pass
+by waiting. The case is stored as **not scored** (`outcome: too_large`, no layers), shown as
+`SKIP` with the reason, listed apart in the comparison, and skipped when the run resumes; the
+run goes on with the next case. Its calls still count in the usage figures.
 
 **Resume.** Each finished case is appended to `<run-dir>/results.jsonl` and flushed to disk
 before the next one starts; the same command skips finished cases. A line cut off by a crash is
@@ -431,7 +463,14 @@ ignored and its case runs again. `manifest.json` records the provider, model, pr
 the hashes of the case file and of the sample data, and the settings that change answers; a run
 directory made differently is refused (exit status 4) rather than mixed. A record holds the
 scores, each call's task, status, tokens and latency, and the final summary with any rejected
-fragments; never a prompt. Exit status of a configured run: 0 every selected case finished and
+fragments; never a prompt. For diagnosis it also holds the plan that ran (once validated) and
+its SQL, whose values are bound parameters and not stored, and every rejected planning attempt
+as `{attempt, stage, path, code}` (`evals/diagnostics.py`): `stage` says whether the model's
+answer had the wrong structure (`answer`) or a well-formed plan broke the dataset's rules
+(`validation`); the path keeps only schema field names and list positions (a key the model
+invented becomes `*`), and no message or text of a rejected answer is stored. The score's
+reasons still describe the last plan the workflow held, as in offline runs. Exit status of a
+configured run: 0 every selected case finished and
 passed, 1 a case failed, 3 stopped early or cases left (run the same command again), 4 the run
 directory cannot be used.
 
@@ -472,3 +511,8 @@ line and the comparison report.
 - The token ledger sees only the evaluation's own calls. The web app with the same key draws on
   the same provider quota (do not use it during a run), and a provider's daily window need not
   be the UTC day: the budget leaves headroom for both.
+- On Groq's free tier a planning request is about 7,300 tokens, close to its 8,000-token
+  per-request ceiling: a second planning attempt (with the rejected plan and its issues) can
+  exceed it. Such cases are not scored, so the free tier measures repairs only partly; a paid
+  tier or a shorter planner prompt lifts this. The application on that tier fails such a
+  question with `LLM_REQUEST_FAILED` (logged as `llm_request_rejected: HTTP 413`).

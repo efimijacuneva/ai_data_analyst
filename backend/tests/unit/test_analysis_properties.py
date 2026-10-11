@@ -144,9 +144,10 @@ def test_grouping_by_hostile_column_matches_a_counter(
 ) -> None:
     [name] = normalize_column_names([raw_name])
     table = pa.table({name: pa.array(values, pa.string())})
+    alias = "n" if name.casefold() != "n" else "row_count"  # output names are case-insensitive
 
     query, rows = _run(
-        {"group_by": [{"column": name}], "aggregations": [{"function": "count", "alias": "n"}]},
+        {"group_by": [{"column": name}], "aggregations": [{"function": "count", "alias": alias}]},
         table,
     )
 

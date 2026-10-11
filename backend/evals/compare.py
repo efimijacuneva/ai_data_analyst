@@ -88,7 +88,16 @@ def compare(run_dir: Path, cases_path: Path, dataset_path: Path) -> dict[str, An
         raise ValueError(f"{run_dir} is not a run directory (no manifest.json)")
     records = store.completed()
     loaded = load_cases(cases_path)
-    compared = [case for case in loaded.cases if case.id in records]
+    compared = [
+        case for case in loaded.cases if case.id in records and records[case.id].outcome == "scored"
+    ]
+    # Finished but not scored (a request too large for the provider's tier): their calls
+    # still count in the usage figures, which describe what the run spent.
+    too_large = [
+        records[case.id]
+        for case in loaded.cases
+        if case.id in records and records[case.id].outcome == "too_large"
+    ]
     if not compared:
         raise ValueError(f"{run_dir} has no finished case to compare yet")
     baseline = run_suite(
@@ -146,7 +155,7 @@ def compare(run_dir: Path, cases_path: Path, dataset_path: Path) -> dict[str, An
             for r in real
             if r.passed and not offline[r.id].passed
         ],
-        "usage": _usage(real),
+        "usage": _usage(real + too_large),
         "planning": {
             "cases_planned": len(planned),
             "repaired": sum(r.planning_attempts > 1 for r in planned),
@@ -168,6 +177,7 @@ def compare(run_dir: Path, cases_path: Path, dataset_path: Path) -> dict[str, An
             "cases": len(offline_only),
             "categories": sorted({case.category for case in offline_only}),
         },
+        "too_large": [record.id for record in too_large],
         "not_run": [
             case.id for case in loaded.cases if not case.scripted_only and case.id not in records
         ],
@@ -267,6 +277,8 @@ def render_markdown(data: dict[str, Any]) -> str:
         f"- Offline only (injected failures a real model cannot be asked for): "
         f"{data['offline_only']['cases']} case(s) in "
         f"{', '.join(data['offline_only']['categories']) or '-'}.",
+        f"- Not scored, a request larger than the provider's tier accepts (HTTP 413): "
+        f"{', '.join(data['too_large']) or 'none'}.",
         f"- Not run yet: {', '.join(data['not_run']) or 'none'}.",
     ]
     if data["not_in_case_file"]:

@@ -358,6 +358,59 @@ def test_openai_retries_are_bounded() -> None:
     assert len(transient.requests) == 2
 
 
+def service_error(status: int, code: str | None, generation: str | None = None) -> httpx2.Response:
+    """An error body as Groq sends it (``failed_generation``: the answer it rejected)."""
+    body: dict[str, Any] = {
+        "message": f"upstream says {FAKE_KEY}",
+        "type": "invalid_request_error",
+        "code": code,
+    }
+    if generation is not None:
+        body["failed_generation"] = generation
+    return httpx2.Response(status, json={"error": body})
+
+
+def test_openai_an_answer_the_service_rejected_as_invalid_json_is_repairable(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    transport = Recorder(service_error(400, "json_validate_failed", '{"intent": "secret-answer'))
+    recorder = LLMCallRecorder()
+
+    with caplog.at_level(logging.DEBUG), pytest.raises(LLMMalformedOutputError) as info:
+        generate(make_openai(transport, max_retries=2), REQUEST, RouteDecision, recorder=recorder)
+
+    assert info.value.issues == [
+        {"path": "", "code": "malformed_json", "message": "The answer was not valid JSON."}
+    ]
+    [record] = recorder.drain()
+    assert (record.status, record.error_code) == ("error", "LLM_MALFORMED_OUTPUT")
+    assert len(transport.requests) == 1  # a 400 is not retried by the SDK
+    _assert_safe(info.value, caplog)
+    for text in (str(info.value), repr(info.value), caplog.text):
+        assert "secret-answer" not in text  # the rejected answer is never read or logged
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "kept"),
+    [
+        (413, "request_too_large", "request_too_large"),
+        (400, "model_decommissioned", "model_decommissioned"),
+        (400, "not an identifier!", None),
+        (400, "x" * 65, None),
+        (404, None, None),
+    ],
+)
+def test_openai_a_rejected_request_keeps_only_its_status_and_code(
+    status: int, code: str | None, kept: str | None, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.DEBUG), pytest.raises(LLMRequestError) as info:
+        make_openai(Recorder(service_error(status, code))).complete(REQUEST)
+
+    assert info.value.details == {"http_status": status, "provider_code": kept}
+    assert f"llm_request_rejected: HTTP {status}, provider code {kept}" in caplog.text
+    _assert_safe(info.value, caplog)
+
+
 @pytest.mark.parametrize(
     ("content", "finish_reason", "expected"),
     [

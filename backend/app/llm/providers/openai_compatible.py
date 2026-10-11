@@ -7,9 +7,13 @@ LiteLLM, OpenRouter, ...). Nothing here assumes the service *is* OpenAI:
   (plain JSON mode) for services without schema support; either way the answer is
   validated by the strict Pydantic model afterwards;
 * ``max_tokens`` (not ``max_completion_tokens``) for the widest compatibility;
-* timeouts/retries/error mapping as in the Anthropic provider.
+* timeouts/retries/error mapping as in the Anthropic provider; an answer the service itself
+  rejected as invalid JSON (Groq: ``json_validate_failed``) is a malformed answer, repairable
+  like one received here, not a failed request.
 """
 
+import logging
+import re
 from typing import Literal
 
 import openai
@@ -18,18 +22,25 @@ from openai.types.chat import ChatCompletionMessageParam, completion_create_para
 from app.llm.base import LLMResponse, LLMUsage, StopReason, StructuredRequest
 from app.llm.errors import (
     LLMAuthenticationError,
-    LLMProviderError,
+    LLMError,
+    LLMMalformedOutputError,
     LLMRateLimitError,
     LLMRequestError,
     LLMTimeoutError,
     LLMUnavailableError,
 )
 
+logger = logging.getLogger(__name__)
+
 _FINISH_REASONS: dict[str, StopReason] = {
     "stop": "complete",
     "length": "max_tokens",
     "content_filter": "refused",
 }
+# Error codes of services that validate the model's JSON themselves and reject the answer
+# instead of returning it. The error body may carry the rejected answer: it is never read.
+_INVALID_ANSWER_CODES = frozenset({"json_validate_failed"})
+_PROVIDER_CODE = re.compile(r"[A-Za-z0-9_.\-]{1,64}")
 
 
 class OpenAICompatibleProvider:
@@ -110,7 +121,7 @@ class OpenAICompatibleProvider:
         )
 
 
-def _map_error(exc: openai.APIError) -> LLMProviderError:
+def _map_error(exc: openai.APIError) -> LLMError:
     if isinstance(exc, openai.APITimeoutError):
         return LLMTimeoutError()
     if isinstance(exc, openai.APIConnectionError):
@@ -119,6 +130,29 @@ def _map_error(exc: openai.APIError) -> LLMProviderError:
         return LLMAuthenticationError()
     if isinstance(exc, openai.RateLimitError):
         return LLMRateLimitError()
-    if isinstance(exc, openai.APIStatusError) and exc.status_code >= 500:
+    if not isinstance(exc, openai.APIStatusError):
+        return LLMRequestError()
+    code = _provider_code(exc)
+    if code in _INVALID_ANSWER_CODES:
+        return LLMMalformedOutputError(
+            issues=[
+                {"path": "", "code": "malformed_json", "message": "The answer was not valid JSON."}
+            ]
+        )
+    if exc.status_code >= 500:
         return LLMUnavailableError()
-    return LLMRequestError()
+    # Which rule the service applied (the status and its short error code, never its
+    # message): enough to tell a request that is too large from a bad parameter.
+    logger.warning(
+        "llm_request_rejected: HTTP %s, provider code %s",
+        exc.status_code,
+        code,
+        extra={"http_status": exc.status_code, "provider_code": code},
+    )
+    return LLMRequestError(details={"http_status": exc.status_code, "provider_code": code})
+
+
+def _provider_code(exc: openai.APIStatusError) -> str | None:
+    """The service's error code when it is an identifier (not free text), else None."""
+    code = exc.code
+    return code if isinstance(code, str) and _PROVIDER_CODE.fullmatch(code) else None

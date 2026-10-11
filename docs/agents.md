@@ -261,7 +261,7 @@ available through `POST /api/v1/datasets/{id}/models`).
 |---|---|
 | valid `AnalysisPlan` | validator |
 | `cannot_plan` | `UNSUPPORTED_REQUEST` (planning_failed), the model's reason as an issue; not retried |
-| unusable answer: malformed JSON, schema violation, truncated/oversized | **repair**: planner again with the issues (and no plan) while attempts remain |
+| unusable answer: malformed JSON, schema violation, truncated/oversized | **repair**: planner again with the issues (and no plan) while attempts remain. An answer the service itself rejected as invalid JSON (Groq's HTTP 400 `json_validate_failed`) is `LLM_MALFORMED_OUTPUT` too, not a failed request; the rejected text in the error body is never read |
 | plan fails schema-aware validation | **repair**: planner again with the rejected plan and its issues while attempts remain |
 | refusal (`LLM_REFUSED`) or provider error | fatal, not re-asked |
 | attempts exhausted | `PLANNING_ATTEMPTS_EXHAUSTED` (validation_failed) with the last issues; with `AGENT_MAX_PLANNING_ATTEMPTS=1` the specific code (`INVALID_ANALYSIS_PLAN`, `LLM_SCHEMA_MISMATCH`, `LLM_MALFORMED_OUTPUT`, ...) |
@@ -430,7 +430,8 @@ carry no details).
 
 **Logged** (structured): `llm_call_completed` (the `LLMCallRecord`), `workflow_node_completed`,
 `workflow_completed` (status, planner, intent, attempts, LLM call count, total tokens, error code,
-duration). **Never logged:** prompts,
+duration), `llm_request_rejected` (an OpenAI-compatible service refused a request: the HTTP
+status and the service's short error code only, never its message). **Never logged:** prompts,
 completions, the question, plan values, result values, API keys, authorization headers.
 The `anthropic`, `openai`, `httpx*` and `httpcore*` loggers are pinned to WARNING whatever
 `LOG_LEVEL` is. The key is a `SecretStr` (never in `repr`, dumps or validation errors) that

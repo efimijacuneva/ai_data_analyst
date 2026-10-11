@@ -13,7 +13,14 @@ from app.agents.prompts import REPORT_SYSTEM_PROMPT, ROUTER_SYSTEM_PROMPT, plann
 from app.agents.report import GroundingIssue, ReportNarrative
 from app.core.config import Settings
 from app.llm.base import LLMResponse, LLMTask, LLMUsage, StructuredRequest
-from app.llm.errors import LLMProviderError, LLMRateLimitError, LLMTimeoutError
+from app.llm.errors import (
+    LLMError,
+    LLMMalformedOutputError,
+    LLMProviderError,
+    LLMRateLimitError,
+    LLMRequestError,
+    LLMTimeoutError,
+)
 from app.llm.providers.fake import FakeLLMProvider, FakeReply
 from app.llm.structured import LLMCallRecord, LLMUsageRecord
 from app.services.llm_usage import LLMUsageLimitError
@@ -21,6 +28,7 @@ from evals import __main__ as cli
 from evals import compare
 from evals.cases import DEFAULT_CASES, Case, CaseFile, load_cases
 from evals.dataset import LocalDataset
+from evals.diagnostics import safe_code, safe_path
 from evals.pacing import (
     COOLDOWN_SECONDS,
     DayUsage,
@@ -28,9 +36,11 @@ from evals.pacing import (
     Pacer,
     PacingLimits,
     UsageLedger,
+    too_large,
 )
 from evals.runner import (
     INTERRUPTING_CODES,
+    TOO_LARGE,
     dry_run,
     expected_calls,
     most_calls,
@@ -39,7 +49,7 @@ from evals.runner import (
     scripted_provider,
     select_cases,
 )
-from evals.store import CaseRecord, RunStore, RunStoreError, build_manifest
+from evals.store import CaseRecord, PlanIssue, RunStore, RunStoreError, build_manifest
 from tests.conftest import make_settings
 
 DATASET = "student_performance.csv"
@@ -202,6 +212,25 @@ def test_a_refused_call_costs_nothing_and_a_timed_out_one_costs_its_estimate() -
             provider.complete(_request())
 
     assert pacer.used_today() == DayUsage(requests=2, tokens=1_000)  # the route default
+
+
+def test_a_failed_call_says_why_and_a_rejected_answer_counts_its_estimate() -> None:
+    clock = Clock()
+    lines: list[str] = []
+    pacer = Pacer(UsageLedger(None), clock=clock, sleep=clock.sleep, log=lines.append)
+    too_large = LLMRequestError(details={"http_status": 413, "provider_code": "request_too_large"})
+    provider = PacedProvider(_provider(plan=[too_large, LLMMalformedOutputError()]), pacer)
+
+    for _ in range(2):
+        with pytest.raises(LLMError):
+            provider.complete(_request("plan"))
+
+    assert lines == [
+        "  the plan call failed: LLM_REQUEST_FAILED (HTTP 413, request_too_large)",
+        "  the plan call failed: LLM_MALFORMED_OUTPUT",
+    ]
+    # The rejected request cost nothing; the answer the service rejected was generated.
+    assert pacer.used_today() == DayUsage(requests=2, tokens=7_000)  # the plan default
 
 
 @pytest.mark.parametrize(
@@ -377,6 +406,216 @@ def test_a_transient_failure_runs_the_case_once_more_after_a_pause(
     record = store.completed()["avg-performance"]
     assert record.passed, record.reasons
     assert [c.error_code for c in record.calls] == [None, None, None]  # the second run only
+
+
+def test_an_answer_rejected_as_invalid_json_is_repaired_and_scored(
+    tmp_path: Path, dataset_path: Path, settings: Settings
+) -> None:
+    """Groq's json_validate_failed (mapped to LLM_MALFORMED_OUTPUT by the provider) is the
+    model's answer: the planner tries again and the case is scored, the run goes on."""
+    case = _case("avg-performance")
+    rejected = LLMMalformedOutputError(
+        issues=[{"path": "", "code": "malformed_json", "message": "The answer was not valid JSON."}]
+    )
+    store = RunStore(tmp_path / "run")
+
+    outcome = run_paced(
+        CaseFile(dataset=DATASET, cases=[case]),
+        dataset_path,
+        settings,
+        _provider(route=[ROUTE], plan=[rejected, *case.script["plan"]]),
+        store,
+        pacer=_pacer(Clock()),
+    )
+
+    assert (outcome.ran, outcome.stop_reason) == (1, None)
+    record = store.completed()["avg-performance"]
+    assert record.passed, record.reasons
+    assert record.planning_attempts == 2
+    assert [(c.task, c.error_code) for c in record.calls] == [
+        ("route", None),
+        ("plan", "LLM_MALFORMED_OUTPUT"),
+        ("plan", None),
+        ("report", None),
+    ]
+    assert record.plan_issues == [
+        PlanIssue(attempt=1, stage="answer", path="plan", code="malformed_json")
+    ]
+
+
+# --- diagnostics in the records -----------------------------------------------------------------
+
+
+def test_a_record_keeps_the_plan_that_ran_and_its_sql_without_values(
+    tmp_path: Path, dataset_path: Path, settings: Settings
+) -> None:
+    case = _case("count-high-performers")
+    store = RunStore(tmp_path / "run")
+
+    run_paced(
+        CaseFile(dataset=DATASET, cases=[case]),
+        dataset_path,
+        settings,
+        _provider(route=[ROUTE], plan=case.script["plan"]),
+        store,
+    )
+
+    record = store.completed()["count-high-performers"]
+    assert record.plan is not None
+    assert record.plan["filters"] == [{"column": "Performance Index", "op": "gt", "value": 90}]
+    [aggregation] = record.plan["aggregations"]
+    assert (aggregation["function"], aggregation["alias"]) == ("count", "students")
+    assert record.sql is not None
+    assert '"Performance Index" > $p' in record.sql  # the value is a bound parameter
+    assert "90" not in record.sql
+    assert (record.ml_plan, record.plan_issues) == (None, [])
+
+
+def test_rejected_planning_attempts_keep_only_field_paths_and_rule_codes(
+    tmp_path: Path, dataset_path: Path, settings: Settings
+) -> None:
+    invented = {
+        "decision": "plan",
+        "reason": None,
+        "plan": {
+            "aggregations": [
+                {
+                    "function": "avg",
+                    "column": "Performance Index",
+                    "alias": "average",
+                    "secret_sql": "DROP TABLE users",
+                }
+            ]
+        },
+    }
+    unknown_column = {
+        "decision": "plan",
+        "reason": None,
+        "plan": {"aggregations": [{"function": "avg", "column": "Shoe Size", "alias": "average"}]},
+    }
+    store = RunStore(tmp_path / "run")
+
+    run_paced(
+        _cases("avg-performance"),
+        dataset_path,
+        settings,
+        _provider(route=[ROUTE], plan=[invented, unknown_column]),
+        store,
+    )
+
+    record = store.completed()["avg-performance"]
+    assert record.code == "PLANNING_ATTEMPTS_EXHAUSTED"
+    assert [(i.attempt, i.stage, i.path, i.code) for i in record.plan_issues] == [
+        (1, "answer", "plan.aggregations.0.*", "extra_forbidden"),  # the invented key: *
+        (2, "validation", "aggregations.0.column", "unknown_column"),
+    ]
+    assert (record.plan, record.sql) == (None, None)  # a rejected plan is not recorded
+    text = store.results_path.read_text(encoding="utf-8")
+    assert "secret_sql" not in text  # the unusable answer: nowhere in the record
+    assert "DROP TABLE" not in text
+    diagnostics = json.dumps(
+        [[i.model_dump() for i in record.plan_issues], record.plan, record.sql]
+    )
+    assert "Shoe Size" not in diagnostics  # the rejected plan: not in the diagnostics
+    # (The score's reasons describe the last plan the workflow held, as they always have.)
+
+
+def test_an_ml_case_keeps_its_validated_ml_plan(
+    tmp_path: Path, dataset_path: Path, settings: Settings
+) -> None:
+    case = _case("prediction-routed-to-ml")
+    store = RunStore(tmp_path / "run")
+
+    run_paced(
+        CaseFile(dataset=DATASET, cases=[case]),
+        dataset_path,
+        settings,
+        scripted_provider(case),
+        store,
+    )
+
+    record = store.completed()["prediction-routed-to-ml"]
+    assert record.ml_plan is not None
+    assert record.ml_plan["target_column"] == "Performance Index"
+    assert (record.plan, record.sql, record.plan_issues) == (None, None, [])
+
+
+@pytest.mark.parametrize(
+    ("path", "safe"),
+    [
+        ("plan.aggregations.0.secret_key", "plan.aggregations.0.*"),
+        ("aggregations[1].filters[0].op", "aggregations.1.filters.0.op"),
+        ("plan", "plan"),
+        ("", ""),
+    ],
+)
+def test_a_path_keeps_schema_names_and_positions_only(path: str, safe: str) -> None:
+    assert safe_path(path) == safe
+
+
+@pytest.mark.parametrize(
+    ("code", "safe"), [("extra_forbidden", "extra_forbidden"), ("Bad code!", "other")]
+)
+def test_a_rule_code_is_kept_only_if_it_is_an_identifier(code: str, safe: str) -> None:
+    assert safe_code(code) == safe
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (
+            LLMRequestError(details={"http_status": 413, "provider_code": "rate_limit_exceeded"}),
+            True,
+        ),
+        (LLMRequestError(details={"http_status": 400, "provider_code": "model_not_found"}), False),
+        (LLMRequestError(), False),
+        (LLMRateLimitError(), False),
+    ],
+)
+def test_only_an_http_413_is_too_large_for_the_tier(error: LLMError, expected: bool) -> None:
+    assert too_large(error) is expected
+
+
+def test_a_request_too_large_for_the_tier_is_stored_unscored_and_the_run_goes_on(
+    tmp_path: Path, dataset_path: Path, settings: Settings
+) -> None:
+    """Groq's free tier refused a second plan as larger than its per-minute limit (HTTP 413):
+    waiting cannot help, so the case is stored as not scored and the next one runs."""
+    too_big = LLMRequestError(details={"http_status": 413, "provider_code": "rate_limit_exceeded"})
+    cases = _cases("avg-performance", "count-students")
+    provider = _provider(route=[ROUTE], plan=[too_big, *_case("count-students").script["plan"]])
+    store = RunStore(tmp_path / "run")
+
+    outcome = run_paced(cases, dataset_path, settings, provider, store, pacer=_pacer(Clock()))
+
+    assert (outcome.ran, outcome.stop_reason, outcome.pending) == (2, None, [])
+    assert outcome.not_scored == ["avg-performance"]
+    stored = store.completed()
+    unscored = stored["avg-performance"]
+    assert (unscored.outcome, unscored.passed, unscored.layers) == ("too_large", False, {})
+    assert unscored.reasons == [TOO_LARGE]
+    assert (stored["count-students"].outcome, stored["count-students"].passed) == ("scored", True)
+    [row] = [r for r in outcome.report.results if r.id == "avg-performance"]
+    assert (row.skipped, row.reasons) == (True, [TOO_LARGE])
+    assert outcome.report.failed == 0  # a limit of the tier is not a failure of the model
+
+    resumed = _provider()
+    again = run_paced(cases, dataset_path, settings, resumed, store, pacer=_pacer(Clock()))
+
+    assert (again.ran, again.not_scored, resumed.requests) == (0, ["avg-performance"], [])
+
+
+def test_records_written_by_earlier_versions_still_load(tmp_path: Path) -> None:
+    store = RunStore(tmp_path)
+    line = _record("avg-performance").model_dump(mode="json")
+    for added_later in ("outcome", "plan", "ml_plan", "sql", "plan_issues"):
+        del line[added_later]
+    store.results_path.write_text(json.dumps(line) + "\n", encoding="utf-8")
+
+    record = store.completed()["avg-performance"]
+
+    assert record.outcome == "scored"
+    assert (record.plan, record.ml_plan, record.sql, record.plan_issues) == (None, None, None, [])
 
 
 def test_a_case_interrupted_for_good_is_not_scored_and_the_run_stops(
@@ -622,6 +861,36 @@ def test_the_comparison_reports_both_runs_by_category(
     assert "| aggregation | 2 | 2/2 | 1/2 | 2/2 | 2/2 | 1/2 |" in markdown
     assert "- `count-students` (aggregation)" in markdown
     assert "fact-only 1. Why fact-only: grounding: number (1)." in markdown
+
+
+def test_the_comparison_lists_cases_too_large_for_the_tier_apart(
+    tmp_path: Path, dataset_path: Path, settings: Settings, offline_cli: None
+) -> None:
+    run_dir = tmp_path / "eval-runs" / "groq"
+    store = RunStore(run_dir)
+    store.open(build_manifest(_provider(), DEFAULT_CASES, [dataset_path], settings))
+    store.append(_record("avg-performance"))
+    store.append(
+        _record(
+            "count-students",
+            outcome="too_large",
+            passed=False,
+            layers={},
+            reasons=[TOO_LARGE],
+            status="failed",
+            code="LLM_REQUEST_FAILED",
+            narrative=None,
+            calls=[_call("route", 900)],
+        )
+    )
+
+    data = compare.compare(run_dir, DEFAULT_CASES, dataset_path)
+
+    assert (data["overall"]["cases"], data["overall"]["real_passed"]) == (1, 1)
+    assert data["too_large"] == ["count-students"]
+    assert "count-students" not in data["not_run"]
+    assert data["usage"]["calls"] == 4  # what the unscored case spent still counts
+    assert "(HTTP 413): count-students." in compare.render_markdown(data)
 
 
 def test_the_comparison_needs_a_run_with_finished_cases(

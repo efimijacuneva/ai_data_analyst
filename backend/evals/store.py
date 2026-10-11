@@ -7,12 +7,15 @@ resumes it, because every finished case is on disk:
       usage.json                tokens per UTC day, shared by every run here (pacing.py)
       <run>/
         manifest.json           provider, model, prompt versions, case and data hashes, settings
-        results.jsonl           one finished case per line: scores, calls, tokens, the summary
+        results.jsonl           one finished case per line: scores, calls, tokens, the summary,
+                                the plan that ran, its SQL and why planning attempts failed
 
 Only newline-terminated lines count: a line cut off by a crash is ignored, and its case runs
 again. A run directory made with another model, other prompts, cases, data or settings is
 refused rather than mixed. No prompt is stored; a record keeps the model's final summary and
-the fragments the grounding check rejected, so real answers can be read afterwards.
+the fragments the grounding check rejected, so real answers can be read afterwards. The SQL
+is stored without its bound parameter values, and a rejected planning attempt only as field
+paths and rule codes (diagnostics.py): never a message or any text of a rejected answer.
 """
 
 import datetime as dt
@@ -20,9 +23,9 @@ import hashlib
 import os
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.agents.prompts import (
     ML_PLANNER_PROMPT_VERSION,
@@ -104,14 +107,32 @@ def build_manifest(
     )
 
 
+class PlanIssue(BaseModel):
+    """Why one planning attempt was rejected: its number, whether the model's answer had the
+    wrong structure (``answer``) or a well-formed plan broke the dataset's rules
+    (``validation``), the field path and the rule code."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    attempt: int
+    stage: Literal["answer", "validation"]
+    path: str
+    code: str
+
+
 class CaseRecord(BaseModel):
-    """One finished case: its scores and what the model did (never the prompts)."""
+    """One finished case: its scores and what the model did (never the prompts).
+
+    ``outcome`` is ``too_large`` when the provider refused one of the case's requests as larger
+    than it accepts (a limit of the provider's tier, not the model's answer): the case is
+    finished, so a resumed run skips it, but it is not scored (no layers)."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     id: str
     category: str
     question: str
+    outcome: Literal["scored", "too_large"] = "scored"  # absent in older records: scored
     passed: bool
     layers: dict[str, LayerStatus]
     reasons: list[str]
@@ -122,6 +143,12 @@ class CaseRecord(BaseModel):
     narrative: ReportNarrative | None  # summary, points, caveats, source, rejected fragments
     calls: list[LLMCallRecord]  # task, attempt, status, error code, tokens, latency
     finished_at: str
+    # Diagnostics (absent in older records). The plan that ran (after the answer rules), as
+    # JSON; its filter values are the constants the model chose, not dataset rows.
+    plan: dict[str, Any] | None = None
+    ml_plan: dict[str, Any] | None = None
+    sql: str | None = None  # the compiled query; values are bound parameters, not stored
+    plan_issues: list[PlanIssue] = Field(default_factory=list)
 
     @property
     def tokens(self) -> int:

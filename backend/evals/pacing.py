@@ -24,12 +24,13 @@ import datetime as dt
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from http import HTTPStatus
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.llm.base import LLMProvider, LLMResponse, LLMTask, StructuredRequest
-from app.llm.errors import LLMProviderError, LLMTimeoutError
+from app.llm.errors import LLMError, LLMProviderError, LLMTimeoutError
 from app.services.llm_usage import LLMUsageLimitError
 
 WINDOW_SECONDS = 60.0
@@ -69,6 +70,13 @@ class EvaluationBudgetError(LLMUsageLimitError):
         "The evaluation's daily token budget is spent; run the same command again tomorrow "
         "(UTC) to resume."
     )
+
+
+def too_large(error: LLMError) -> bool:
+    """The provider refused the request as larger than it accepts (HTTP 413; on Groq's free
+    tier: larger than the whole per-minute token limit). Waiting or retrying cannot help."""
+    details = error.details if isinstance(error.details, dict) else {}
+    return bool(details.get("http_status") == HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
 
 
 def utc_day(timestamp: float) -> str:
@@ -182,6 +190,17 @@ class Pacer:
         self._say(f"  pausing {COOLDOWN_SECONDS:.0f} s before running the case once more")
         self._sleep(COOLDOWN_SECONDS)
 
+    def call_failed(self, task: LLMTask, error: LLMError) -> None:
+        """Say why a call failed: its code, and the provider's status and error code if the
+        provider named them (never its message)."""
+        details = error.details if isinstance(error.details, dict) else {}
+        named = [
+            f"HTTP {details['http_status']}" if details.get("http_status") else "",
+            str(details.get("provider_code") or ""),
+        ]
+        reason = ", ".join(part for part in named if part)
+        self._say(f"  the {task} call failed: {error.code}" + (f" ({reason})" if reason else ""))
+
     def _spacing_wait(self, now: float) -> float:
         last = self.ledger.state.last_request_at
         if last is None:
@@ -212,6 +231,7 @@ class PacedProvider:
     def __init__(self, inner: LLMProvider, pacer: Pacer) -> None:
         self._inner = inner
         self._pacer = pacer
+        self.too_large_requests = 0  # refused as larger than the provider accepts
 
     @property
     def name(self) -> str:
@@ -226,10 +246,15 @@ class PacedProvider:
         spent = self._pacer.estimate(request.task)  # unless the provider reports its usage
         try:
             response = self._inner.complete(request)
-        except LLMProviderError as exc:
-            # Refused before any answer was generated (rate limit, credentials, bad request),
-            # except a timeout: the answer may have been generated after the client gave up.
-            if not isinstance(exc, LLMTimeoutError):
+        except LLMError as exc:
+            self._pacer.call_failed(request.task, exc)
+            if too_large(exc):
+                self.too_large_requests += 1
+            # Refused before any answer was generated (rate limit, credentials, bad request)
+            # costs nothing. A timeout (the answer may have been generated after the client
+            # gave up) and an answer the service rejected as invalid JSON (it was generated)
+            # count the estimate.
+            if isinstance(exc, LLMProviderError) and not isinstance(exc, LLMTimeoutError):
                 spent = 0
             raise
         else:

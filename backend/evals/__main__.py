@@ -224,6 +224,11 @@ def _configured(
             f"Spent today (UTC, every call incl. interrupted cases): {used.requests} requests, "
             f"{used.tokens:,} of {pacer.limits.daily_tokens:,} tokens."
         )
+    if outcome.not_scored:
+        lines.append(
+            f"Not scored, a request too large for the provider's tier (shown as SKIP): "
+            f"{', '.join(outcome.not_scored)}."
+        )
     if outcome.stop_reason is not None:
         lines.append(f"Stopped early: {outcome.stop_reason}.")
     if outcome.pending:

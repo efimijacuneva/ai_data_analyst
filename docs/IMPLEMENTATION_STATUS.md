@@ -421,3 +421,52 @@ Follow-ups from the read-only project audit (2026-10-06):
   integration 101), 99% branch coverage, ruff and mypy strict clean, `alembic check` clean,
   evaluation 43/43; doc links clean. The first real-model run is the owner's next step.
 
+### Real-model findings: correlation check and Groq JSON refusals (2026-10-09/10)
+
+- **Correlation false negative** (found by the Groq smoke run): the evaluator matched a
+  correlation by its first column only, so a correct plan with the two columns in the other
+  order failed the plan layer. A correlation now matches in either order; the second column is
+  still required (`relevant_columns`) and checked by the analytics layer.
+- **Groq JSON refusals** (found by the full run): Groq rejects an answer that is not valid JSON
+  for the requested format with HTTP 400 `json_validate_failed` instead of returning it. That was
+  mapped to `LLM_REQUEST_FAILED`, which failed the job (and stopped the evaluation) without the
+  repair a malformed answer gets. It is now `LLM_MALFORMED_OUTPUT`: the planner re-plans, the
+  summary is regenerated. The rejected text in the error body is never read.
+- **Diagnosis:** a request an OpenAI-compatible service refuses keeps its HTTP status and short
+  error code (identifier-like codes only), logged as `llm_request_rejected` and shown by the
+  evaluation's progress output; never the service's message.
+- Verified offline only: 1701 backend tests (unit 1362, API 238, integration 101), 99% branch
+  coverage, ruff and mypy strict clean, evaluation 43/43.
+- **Requests too large for Groq's free tier** (found by the full run): Groq refuses a request
+  larger than its whole 8,000-token per-minute limit with HTTP 413 (`rate_limit_exceeded`). A
+  planning request is about 7,300 tokens, so a second planning attempt can exceed it; waiting
+  cannot help. The evaluation now stores such a case as not scored (`outcome: too_large`), lists
+  it apart and goes on with the next case; resuming skips it. Records written earlier still load.
+- Checked offline: ruff and mypy strict clean, evaluation 43/43, the evaluation and provider
+  tests pass. Full suite: 1708 tests, **1707 passed, 1 failed**: the Hypothesis property test
+  `test_grouping_by_hostile_column_matches_a_counter` generated a column named `N`, which
+  collides with the test's own count alias `n` (DuckDB names are case-insensitive), and the
+  compiler correctly rejects the plan (`duplicate_name`). The test predates that rule and never
+  drew such a name before; it is unrelated to this change and its fix awaits the owner's approval.
+
+### Real-model run results and evaluation diagnostics (2026-10-11)
+
+- **The full Groq run** (gpt-oss-120b, 29 cases a real model can run): 18 passed, 8 failed, 3 not
+  scored (too large for the free tier); 90 calls, 320,435 tokens over three days. An
+  investigation classified the failures: the evaluation too strict (conditional counts, a
+  comparison's filter and wording, an out-of-date relationship question), prompt gaps (missing
+  groups in plain breakdowns; causal words in summaries the safety check rejects), and one plan
+  the model never got into the required structure. A third of the first plans had the wrong
+  structure; why could not be told from the records.
+- **Plan check:** in a plan without groups, a filter inside a `count` aggregation (a conditional
+  count) now satisfies an expected filter; the analytics layer still checks the number.
+- **Diagnostics in run records:** the plan that ran (once validated), its SQL (values are bound
+  parameters, not stored) and every rejected planning attempt as attempt, stage (`answer` or
+  `validation`), field path and rule code (`evals/diagnostics.py`): invented keys become `*`, no
+  message or answer text is stored. Records written earlier still load.
+- **Property test fixed** (test only): `test_grouping_by_hostile_column_matches_a_counter` names
+  its count `row_count` when the generated column's name is `n` in any case.
+- Not changed (awaiting the owner's decision): the two case expectations and the prompt gaps.
+- Verified offline only (fake provider): 1721 backend tests passed (unit 1382, API 238,
+  integration 101), 99% branch coverage, ruff and mypy strict clean, evaluation 43/43.
+

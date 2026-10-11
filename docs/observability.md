@@ -51,7 +51,9 @@ Three signals, each answering a different question:
 - LLM calls: `llm_call_completed` per call (success or failure) with task
   (`route`/`plan`/`report`), provider, model, prompt version, attempt, status, error code,
   latency and `usage {input, output, total}` tokens as reported by the provider (`null` when it
-  reports none). `workflow_completed` adds the intent, the number of LLM calls and
+  reports none). `llm_request_rejected` adds, for a request an OpenAI-compatible service
+  refused, its HTTP status and short error code (e.g. `413 request_too_large`; never the
+  service's message). `workflow_completed` adds the intent, the number of LLM calls and
   `llm_usage_total`. The same `LLMCallRecord`s are part of the job's stored outcome
   (`llm_calls`) and of its failure details.
   **Intentionally not logged:** prompts, completions, the question, plan or result values, API

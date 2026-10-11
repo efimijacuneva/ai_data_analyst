@@ -119,6 +119,64 @@ def test_a_wrong_plan_fails_the_plan_layer(dataset: LocalDataset, settings: Sett
     assert any("('Sleep Hours', 'gt') missing" in r for r in result.reasons)
 
 
+def _with_plan(case_id: str, plan: dict[str, Any]) -> Case:
+    """The case, with the model answering this plan."""
+    case = _case(case_id)
+    script = {**case.script, "plan": [{"decision": "plan", "reason": None, "plan": plan}]}
+    return case.model_copy(update={"script": script})
+
+
+def _conditional_count(column: str, op: str, value: Any = None) -> dict[str, Any]:
+    condition: dict[str, Any] = {"column": column, "op": op}
+    if value is not None:
+        condition["value"] = value
+    return {"function": "count", "alias": "matching", "filters": [condition]}
+
+
+@pytest.mark.parametrize(
+    ("case_id", "condition"),
+    [
+        # Both were answered this way by the real model (Groq run): the right number.
+        ("count-high-performers", ("Performance Index", "gt", 90)),
+        ("count-missing-values", ("Extracurricular Activities", "is_null", None)),
+    ],
+)
+def test_a_conditional_count_matches_a_count_over_filtered_rows(
+    case_id: str, condition: tuple[str, str, Any], dataset: LocalDataset, settings: Settings
+) -> None:
+    plan = {"aggregations": [_conditional_count(*condition)]}
+
+    result = _run(_with_plan(case_id, plan), dataset, settings)
+
+    assert result.layers == {"analytics": "pass", "plan": "pass", "narrative": "pass"}
+
+
+def test_a_conditional_count_with_another_rule_still_fails(
+    dataset: LocalDataset, settings: Settings
+) -> None:
+    plan = {"aggregations": [_conditional_count("Performance Index", "gte", 90)]}
+
+    result = _run(_with_plan("count-high-performers", plan), dataset, settings)
+
+    assert (result.layers["plan"], result.layers["analytics"]) == ("fail", "fail")
+    assert any("('Performance Index', 'gt') missing" in r for r in result.reasons)
+
+
+def test_a_conditional_count_per_group_is_not_a_filter_on_the_rows(
+    dataset: LocalDataset, settings: Settings
+) -> None:
+    """With groups, a conditional count keeps every group (with 0), unlike a filter."""
+    plan = {
+        "group_by": [{"column": "Extracurricular Activities"}],
+        "aggregations": [_conditional_count("Performance Index", "gt", 90)],
+    }
+
+    result = _run(_with_plan("count-high-performers", plan), dataset, settings)
+
+    assert (result.layers["plan"], result.layers["analytics"]) == ("fail", "fail")
+    assert any("('Performance Index', 'gt') missing" in r for r in result.reasons)
+
+
 def _correlation_case(column: str, other_column: str) -> Case:
     """The correlation case, with the model's plan correlating these two columns."""
     case = _case("correlation-coefficient")

@@ -33,8 +33,10 @@ from app.llm.base import LLMProvider, LLMResponse, LLMTask
 from app.llm.errors import LLMRateLimitError, LLMTimeoutError, LLMUnavailableError
 from app.llm.providers.fake import FakeLLMProvider
 from app.services.analysis.plan import AnalysisPlan, BinaryExpression, ColumnOperand
+from app.services.ml.plan import MLPlan
 from evals.cases import Case, CaseFile, Expectation, NarrativeExpectation, PlanExpectation
 from evals.dataset import DATASET_ID, EVAL_USER, LocalDataset
+from evals.diagnostics import PlanningLog, plan_issues
 from evals.pacing import DEFAULT_CALL_TOKENS, PacedProvider, Pacer
 from evals.store import CaseRecord, LayerStatus, RunStore
 from evals.truth import Row, TruthSpec, Value, expected_answer, expected_pairs, load_rows
@@ -80,19 +82,28 @@ def scripted_provider(case: Case) -> FakeLLMProvider:
 
 
 def run_case(
-    case: Case, dataset: LocalDataset, settings: Settings, provider: LLMProvider
+    case: Case,
+    dataset: LocalDataset,
+    settings: Settings,
+    provider: LLMProvider,
+    *,
+    planning: PlanningLog | None = None,
 ) -> WorkflowState:
+    """``planning`` (optional) collects why each planning attempt was rejected."""
     components = build_agent_components(settings, provider=provider)
+    planner, ml_planner = components.planner, components.ml_planner
+    if planning is not None:
+        planner, ml_planner = planning.planner(planner), planning.ml_planner(ml_planner)
     context = WorkflowContext(
         dataset_context_tool=dataset.context_tool,
         execution_tool=dataset.execution_tool,
-        planner=components.planner,
+        planner=planner,
         validate_plan=dataset.validate,
         max_planning_attempts=settings.agent_max_planning_attempts,
         router=components.router,
         report_writer=components.report_writer,
         llm_calls=components.llm_calls,
-        ml_planner=components.ml_planner,  # no training tool: the ML route ends ML_UNAVAILABLE
+        ml_planner=ml_planner,  # no training tool: the ML route ends ML_UNAVAILABLE
     )
     return AnalysisWorkflow(context).run(
         owner_id=EVAL_USER, dataset_id=DATASET_ID, question=case.question
@@ -272,6 +283,12 @@ def _score_plan_shape(expected: PlanExpectation, plan: AnalysisPlan | None) -> l
     if expected.group_by is not None and [g.column for g in plan.group_by] != expected.group_by:
         reasons.append(f"group_by {[g.column for g in plan.group_by]} != {expected.group_by}")
     have_filters = {(f.column, f.op) for f in plan.filters}
+    if not plan.group_by:
+        # Without groups, a count whose own filter selects the rows (a conditional count) is
+        # the same answer as a count over filtered rows. The analytics layer checks the number.
+        have_filters |= {
+            (f.column, f.op) for a in plan.aggregations if a.function == "count" for f in a.filters
+        }
     for flt in expected.filters:
         if tuple(flt) not in have_filters:
             reasons.append(f"filter {tuple(flt)} missing (have {sorted(have_filters)})")
@@ -561,6 +578,10 @@ INTERRUPTING_CODES = frozenset(
 TRANSIENT_CODES = frozenset({"LLM_RATE_LIMITED", "LLM_TIMEOUT", "LLM_UNAVAILABLE"})
 # Calls a repair repeats once: a second plan, a regenerated summary.
 _REPAIRABLE: frozenset[LLMTask] = frozenset({"plan", "ml_plan", "report"})
+TOO_LARGE = (
+    "not scored: the provider refused a request as larger than it accepts (HTTP 413; on "
+    "Groq's free tier, larger than the whole per-minute token limit)"
+)
 
 
 def interruption(state: WorkflowState) -> str | None:
@@ -584,12 +605,22 @@ def most_calls(case: Case) -> list[LLMTask]:
     return calls + [task for task in calls if task in _REPAIRABLE]
 
 
-def case_record(case: Case, result: CaseResult, state: WorkflowState) -> CaseRecord:
+def case_record(
+    case: Case,
+    result: CaseResult,
+    state: WorkflowState,
+    *,
+    outcome: Literal["scored", "too_large"] = "scored",
+    planning: PlanningLog | None = None,
+) -> CaseRecord:
+    # A plan is recorded only once it passed validation: a rejected one is the model's answer.
+    validated = state.validation_result is not None and state.validation_result.valid
     return CaseRecord(
         id=case.id,
         category=case.category,
         question=case.question,
-        passed=result.passed,
+        outcome=outcome,
+        passed=result.passed and outcome == "scored",
         layers=result.layers,
         reasons=result.reasons,
         status=state.status,
@@ -599,14 +630,24 @@ def case_record(case: Case, result: CaseResult, state: WorkflowState) -> CaseRec
         narrative=state.report_data.narrative if state.report_data is not None else None,
         calls=list(state.llm_calls),
         finished_at=dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+        plan=_plan_json(state.analysis_plan) if validated else None,
+        ml_plan=_plan_json(state.ml_plan) if validated else None,
+        sql=state.analysis_result.query.sql if state.analysis_result is not None else None,
+        plan_issues=plan_issues(state, planning),
     )
 
 
+def _plan_json(plan: AnalysisPlan | MLPlan | None) -> dict[str, Any] | None:
+    return plan.model_dump(mode="json", exclude_none=True) if plan is not None else None
+
+
 def record_result(record: CaseRecord) -> CaseResult:
+    """A stored case as a report row; a case too large for the provider shows as skipped."""
     return CaseResult(
         id=record.id,
         category=record.category,
         question=record.question,
+        skipped=record.outcome == "too_large",
         layers=dict(record.layers),
         reasons=list(record.reasons),
     )
@@ -619,6 +660,7 @@ class PacedOutcome:
     pending: list[str]  # selected cases still to run
     stop_reason: str | None  # why this invocation stopped before the end, if it did
     tokens: int  # spent by this invocation's finished cases
+    not_scored: list[str]  # finished, but a request was too large for the provider's tier
 
 
 def _silent(message: str) -> None:
@@ -640,9 +682,12 @@ def run_paced(
     the same command resumes it. With a ``pacer`` (every real provider) each call is spaced
     and charged to the daily budget, a case starts only if its worst case fits what is left
     today, and a case cut short by a transient provider failure runs once more after a pause.
-    A case interrupted for good is not scored; the run stops there."""
+    A case interrupted for good is not scored; the run stops there. A case with a request the
+    provider refused as too large (HTTP 413: a limit of its tier, which waiting cannot lift) is
+    stored as not scored, and the run goes on."""
     dataset_for = _Datasets(dataset_path, settings)
-    llm: LLMProvider = PacedProvider(provider, pacer) if pacer is not None else provider
+    paced = PacedProvider(provider, pacer) if pacer is not None else None
+    llm: LLMProvider = paced if paced is not None else provider
     done = store.completed()
     todo = [case for case in cases.cases if not case.scripted_only and case.id not in done]
     ran = tokens = 0
@@ -658,22 +703,35 @@ def run_paced(
             break
         log(f"[{position}/{len(todo)}] {case.id}")
         dataset, rows = dataset_for(case)
-        state = run_case(case, dataset, settings, llm)
+        refused = _too_large_requests(paced)
+        planning = PlanningLog()
+        state = run_case(case, dataset, settings, llm, planning=planning)
         code = interruption(state)
         if code in TRANSIENT_CODES and pacer is not None:
             log(f"  {code}")
             pacer.cool_down()
-            state = run_case(case, dataset, settings, llm)
+            refused = _too_large_requests(paced)
+            planning = PlanningLog()
+            state = run_case(case, dataset, settings, llm, planning=planning)
             code = interruption(state)
-        if code is not None:
+        if _too_large_requests(paced) > refused:
+            unscored = CaseResult(
+                id=case.id, category=case.category, question=case.question, reasons=[TOO_LARGE]
+            )
+            record = case_record(case, unscored, state, outcome="too_large", planning=planning)
+            label = "NOT SCORED (a request was too large for the provider's tier)"
+        elif code is not None:
             stop_reason = f"{case.id} was interrupted ({code}), so it was not scored"
             break
-        record = case_record(case, score(case, state, rows, "configured"), state)
+        else:
+            result = score(case, state, rows, "configured")
+            record = case_record(case, result, state, planning=planning)
+            label = "PASS" if record.passed else "FAIL"
         store.append(record)
         done[case.id] = record
         ran += 1
         tokens += record.tokens
-        log(f"  {'PASS' if record.passed else 'FAIL'}, {record.tokens:,} tokens")
+        log(f"  {label}, {record.tokens:,} tokens")
     results = [
         CaseResult(id=case.id, category=case.category, question=case.question, skipped=True)
         if case.scripted_only
@@ -682,6 +740,9 @@ def run_paced(
         if case.scripted_only or case.id in done
     ]
     pending = [case.id for case in cases.cases if not case.scripted_only and case.id not in done]
+    not_scored = [
+        case.id for case in cases.cases if case.id in done and done[case.id].outcome == "too_large"
+    ]
     report = Report(
         mode="configured",
         provider=provider.name,
@@ -689,7 +750,11 @@ def run_paced(
         dataset=dataset_path.name,
         results=results,
     )
-    return PacedOutcome(report, ran, pending, stop_reason, tokens)
+    return PacedOutcome(report, ran, pending, stop_reason, tokens, not_scored)
+
+
+def _too_large_requests(paced: PacedProvider | None) -> int:
+    return paced.too_large_requests if paced is not None else 0
 
 
 def dry_run(
