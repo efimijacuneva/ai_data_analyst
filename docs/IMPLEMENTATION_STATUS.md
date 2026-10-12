@@ -470,3 +470,27 @@ Follow-ups from the read-only project audit (2026-10-06):
 - Verified offline only (fake provider): 1721 backend tests passed (unit 1382, API 238,
   integration 101), 99% branch coverage, ruff and mypy strict clean, evaluation 43/43.
 
+### Null for "nothing", prompts v4, two case corrections (2026-10-12)
+
+- **Diagnosis** (a targeted Groq run with the new record diagnostics, 8 cases): every rejected
+  first plan had a non-list value, `null`, in optional list fields (`derived` and `having` 8
+  times, `measures` 6, `order_by` 5, `filters` and `group_by` 4) and once no `reason`. The plans
+  accepted on the second attempt wrote `[]` instead. Each such rejection cost a second planning
+  call, caused the free tier's "request too large" refusals and sometimes failed the question.
+- **Fix** (`app/llm/structured.py`): before the strict check, a model's answer gets two
+  equivalences: `null` in an optional list field is left out (its default, an empty list,
+  applies), and a left-out field that allows `null` is `null`. Everything else stays strict;
+  plans sent to the API are not normalized ([agents.md](agents.md#32-structured-output)).
+- **Prompts:** `planner-v4` keeps the missing group in plain breakdowns (an `is_not_null` filter
+  on a group key only for top-N, or when asked) and asks for `[]`, never `null`; `report-v4`
+  names the words the grounding check rejects anywhere and asks for method facts stated
+  directly; the regeneration request no longer says "rejected because".
+- **Evaluation cases:** `compare-extracurricular` no longer requires the `in` filter or the
+  words "Yes"/"No" (the ground truth still requires exactly the two groups and their averages);
+  `hours-vs-performance` now asks for the average per number of hours instead of how the columns
+  "relate", which a correlation also answers.
+- Verified offline only (fake provider): 1731 backend tests passed (unit 1392, API 238,
+  integration 101), 99% branch coverage, ruff and mypy strict clean, evaluation 43/43. The
+  effect on the real model is measured by the next full Groq run (new prompt versions and case
+  file: a new run directory).
+

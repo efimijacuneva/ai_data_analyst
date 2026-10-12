@@ -72,7 +72,14 @@ make frontend-check  # frontend only: format check, lint, typecheck, unit tests
 These run `docker compose run --rm api pytest --cov` inside the dev image. `TEST_DATABASE_URL`
 is injected by Compose.
 
-Current suite: **1721 tests** (unit 1382, API 238, integration 101), 99% branch coverage.
+Current suite: **1731 tests** (unit 1392, API 238, integration 101), 99% branch coverage.
+
+**Null for "nothing", prompts v4** added 10 tests: a plan with `null` for every empty list and
+no `reason` (the real model's most frequent unusable answer) is accepted at once; a wrong type,
+a `null` required list and a left-out field that does not allow `null` are still rejected; plans
+sent to the API are not normalized (`test_llm_core.py`, 7); in the workflow such a plan needs one
+planning call; every word the report prompt bans is one the grounding check rejects, and the
+retry messages use none (`test_agent_llm.py`, 3).
 
 **Findings of the real-model run** added 13 tests: a conditional count matches a count over
 filtered rows (both real-model patterns), a different rule or a per-group conditional count still
@@ -285,19 +292,23 @@ LLM integration (suite then 809 tests, 98.6%) added 231:
   an answer the service rejected as invalid JSON (Groq `json_validate_failed`) is a repairable
   `LLM_MALFORMED_OUTPUT` and the rejected text is never read; a rejected request keeps only its
   HTTP status and an identifier-like error code.
-- `test_llm_core.py` (52): configuration (fake needs no key; missing model/key/base URL,
+- `test_llm_core.py` (68): configuration (fake needs no key; missing model/key/base URL,
   temperature with Anthropic, bounds; key never echoed), factory selection, fake provider,
   structured output (valid plan, missing field, invalid enum, wrong type, unknown field,
   SQL smuggled into a plan, inconsistent envelope, too-deep expression, malformed/fenced/empty
-  JSON, truncation, oversize, refusal), call records and safe logging, schema derivation
+  JSON, truncation, oversize, refusal; `null` for an empty list and a left-out `reason`
+  accepted, every other `null` or left-out field still rejected, API plans not normalized),
+  call records and safe logging, schema derivation
   (closed, non-recursive, refs resolve, depth unrolled; mutual recursion refused), data blocks,
   app startup with and without an LLM.
 - `test_grounding.py` (39): supported statements pass (rounding, currency, percentages of
   ratios, dates and their parts); invented metrics, wrong numbers, computed shares/differences,
   unknown categories, unknown dates and causal/predictive/correlational/prescriptive claims are
   flagged; the fact-only narrative always passes.
-- `test_agent_llm.py` (39): the graph through the provider abstraction with the fake provider:
-  successful planning and grounded report, unsupported request (`cannot_plan`), repair of
+- `test_agent_llm.py` (41): the graph through the provider abstraction with the fake provider:
+  successful planning and grounded report, a plan with `null` for empty lists used at the first
+  attempt, prompt rules and versions (every word the report prompt bans is one the grounding
+  check rejects; the retry messages use none), unsupported request (`cannot_plan`), repair of
   invalid plans and unusable answers, exhausted attempts, provider errors on routing and
   planning, refusals, routing that fails closed, narrative regeneration and fact-only fallback,
   **prompt injection** through column names, values, dataset name and question, a scripted

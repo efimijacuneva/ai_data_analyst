@@ -27,9 +27,11 @@ from app.services.ml.plan import MLPlan
 from app.services.ml.validation import MLLimits
 
 ROUTER_PROMPT_VERSION = "router-v3"  # v3: shares, growth and correlation are analysis
-PLANNER_PROMPT_VERSION = "planner-v3"  # v3: conditional aggregation, measures, correlation
+# v4: missing groups kept in plain breakdowns; [] (never null) for an empty list.
+PLANNER_PROMPT_VERSION = "planner-v4"
 ML_PLANNER_PROMPT_VERSION = "ml-planner-v1"
-REPORT_PROMPT_VERSION = "report-v3"  # v3: computed shares, growth and correlation
+# v4: the words the grounding check rejects are named; method facts stated directly.
+REPORT_PROMPT_VERSION = "report-v4"
 ML_REPORT_PROMPT_VERSION = "ml-report-v2"  # v2: explicit rounding rule
 
 _DATA_RULES = """\
@@ -127,6 +129,10 @@ asks for a summary.
 - In a top-N plan over groups ("which region has the highest ...", "top 5 products"), \
 add an "is_not_null" filter on every "group_by" column: rows with a missing value \
 must not form a group that could become the answer.
+- In any other breakdown, keep rows with a missing group value: they form their own \
+group. Add an "is_not_null" filter on a "group_by" column only in a top-N plan, or when \
+the question asks to leave missing values out.
+- Write [] for an empty list, or leave the field out; never null.
 - If <previous_attempt> is present, your previous plan was rejected. Fix every listed \
 issue and return a corrected answer; do not repeat the same mistake.
 
@@ -150,7 +156,12 @@ quote them as given (a value with unit "percent" is a percentage: 36.3 means 36.
 three significant digits for values below 1 (0.989). Keep counts and whole numbers exact.
 - Mention only categories, names and dates that appear in the facts.
 - Describe what the result shows. Do not explain why (no causes), do not predict and do \
-not recommend actions. Mention a correlation only if the facts contain a computed one: \
+not recommend actions. These words are rejected automatically wherever they appear, even \
+when you describe how the analysis was done: because, due to, cause, caused, driven by, \
+drives, leads to, as a result, thanks to, will, should, expected to, likely to, predict, \
+associated with, relationship between. State a method fact directly instead (for \
+example: "Rows with a missing value are not included."). \
+Mention a correlation only if the facts contain a computed one: \
 give its value, its strength label and the number of pairs, and never say that one \
 column causes, drives or explains another.
 - Write rankings in words ("the highest", "second") rather than digits that are not in \
@@ -319,13 +330,13 @@ def report_user_message(
     ]
     if feedback:
         parts.append(
-            "Your previous report was rejected because some statements are not supported by "
-            "the facts (<grounding_feedback>). Write a new report that uses only the facts."
+            "Your previous report was rejected: some statements are not supported by the "
+            "facts (<grounding_feedback>). Write a new report that uses only the facts."
         )
         parts.append(data_block("grounding_feedback", {"issues": feedback}))
     if structure_feedback:
         parts.append(
-            "Your previous answer was rejected because it did not match the required JSON "
+            "Your previous answer was rejected: it did not match the required JSON "
             "structure (<structure_feedback>). Return one JSON object that matches the schema "
             "exactly, within its limits on the number and length of sentences."
         )

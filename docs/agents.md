@@ -135,6 +135,7 @@ language understanding.
 ```text
 provider.complete → stop reason (refused → LLM_REFUSED, max_tokens → LLM_OUTPUT_TOO_LONG)
   → size limit (20,000 chars) → json.loads (LLM_MALFORMED_OUTPUT)
+  → null / left-out equivalences (structured.absent_for_null)
   → OutputModel.model_validate(strict=True) (LLM_SCHEMA_MISMATCH with issues; the message
     names the task: routing decision, analysis plan, ML plan or summary)
 ```
@@ -143,6 +144,19 @@ One provider-independent function (`structured.generate`) does this for every ca
 means no coercion (`"5"` is not `5`) and `extra="forbid"` everywhere means unknown fields are
 errors; nothing is guessed. Issues carry location, type and message only, never the offending
 value.
+
+**One exception: `null` and "left out" mean the same.** Before the strict check, a model's
+answer gets two equivalences and nothing else: `null` in an optional list field (a plan's
+`derived`, `filters`, `group_by`, `aggregations`, `having`, `order_by`, `measures`, an
+aggregation's `filters`) is treated as left out, so its default (an empty list) applies; and a
+field that allows `null` but was left out (the planner's `reason`) is `null`. Why: in the
+real-model evaluation (Groq, gpt-oss-120b) a third of the first plans wrote `"having": null`
+for "no conditions"; the strict check rejected the whole plan, which cost a second planning call
+(about 7,500 tokens), pushed requests over the free tier's per-request limit, and sometimes
+failed the question when the model repeated it. The two equivalences cannot turn a wrong value
+into a valid one: a wrong type, `null` in a required list (a summary's `key_points`) and a
+left-out field that does not allow `null` are still rejected. Plans sent to the API
+(`POST /datasets/{id}/query`) do not go through this step and stay fully strict.
 
 The models a model may produce (`agents/outputs.py`):
 
@@ -165,9 +179,9 @@ answer; the strict Pydantic model remains the boundary. `AnalysisPlan` itself is
 | Task | Version | Input the model sees | Output cap |
 |---|---|---|---|
 | route | `router-v3` (v2 adds `ml`; v3 names shares, growth and correlation as analysis) | the question only (no dataset access happens before routing) | 512 tokens |
-| plan | `planner-v3` | question + bounded dataset context (+ previous plan and issues when repairing); v3 adds conditional aggregation, measures and correlation, and forbids computing numbers itself; v2 asks for an `is_not_null` filter on the group keys of top-N plans (also enforced in code, section 4) | `LLM_MAX_OUTPUT_TOKENS` (4,096) |
+| plan | `planner-v4` | question + bounded dataset context (+ previous plan and issues when repairing); v4: other breakdowns keep the missing group (an `is_not_null` filter on a group key only for top-N, or when asked), and an empty list is `[]`, never `null`; v3 adds conditional aggregation, measures and correlation, and forbids computing numbers itself; v2 asks for an `is_not_null` filter on the group keys of top-N plans (also enforced in code, section 4) | `LLM_MAX_OUTPUT_TOKENS` (4,096) |
 | ml_plan | `ml-planner-v1` | question + bounded dataset context (+ previous MLPlan and issues); rules for task type, target, feature choice (no ids, dates, high-cardinality text, target-derived columns) and the `MLPlannerOutput` schema | `LLM_MAX_OUTPUT_TOKENS` |
-| report | `report-v3` / `ml-report-v2` | the report facts (section 3.5) (+ grounding issues when regenerating); v3: quote engine-computed shares, growth and correlations (with strength and pairs), never as causes; v2 adds an explicit rounding rule (two decimals, or three significant digits below 1); the ML variant forbids causal readings of feature importance and promises about future performance | 2,048 tokens |
+| report | `report-v4` / `ml-report-v2` | the report facts (section 3.5) (+ grounding issues when regenerating); v4 names the words the grounding check rejects anywhere ("because", "due to", ...), also when they would describe the method, and asks for method facts stated directly; the regeneration request no longer says "rejected because"; v3: quote engine-computed shares, growth and correlations (with strength and pairs), never as causes; v2 adds an explicit rounding rule (two decimals, or three significant digits below 1); the ML variant forbids causal readings of feature importance and promises about future performance | 2,048 tokens |
 
 Each system prompt is a static, versioned constant: the role, the capabilities of the plan
 language (a DSL guide plus the `PlannerOutput` JSON schema for the planner), the rules, and a

@@ -178,7 +178,7 @@
     {
       "id": "hours-vs-performance",
       "category": "relationship",
-      "question": "How does Hours Studied relate to Performance Index?",
+      "question": "What is the average Performance Index for each number of Hours Studied?",
       "operation": "relationship as a grouped average over the ordered driver",
       "script": {"plan": [{"decision": "plan", "reason": null, "plan": {
         "group_by": [{"column": "Hours Studied"}],
@@ -223,10 +223,10 @@
         "aggregations": [{"function": "avg", "column": "Performance Index", "alias": "avg_performance_index"}]}}]},
       "expect": {
         "status": "succeeded",
-        "plan": {"group_by": ["Extracurricular Activities"], "filters": [["Extracurricular Activities", "in"]]},
+        "plan": {"group_by": ["Extracurricular Activities"]},
         "result": {"aggregate": "avg", "column": "Performance Index", "group_by": "Extracurricular Activities",
                    "filters": [{"column": "Extracurricular Activities", "op": "in", "value": ["Yes", "No"]}]},
-        "narrative": {"source": "llm", "grounding": "passed", "mentions": ["Yes", "No"]}
+        "narrative": {"source": "llm", "grounding": "passed"}
       }
     },
     {

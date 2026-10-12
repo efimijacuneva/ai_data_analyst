@@ -27,7 +27,7 @@ from app.llm.providers.fake import FakeLLMProvider
 from app.llm.providers.openai_compatible import OpenAICompatibleProvider
 from app.llm.schema import SchemaDerivationError, provider_json_schema
 from app.llm.structured import MAX_RESPONSE_CHARS, LLMCallRecorder, generate, parse_output
-from app.services.analysis.plan import MAX_EXPRESSION_DEPTH
+from app.services.analysis.plan import MAX_EXPRESSION_DEPTH, AnalysisPlan
 from tests.conftest import TEST_JWT_SECRET, UNREACHABLE_DATABASE_URL, make_settings
 
 FAKE_KEY = "sk-test-not-a-real-key-0123456789"
@@ -239,8 +239,8 @@ def test_valid_plan_is_parsed_into_the_real_analysis_plan() -> None:
 @pytest.mark.parametrize(
     ("text", "code"),
     [
-        # missing field
-        (json.dumps({"decision": "plan", "plan": VALID_PLAN}), "missing"),
+        # missing field (one that does not allow null: a left-out "reason" is null)
+        (json.dumps({"plan": VALID_PLAN, "reason": None}), "missing"),
         # invalid enum
         (
             _plan_output(aggregations=[{"function": "exec", "column": "x", "alias": "a"}]),
@@ -275,6 +275,61 @@ def test_invalid_structured_output_is_rejected_with_issues(text: str, code: str)
     assert info.value.code == "LLM_SCHEMA_MISMATCH"
     # Issues carry location/type/message only, never the offending value.
     assert "SELECT" not in json.dumps(info.value.issues)
+
+
+# --- null and left-out fields (absent_for_null) ---------------------------------------------------
+
+# The real model's most frequent unusable plan (Groq run): every optional list null, no "reason".
+OPTIONAL_LISTS = ("derived", "filters", "group_by", "having", "order_by", "measures")
+
+
+def test_null_for_an_empty_list_and_a_left_out_reason_are_accepted() -> None:
+    nulls = {key: None for key in OPTIONAL_LISTS if key not in VALID_PLAN}
+    aggregations = [{**a, "filters": None} for a in VALID_PLAN["aggregations"]]
+    plan = {**VALID_PLAN, **nulls, "aggregations": aggregations}
+
+    output = parse_output(json.dumps({"decision": "plan", "plan": plan}), "complete", PlannerOutput)
+
+    assert output.plan == AnalysisPlan.model_validate(VALID_PLAN)  # null meant "nothing"
+    assert output.plan.aggregations[0].filters == []
+    assert output.reason is None
+    assert nulls  # the example really has null lists
+
+
+@pytest.mark.parametrize(
+    ("text", "model", "code"),
+    [
+        # a wrong type stays wrong: only null means "left out"
+        (_plan_output(derived="none"), PlannerOutput, "list_type"),
+        (_plan_output(having={"field": "x"}), PlannerOutput, "list_type"),
+        # a list the model must give (no default)
+        (
+            json.dumps({"summary": "s", "key_points": None, "caveats": []}),
+            NarrativeOutput,
+            "list_type",
+        ),
+        # a field that does not allow null cannot be left out
+        (json.dumps({"intent": "analysis"}), RouteDecision, "missing"),
+        (
+            json.dumps({"decision": None, "plan": VALID_PLAN, "reason": None}),
+            PlannerOutput,
+            "literal_error",
+        ),
+    ],
+)
+def test_other_nulls_and_left_out_fields_are_still_rejected(
+    text: str, model: type[BaseModel], code: str
+) -> None:
+    with pytest.raises(LLMSchemaValidationError) as info:
+        parse_output(text, "complete", model)
+
+    assert code in {issue["code"] for issue in info.value.issues}
+
+
+def test_plans_sent_to_the_api_are_validated_as_they_are() -> None:
+    """Only model answers go through absent_for_null; /query keeps a null list an error."""
+    with pytest.raises(ValidationError):
+        AnalysisPlan.model_validate({**VALID_PLAN, "having": None})
 
 
 @pytest.mark.parametrize(

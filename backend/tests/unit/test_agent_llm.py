@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from app.agents.grounding import _UNSUPPORTED_CLAIMS
 from app.agents.models import ColumnContext, DatasetContext
 from app.agents.outputs import PlannerOutput, RouteDecision
 from app.agents.planner import LLMPlanner, PlanningRequest, UnsupportedRequestError
@@ -24,6 +25,7 @@ from app.agents.prompts import (
     ROUTER_PROMPT_VERSION,
     ROUTER_SYSTEM_PROMPT,
     planner_system_prompt,
+    report_user_message,
 )
 from app.agents.routing import StaticIntentRouter
 from app.agents.workflow import build_agent_components
@@ -544,9 +546,51 @@ def test_prompts_state_the_answer_rules() -> None:
     assert '"percent_change"' in planner_system_prompt()
     assert "never say that one column causes" in REPORT_SYSTEM_PROMPT
     assert "the correlation between two numeric columns" in ROUTER_SYSTEM_PROMPT
+    # v4 (findings of the real-model run): missing groups stay in plain breakdowns, empty
+    # lists are [], and the summary prompt names the words the grounding check rejects.
+    assert "In any other breakdown, keep rows with a missing group value" in (
+        planner_system_prompt()
+    )
+    assert "Write [] for an empty list, or leave the field out; never null." in (
+        planner_system_prompt()
+    )
+    assert "These words are rejected automatically wherever they appear" in REPORT_SYSTEM_PROMPT
     assert (
         ROUTER_PROMPT_VERSION,
         PLANNER_PROMPT_VERSION,
         REPORT_PROMPT_VERSION,
         ML_REPORT_PROMPT_VERSION,
-    ) == ("router-v3", "planner-v3", "report-v3", "ml-report-v2")
+    ) == ("router-v3", "planner-v4", "report-v4", "ml-report-v2")
+
+
+def test_every_word_the_report_prompt_bans_is_one_the_grounding_check_rejects() -> None:
+    prompt = " ".join(REPORT_SYSTEM_PROMPT.split())
+    listed = prompt.split("how the analysis was done: ")[1].split(". State a method fact")[0]
+    words = [word.strip() for word in listed.split(",")]
+
+    assert len(words) >= 15
+    assert [w for w in words if not _UNSUPPORTED_CLAIMS.search(w)] == []
+
+
+def test_the_retry_messages_do_not_use_a_banned_word() -> None:
+    """The regeneration request used to say "rejected because", the word it then rejects."""
+    message = report_user_message({}, ["number: '1' - x"], ["summary: missing - y"])
+    scaffolding = re.sub(r"<(\w+)>.*?</\1>", "", message, flags=re.DOTALL)
+
+    assert "rejected:" in scaffolding
+    assert _UNSUPPORTED_CLAIMS.search(scaffolding) is None
+
+
+def test_a_plan_with_null_for_empty_lists_is_used_without_a_second_call() -> None:
+    """The real model's most frequent unusable plan (Groq run): null for every empty list and
+    no "reason". It is now the plan, at the first attempt."""
+    nulls = dict.fromkeys(("derived", "filters", "having", "measures"))
+    answer = {"decision": "plan", "plan": {**nulls, **REVENUE_BY_CATEGORY}}
+    fake = provider(plan=[answer])
+
+    state = run_llm_workflow(fake)
+
+    assert state.status == "succeeded"
+    assert state.planning_attempts == 1
+    assert state.analysis_plan == AnalysisPlan.model_validate(REVENUE_BY_CATEGORY)
+    assert [(c.task, c.error_code) for c in state.llm_calls if c.task == "plan"] == [("plan", None)]

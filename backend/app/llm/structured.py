@@ -4,6 +4,7 @@
       -> stop reason check                  (truncated / refused)
       -> size limit                         (reject oversized answers)
       -> json.loads                         (malformed -> LLMMalformedOutputError)
+      -> null / absent equivalences         (see absent_for_null; nothing else changes)
       -> OutputModel.model_validate(...)    (strict; no guessing, no coercion)
 
 Every call produces an ``LLMCallRecord`` (safe usage metadata for logs, the workflow
@@ -13,9 +14,10 @@ state and Langfuse). Prompts and completions are never logged.
 import json
 import logging
 import time
+import types
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol
+from typing import Annotated, Any, Literal, Protocol, Union, get_args, get_origin
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -179,10 +181,83 @@ def parse_output[T: BaseModel](
             ]
         ) from None
     try:
-        return output_model.model_validate(data, strict=True)
+        return output_model.model_validate(absent_for_null(output_model, data), strict=True)
     except ValidationError as exc:
         message = SCHEMA_MISMATCH_MESSAGES[task] if task is not None else None
         raise LLMSchemaValidationError(message, issues=validation_issues(exc)) from None
+
+
+def absent_for_null(model: type[BaseModel], data: Any) -> Any:
+    """Two equivalences in a model's answer, and nothing else:
+
+    * ``null`` in an optional list field means the field was left out (its default, an
+      empty list, applies). Models write ``"having": null`` for "no conditions" where the
+      schema asks for a list; rejecting the whole plan for it cost a second call;
+    * a field that allows ``null`` but was left out is ``null``.
+
+    Recursive through nested models (a plan, its aggregations). Any other value is passed on
+    unchanged to the strict validation: a wrong type, a ``null`` in a required list, or a
+    missing field that does not allow ``null`` are still rejected. Only model answers go
+    through here; plans sent to the API are validated as they are.
+    """
+    if not isinstance(data, dict):
+        return data
+    result = dict(data)
+    for name, field in model.model_fields.items():
+        key = field.alias or name
+        annotation = field.annotation
+        if key not in result:
+            if field.is_required() and _allows_none(annotation):
+                result[key] = None
+            continue
+        value = result[key]
+        if value is None:
+            if not field.is_required() and _is_list(annotation) and not _allows_none(annotation):
+                del result[key]
+            continue
+        nested = _single_model(annotation)
+        if nested is None:
+            continue
+        if isinstance(value, list) and _is_list(annotation):
+            result[key] = [absent_for_null(nested, item) for item in value]
+        elif isinstance(value, dict):
+            result[key] = absent_for_null(nested, value)
+    return result
+
+
+def _strip(annotation: Any) -> Any:
+    while get_origin(annotation) is Annotated:
+        annotation = get_args(annotation)[0]
+    return annotation
+
+
+def _members(annotation: Any) -> tuple[Any, ...]:
+    annotation = _strip(annotation)
+    if get_origin(annotation) in (Union, types.UnionType):
+        return tuple(_strip(arg) for arg in get_args(annotation))
+    return (annotation,)
+
+
+def _allows_none(annotation: Any) -> bool:
+    return type(None) in _members(annotation)
+
+
+def _is_list(annotation: Any) -> bool:
+    return any(get_origin(member) is list for member in _members(annotation))
+
+
+def _single_model(annotation: Any) -> type[BaseModel] | None:
+    """The one model class a field holds (directly, optionally, or as list items), if any."""
+    candidates = [m for m in _members(annotation) if m is not type(None)]
+    if len(candidates) != 1:
+        return None
+    candidate = candidates[0]
+    if get_origin(candidate) is list:
+        items = [m for m in _members(get_args(candidate)[0]) if m is not type(None)]
+        candidate = items[0] if len(items) == 1 else None
+    if isinstance(candidate, type) and issubclass(candidate, BaseModel):
+        return candidate
+    return None
 
 
 def validation_issues(exc: ValidationError) -> list[dict[str, str]]:
