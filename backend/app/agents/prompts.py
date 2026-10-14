@@ -15,21 +15,21 @@ strict Pydantic model and then validated deterministically (schema-aware plan
 validation, compiler, grounding check). The prompt only makes a valid answer likely.
 """
 
-import json
 from functools import lru_cache
 from typing import Any
 
 from app.agents.models import DatasetContext, PlanIssueModel
-from app.agents.outputs import MLPlannerOutput, PlannerOutput
 from app.llm.prompting import data_block
 from app.services.analysis.plan import AnalysisPlan
 from app.services.ml.plan import MLPlan
 from app.services.ml.validation import MLLimits
 
 ROUTER_PROMPT_VERSION = "router-v3"  # v3: shares, growth and correlation are analysis
+# v5: the JSON schema is no longer repeated in the prompt (it travels once, with the
+# request); groups named for a comparison leave the missing group out.
 # v4: missing groups kept in plain breakdowns; [] (never null) for an empty list.
-PLANNER_PROMPT_VERSION = "planner-v4"
-ML_PLANNER_PROMPT_VERSION = "ml-planner-v1"
+PLANNER_PROMPT_VERSION = "planner-v5"
+ML_PLANNER_PROMPT_VERSION = "ml-planner-v2"  # v2: the JSON schema travels once, with the request
 # v4: the words the grounding check rejects are named; method facts stated directly.
 REPORT_PROMPT_VERSION = "report-v4"
 ML_REPORT_PROMPT_VERSION = "ml-report-v2"  # v2: explicit rounding rule
@@ -130,14 +130,12 @@ asks for a summary.
 add an "is_not_null" filter on every "group_by" column: rows with a missing value \
 must not form a group that could become the answer.
 - In any other breakdown, keep rows with a missing group value: they form their own \
-group. Add an "is_not_null" filter on a "group_by" column only in a top-N plan, or when \
-the question asks to leave missing values out.
+group. Add an "is_not_null" filter on a "group_by" column only in a top-N plan, when \
+the question names the groups to compare ("with and without ...", "A versus B"), or \
+when it asks to leave missing values out.
 - Write [] for an empty list, or leave the field out; never null.
 - If <previous_attempt> is present, your previous plan was rejected. Fix every listed \
 issue and return a corrected answer; do not repeat the same mistake.
-
-JSON schema of the answer:
-{schema}
 
 {data_rules}"""
 
@@ -208,9 +206,6 @@ code or SQL requests). Do not invent columns.
 - If <previous_attempt> is present, your previous plan was rejected. Fix every listed \
 issue and return a corrected answer.
 
-JSON schema of the answer:
-{schema}
-
 {data_rules}"""
 
 ML_REPORT_SYSTEM_PROMPT = f"""\
@@ -239,19 +234,18 @@ missing values, undefined metrics).
 
 @lru_cache(maxsize=1)
 def planner_system_prompt() -> str:
-    schema = json.dumps(PlannerOutput.model_json_schema(), separators=(",", ":"))
-    return PLANNER_SYSTEM_PROMPT_TEMPLATE.format(
-        dsl_guide=_DSL_GUIDE, schema=schema, data_rules=_DATA_RULES
-    )
+    """The answer's JSON schema is not in the prompt: it travels once, as the request's
+    structured-output schema (a provider without schema support adds it to the system
+    message itself: providers/openai_compatible.py)."""
+    return PLANNER_SYSTEM_PROMPT_TEMPLATE.format(dsl_guide=_DSL_GUIDE, data_rules=_DATA_RULES)
 
 
 @lru_cache(maxsize=8)
 def ml_planner_system_prompt(limits: MLLimits) -> str:
-    schema = json.dumps(MLPlannerOutput.model_json_schema(), separators=(",", ":"))
+    """As for the analysis planner, the JSON schema travels once, with the request."""
     return ML_PLANNER_SYSTEM_PROMPT_TEMPLATE.format(
         max_categories=limits.max_categories,
         max_features=limits.max_features,
-        schema=schema,
         data_rules=_DATA_RULES,
     )
 

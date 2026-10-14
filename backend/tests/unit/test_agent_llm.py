@@ -14,9 +14,16 @@ import pytest
 
 from app.agents.grounding import _UNSUPPORTED_CLAIMS
 from app.agents.models import ColumnContext, DatasetContext
+from app.agents.nodes import DEFAULT_ML_LIMITS
 from app.agents.outputs import PlannerOutput, RouteDecision
-from app.agents.planner import LLMPlanner, PlanningRequest, UnsupportedRequestError
+from app.agents.planner import (
+    LLMPlanner,
+    PlanningRequest,
+    UnsupportedRequestError,
+    planner_schema,
+)
 from app.agents.prompts import (
+    ML_PLANNER_PROMPT_VERSION,
     ML_REPORT_PROMPT_VERSION,
     ML_REPORT_SYSTEM_PROMPT,
     PLANNER_PROMPT_VERSION,
@@ -24,6 +31,7 @@ from app.agents.prompts import (
     REPORT_SYSTEM_PROMPT,
     ROUTER_PROMPT_VERSION,
     ROUTER_SYSTEM_PROMPT,
+    ml_planner_system_prompt,
     planner_system_prompt,
     report_user_message,
 )
@@ -105,6 +113,7 @@ def test_planner_request_is_versioned_bounded_and_carries_no_identifiers() -> No
     [plan_request] = requests(fake, "plan")
     assert plan_request.prompt_version == PLANNER_PROMPT_VERSION
     assert plan_request.system == planner_system_prompt()
+    assert plan_request.json_schema == planner_schema()  # the schema travels with the request
     assert plan_request.max_output_tokens == make_settings().llm_max_output_tokens
     assert extract_block(plan_request.user, "user_question") == {
         "question": "total revenue by category"
@@ -555,12 +564,25 @@ def test_prompts_state_the_answer_rules() -> None:
         planner_system_prompt()
     )
     assert "These words are rejected automatically wherever they appear" in REPORT_SYSTEM_PROMPT
+    # v5: named groups in a comparison leave the missing group out.
+    assert "the question names the groups to compare" in planner_system_prompt()
     assert (
         ROUTER_PROMPT_VERSION,
         PLANNER_PROMPT_VERSION,
+        ML_PLANNER_PROMPT_VERSION,
         REPORT_PROMPT_VERSION,
         ML_REPORT_PROMPT_VERSION,
-    ) == ("router-v3", "planner-v4", "report-v4", "ml-report-v2")
+    ) == ("router-v3", "planner-v5", "ml-planner-v2", "report-v4", "ml-report-v2")
+
+
+def test_planner_prompts_do_not_repeat_the_answer_schema() -> None:
+    """The schema travels once, as the request's structured-output schema: the planning
+    request used to carry it twice (in the prompt as well), which made it too large for
+    a free tier's per-request limit."""
+    for prompt in (planner_system_prompt(), ml_planner_system_prompt(DEFAULT_ML_LIMITS)):
+        assert "$defs" not in prompt
+        assert "JSON schema of the answer" not in prompt
+    assert len(planner_system_prompt()) < 6_000  # it was 17,406 characters with the schema
 
 
 def test_every_word_the_report_prompt_bans_is_one_the_grounding_check_rejects() -> None:

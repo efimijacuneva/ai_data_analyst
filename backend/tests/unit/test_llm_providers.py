@@ -7,6 +7,7 @@ without any network access or real key.
 
 import json
 import logging
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -16,6 +17,7 @@ import openai
 import pytest
 
 from app.agents.outputs import RouteDecision
+from app.agents.planner import DEMO_CATALOG, LLMPlanner, PlanningRequest
 from app.llm.base import StructuredRequest
 from app.llm.errors import (
     LLMAuthenticationError,
@@ -30,8 +32,10 @@ from app.llm.errors import (
     LLMUnavailableError,
 )
 from app.llm.providers.anthropic import AnthropicProvider
+from app.llm.providers.fake import FakeLLMProvider
 from app.llm.providers.openai_compatible import OpenAICompatibleProvider
 from app.llm.structured import LLMCallRecorder, generate
+from tests.agent_fakes import sales_context
 
 FAKE_KEY = "sk-test-not-a-real-key-0123456789"
 ROUTE_JSON = '{"intent": "analysis", "reason": "A grouped total."}'
@@ -303,6 +307,54 @@ def test_openai_json_object_mode_and_temperature() -> None:
     body = transport.body()
     assert body["response_format"] == {"type": "json_object"}
     assert body["temperature"] == 0.2
+
+
+def _schema_copies(request: httpx2.Request) -> int:
+    """How many copies of a JSON schema an HTTP request carries: each has one "$defs" key
+    (its references, "#/$defs/...", are not counted)."""
+    return len(re.findall(r"\$defs(?!/)", request.content.decode()))
+
+
+def _planning_request() -> StructuredRequest:
+    """The analysis planner's real request (its prompt and schema), for the sales sample."""
+    plan = {"decision": "plan", "plan": DEMO_CATALOG["total revenue by category"], "reason": None}
+    fake = FakeLLMProvider(script={"plan": [plan]})
+    question = "total revenue by category"
+    LLMPlanner(fake, max_output_tokens=4096, recorder=None).create_plan(
+        PlanningRequest(question=question, context=sales_context())
+    )
+    [request] = fake.requests
+    return request
+
+
+@pytest.mark.parametrize("response_format", ["json_schema", "json_object"])
+def test_openai_a_planning_request_carries_its_schema_exactly_once(response_format: str) -> None:
+    """It used to carry it twice (in the planner prompt and as the answer format)."""
+    request = _planning_request()
+    transport = Recorder(openai_completion())
+
+    make_openai(transport, response_format=response_format).complete(request)
+
+    assert _schema_copies(transport.requests[0]) == 1
+    body = transport.body()
+    system = body["messages"][0]["content"]
+    if response_format == "json_schema":
+        assert body["response_format"]["json_schema"]["schema"] == request.json_schema
+        assert system == request.system
+    else:  # plain JSON mode carries no schema: the provider adds it to the system message
+        assert body["response_format"] == {"type": "json_object"}
+        prompt, schema = system.split("\n\nJSON schema of the answer:\n")
+        assert (prompt, json.loads(schema)) == (request.system, request.json_schema)
+
+
+def test_anthropic_a_planning_request_carries_its_schema_exactly_once() -> None:
+    request = _planning_request()
+    transport = Recorder(anthropic_message())
+
+    make_anthropic(transport).complete(request)
+
+    assert _schema_copies(transport.requests[0]) == 1
+    assert transport.body()["output_config"]["format"]["schema"] == request.json_schema
 
 
 @pytest.mark.parametrize(

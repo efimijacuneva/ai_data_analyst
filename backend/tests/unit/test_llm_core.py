@@ -27,7 +27,12 @@ from app.llm.providers.fake import FakeLLMProvider
 from app.llm.providers.openai_compatible import OpenAICompatibleProvider
 from app.llm.schema import SchemaDerivationError, provider_json_schema
 from app.llm.structured import MAX_RESPONSE_CHARS, LLMCallRecorder, generate, parse_output
-from app.services.analysis.plan import MAX_EXPRESSION_DEPTH, AnalysisPlan
+from app.services.analysis.plan import (
+    MAX_AGGREGATIONS,
+    MAX_EXPRESSION_DEPTH,
+    MAX_FILTERS,
+    AnalysisPlan,
+)
 from tests.conftest import TEST_JWT_SECRET, UNREACHABLE_DATABASE_URL, make_settings
 
 FAKE_KEY = "sk-test-not-a-real-key-0123456789"
@@ -330,6 +335,34 @@ def test_plans_sent_to_the_api_are_validated_as_they_are() -> None:
     """Only model answers go through absent_for_null; /query keeps a null list an error."""
     with pytest.raises(ValidationError):
         AnalysisPlan.model_validate({**VALID_PLAN, "having": None})
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {
+            "filters": [
+                {"column": "revenue", "op": "gt", "value": i} for i in range(MAX_FILTERS + 1)
+            ]
+        },
+        {
+            "aggregations": [
+                {"function": "sum", "column": "revenue", "alias": f"a{i}"}
+                for i in range(MAX_AGGREGATIONS + 1)
+            ]
+        },
+    ],
+    ids=["too many filters", "too many aggregations"],
+)
+def test_field_limits_are_enforced_although_the_prompt_no_longer_states_them(
+    overrides: dict[str, Any],
+) -> None:
+    """The planner prompt stopped repeating the schema (and its limits); the strict model
+    still enforces every limit, so an answer over one is rejected (and repaired)."""
+    with pytest.raises(LLMSchemaValidationError) as info:
+        parse_output(_plan_output(**overrides), "complete", PlannerOutput)
+
+    assert "too_long" in {issue["code"] for issue in info.value.issues}
 
 
 @pytest.mark.parametrize(

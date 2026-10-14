@@ -100,7 +100,7 @@ exposed to a model (tested: the request type has exactly these fields and both p
 |---|---|---|
 | `fake` (default) | `FakeLLMProvider` | offline, deterministic; scripted replies (valid, malformed, invalid, truncated, refusals, exceptions) for tests; backed by the **demo responder** for key-less runs |
 | `anthropic` | `AnthropicProvider`, official `anthropic` SDK, Messages API | structured output via `output_config.format` (JSON schema); stable system prompt marked for prompt caching; optional `LLM_EFFORT`; `LLM_BASE_URL` optional (gateway); no sampling parameters (current Claude models reject them, so `LLM_TEMPERATURE` is refused at startup) |
-| `openai_compatible` | `OpenAICompatibleProvider`, official `openai` SDK, Chat Completions | any compatible service (`LLM_BASE_URL` required): `response_format` `json_schema` (non-strict) or `json_object` (`LLM_OPENAI_RESPONSE_FORMAT`); `max_tokens`; optional `LLM_TEMPERATURE` |
+| `openai_compatible` | `OpenAICompatibleProvider`, official `openai` SDK, Chat Completions | any compatible service (`LLM_BASE_URL` required): `response_format` `json_schema` (non-strict) or `json_object` (`LLM_OPENAI_RESPONSE_FORMAT`; the schema is then appended to the system message, as plain JSON mode carries none); `max_tokens`; optional `LLM_TEMPERATURE` |
 
 **Groq (used live, 2026-09-28).** A no-download option with a free plan: `LLM_PROVIDER=openai_compatible`,
 `LLM_BASE_URL=https://api.groq.com/openai/v1`, `LLM_MODEL=openai/gpt-oss-120b`, and a key from
@@ -179,14 +179,20 @@ answer; the strict Pydantic model remains the boundary. `AnalysisPlan` itself is
 | Task | Version | Input the model sees | Output cap |
 |---|---|---|---|
 | route | `router-v3` (v2 adds `ml`; v3 names shares, growth and correlation as analysis) | the question only (no dataset access happens before routing) | 512 tokens |
-| plan | `planner-v4` | question + bounded dataset context (+ previous plan and issues when repairing); v4: other breakdowns keep the missing group (an `is_not_null` filter on a group key only for top-N, or when asked), and an empty list is `[]`, never `null`; v3 adds conditional aggregation, measures and correlation, and forbids computing numbers itself; v2 asks for an `is_not_null` filter on the group keys of top-N plans (also enforced in code, section 4) | `LLM_MAX_OUTPUT_TOKENS` (4,096) |
-| ml_plan | `ml-planner-v1` | question + bounded dataset context (+ previous MLPlan and issues); rules for task type, target, feature choice (no ids, dates, high-cardinality text, target-derived columns) and the `MLPlannerOutput` schema | `LLM_MAX_OUTPUT_TOKENS` |
+| plan | `planner-v5` | question + bounded dataset context (+ previous plan and issues when repairing); v5: the JSON schema is no longer repeated in the prompt (it travels once, with the request: 17,406 → 4,715 characters of instructions), and groups named for a comparison ("with and without", "A versus B") leave the missing group out; v4: other breakdowns keep the missing group (an `is_not_null` filter on a group key only for top-N, or when asked), and an empty list is `[]`, never `null`; v3 adds conditional aggregation, measures and correlation, and forbids computing numbers itself; v2 asks for an `is_not_null` filter on the group keys of top-N plans (also enforced in code, section 4) | `LLM_MAX_OUTPUT_TOKENS` (4,096) |
+| ml_plan | `ml-planner-v2` | question + bounded dataset context (+ previous MLPlan and issues); rules for task type, target, feature choice (no ids, dates, high-cardinality text, target-derived columns); v2: the `MLPlannerOutput` schema travels once, with the request, not also in the prompt | `LLM_MAX_OUTPUT_TOKENS` |
 | report | `report-v4` / `ml-report-v2` | the report facts (section 3.5) (+ grounding issues when regenerating); v4 names the words the grounding check rejects anywhere ("because", "due to", ...), also when they would describe the method, and asks for method facts stated directly; the regeneration request no longer says "rejected because"; v3: quote engine-computed shares, growth and correlations (with strength and pairs), never as causes; v2 adds an explicit rounding rule (two decimals, or three significant digits below 1); the ML variant forbids causal readings of feature importance and promises about future performance | 2,048 tokens |
 
 Each system prompt is a static, versioned constant: the role, the capabilities of the plan
-language (a DSL guide plus the `PlannerOutput` JSON schema for the planner), the rules, and a
-shared data-handling block (no SQL, no Python, no tools, no files, no network, no credentials,
-answer only with the schema). The version is recorded with every call.
+language (a DSL guide for the planner), the rules, and a shared data-handling block (no SQL, no
+Python, no tools, no files, no network, no credentials, answer only with the schema). The version
+is recorded with every call. The answer's JSON schema is not part of any prompt: it travels once
+with every request, as the provider's structured-output schema (`json_schema` / `output_config`)
+or, in plain JSON mode, appended to the system message by the provider. A planning request used
+to carry it twice (about 7,300 input tokens, close to Groq's free 8,000-token per-request limit;
+the effect of the change on a real provider is measured by the next real-model run). Field limits
+(numbers of filters, aggregations, ...) stay enforced by the strict model, whatever the prompt
+says.
 
 **Dataset context sent to the planner** (`llm_dataset_context`): dataset name, row count, whether
 the profile was sampled, and per column name, Arrow and logical type, semantic type, missing %,

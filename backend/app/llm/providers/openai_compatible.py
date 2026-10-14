@@ -4,14 +4,16 @@ Works with any service exposing ``/chat/completions`` (OpenAI itself, vLLM, Olla
 LiteLLM, OpenRouter, ...). Nothing here assumes the service *is* OpenAI:
 
 * ``response_format`` is ``json_schema`` (non-strict) by default, or ``json_object``
-  (plain JSON mode) for services without schema support; either way the answer is
-  validated by the strict Pydantic model afterwards;
+  (plain JSON mode) for services without schema support, where the schema is appended to
+  the system message instead; either way the model sees the schema once, and the answer
+  is validated by the strict Pydantic model afterwards;
 * ``max_tokens`` (not ``max_completion_tokens``) for the widest compatibility;
 * timeouts/retries/error mapping as in the Anthropic provider; an answer the service itself
   rejected as invalid JSON (Groq: ``json_validate_failed``) is a malformed answer, repairable
   like one received here, not a failed request.
 """
 
+import json
 import logging
 import re
 from typing import Literal
@@ -88,8 +90,14 @@ class OpenAICompatibleProvider:
             if self._response_format == "json_schema"
             else {"type": "json_object"}
         )
+        system = request.system
+        if self._response_format == "json_object":
+            # Plain JSON mode carries no schema, and prompts do not repeat it (it travels with
+            # the request): the model reads it once, here.
+            schema = json.dumps(request.json_schema, separators=(",", ":"))
+            system = f"{system}\n\nJSON schema of the answer:\n{schema}"
         messages: list[ChatCompletionMessageParam] = [
-            {"role": "system", "content": request.system},
+            {"role": "system", "content": system},
             {"role": "user", "content": request.user},
         ]
         try:

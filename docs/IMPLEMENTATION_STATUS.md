@@ -494,3 +494,26 @@ Follow-ups from the read-only project audit (2026-10-06):
   effect on the real model is measured by the next full Groq run (new prompt versions and case
   file: a new run directory).
 
+### Schema sent once, comparison rule, growth case (2026-10-14)
+
+- **Groq run with the v4 prompts** (`eval-runs/groq-final`): 22 of 24 scored cases passed, no
+  plan was rejected for its structure (the `null` rule works) and no second planning call was
+  needed; 5 of 29 cases were refused as too large for the free tier on the *first* plan
+  request (about 7,335 input tokens). A test with `LLM_MAX_OUTPUT_TOKENS=2048` on those 5: 3
+  went through (all passed), 2 were still refused, so the answer allowance is not the cause.
+- **Cause:** 73% of the planner prompt (12,738 of 17,406 characters) was the answer's JSON
+  schema, which also travels with every request as the structured-output schema: the model got
+  it twice. **Fix:** `planner-v5` and `ml-planner-v2` no longer repeat it (4,715 characters of
+  planner instructions). In plain JSON mode (`json_object`, no schema in the request) the
+  OpenAI-compatible provider appends it to the system message, so every request carries it
+  exactly once. Field limits stay enforced by the strict model.
+- **Comparison rule:** named groups in a comparison ("with and without", "A versus B") leave the
+  missing group out (`compare-extracurricular` had returned the missing group as a third one).
+- **Evaluation case** `growth-from-a-missing-baseline`: asks "by what percentage" (the model had
+  read "how much higher" as a difference, a valid reading), and checks only the alias-free part
+  of the warning (the expected text named the offline script's aliases, which no real model
+  uses).
+- Verified offline only (fake provider): 1737 backend tests passed (unit 1398, API 238,
+  integration 101), 99% branch coverage, ruff and mypy strict clean, evaluation 43/43. Whether
+  the free tier's request-size refusals are gone is shown only by the next real-model run.
+

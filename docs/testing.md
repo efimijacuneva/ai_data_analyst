@@ -72,7 +72,13 @@ make frontend-check  # frontend only: format check, lint, typecheck, unit tests
 These run `docker compose run --rm api pytest --cov` inside the dev image. `TEST_DATABASE_URL`
 is injected by Compose.
 
-Current suite: **1731 tests** (unit 1392, API 238, integration 101), 99% branch coverage.
+Current suite: **1737 tests** (unit 1398, API 238, integration 101), 99% branch coverage.
+
+**Schema sent once** added 6 tests: the planner's real request carries its JSON schema exactly
+once in schema mode, in plain JSON mode (appended to the system message) and with Anthropic
+(`test_llm_providers.py`, 3); field limits are still enforced although the prompt no longer
+states them (`test_llm_core.py`, 2); the planner prompts do not repeat the schema
+(`test_agent_llm.py`, 1).
 
 **Null for "nothing", prompts v4** added 10 tests: a plan with `null` for every empty list and
 no `reason` (the real model's most frequent unusable answer) is accepted at once; a wrong type,
@@ -284,31 +290,35 @@ none needing MLflow infrastructure:
 
 LLM integration (suite then 809 tests, 98.6%) added 231:
 
-- `test_llm_providers.py` (43): Anthropic and OpenAI-compatible providers through the real SDKs
+- `test_llm_providers.py` (46): Anthropic and OpenAI-compatible providers through the real SDKs
   over a mock transport: request shape (system prompt caching, `output_config`/`response_format`,
   no tools, no sampling parameters for Anthropic), configurable base URL, usage metadata, stop
   reasons, timeout, connection failure, 401/403/429/5xx/529/4xx mapping, **no key or upstream
   text in errors or logs**, bounded SDK retries (transient retried, auth not), malformed answers;
   an answer the service rejected as invalid JSON (Groq `json_validate_failed`) is a repairable
   `LLM_MALFORMED_OUTPUT` and the rejected text is never read; a rejected request keeps only its
-  HTTP status and an identifier-like error code.
-- `test_llm_core.py` (68): configuration (fake needs no key; missing model/key/base URL,
+  HTTP status and an identifier-like error code; the planner's real request carries its JSON
+  schema exactly once (counted in the HTTP body) with `json_schema`, with `json_object` (where
+  the provider appends it to the system message) and with Anthropic.
+- `test_llm_core.py` (70): configuration (fake needs no key; missing model/key/base URL,
   temperature with Anthropic, bounds; key never echoed), factory selection, fake provider,
   structured output (valid plan, missing field, invalid enum, wrong type, unknown field,
   SQL smuggled into a plan, inconsistent envelope, too-deep expression, malformed/fenced/empty
   JSON, truncation, oversize, refusal; `null` for an empty list and a left-out `reason`
-  accepted, every other `null` or left-out field still rejected, API plans not normalized),
-  call records and safe logging, schema derivation
+  accepted, every other `null` or left-out field still rejected, API plans not normalized;
+  field limits enforced although the prompt no longer states them), call records and safe
+  logging, schema derivation
   (closed, non-recursive, refs resolve, depth unrolled; mutual recursion refused), data blocks,
   app startup with and without an LLM.
 - `test_grounding.py` (39): supported statements pass (rounding, currency, percentages of
   ratios, dates and their parts); invented metrics, wrong numbers, computed shares/differences,
   unknown categories, unknown dates and causal/predictive/correlational/prescriptive claims are
   flagged; the fact-only narrative always passes.
-- `test_agent_llm.py` (41): the graph through the provider abstraction with the fake provider:
+- `test_agent_llm.py` (42): the graph through the provider abstraction with the fake provider:
   successful planning and grounded report, a plan with `null` for empty lists used at the first
   attempt, prompt rules and versions (every word the report prompt bans is one the grounding
-  check rejects; the retry messages use none), unsupported request (`cannot_plan`), repair of
+  check rejects; the retry messages use none; the planner prompts do not repeat the answer
+  schema), unsupported request (`cannot_plan`), repair of
   invalid plans and unusable answers, exhausted attempts, provider errors on routing and
   planning, refusals, routing that fails closed, narrative regeneration and fact-only fallback,
   **prompt injection** through column names, values, dataset name and question, a scripted
