@@ -181,7 +181,7 @@ answer; the strict Pydantic model remains the boundary. `AnalysisPlan` itself is
 | route | `router-v3` (v2 adds `ml`; v3 names shares, growth and correlation as analysis) | the question only (no dataset access happens before routing) | 512 tokens |
 | plan | `planner-v5` | question + bounded dataset context (+ previous plan and issues when repairing); v5: the JSON schema is no longer repeated in the prompt (it travels once, with the request: 17,406 → 4,715 characters of instructions), and groups named for a comparison ("with and without", "A versus B") leave the missing group out; v4: other breakdowns keep the missing group (an `is_not_null` filter on a group key only for top-N, or when asked), and an empty list is `[]`, never `null`; v3 adds conditional aggregation, measures and correlation, and forbids computing numbers itself; v2 asks for an `is_not_null` filter on the group keys of top-N plans (also enforced in code, section 4) | `LLM_MAX_OUTPUT_TOKENS` (4,096) |
 | ml_plan | `ml-planner-v2` | question + bounded dataset context (+ previous MLPlan and issues); rules for task type, target, feature choice (no ids, dates, high-cardinality text, target-derived columns); v2: the `MLPlannerOutput` schema travels once, with the request, not also in the prompt | `LLM_MAX_OUTPUT_TOKENS` |
-| report | `report-v4` / `ml-report-v2` | the report facts (section 3.5) (+ grounding issues when regenerating); v4 names the words the grounding check rejects anywhere ("because", "due to", ...), also when they would describe the method, and asks for method facts stated directly; the regeneration request no longer says "rejected because"; v3: quote engine-computed shares, growth and correlations (with strength and pairs), never as causes; v2 adds an explicit rounding rule (two decimals, or three significant digits below 1); the ML variant forbids causal readings of feature importance and promises about future performance | 2,048 tokens |
+| report | `report-v4` / `ml-report-v3` | the report facts (section 3.5) (+ grounding issues when regenerating); v4 names the words the grounding check rejects anywhere ("because", "due to", ...), also when they would describe the method, and asks for method facts stated directly; the regeneration request no longer says "rejected because"; v3: quote engine-computed shares, growth and correlations (with strength and pairs), never as causes; v2 adds an explicit rounding rule (two decimals, or three significant digits below 1); the ML variant forbids causal readings of feature importance and promises about future performance, and (`ml-report-v3`) names the words the check rejects in an ML report, where only "predict..." is allowed | 2,048 tokens |
 
 Each system prompt is a static, versioned constant: the role, the capabilities of the plan
 language (a DSL guide for the planner), the rules, and a shared data-handling block (no SQL, no
@@ -308,7 +308,10 @@ The result is a validated `RouteDecision`; `ROUTES = {"analysis": "analysis", "m
 maps it to a route. `unsupported` (forecasting, clustering, NLP, deep learning, anything else)
 → `UNSUPPORTED_REQUEST` with the router's reason; an answer that does not parse into a
 `RouteDecision` (unknown intent such as `clustering`, a node name, extra fields, refusal) →
-`INTENT_NOT_RECOGNIZED`. Both fail closed without touching the dataset.
+`INTENT_NOT_RECOGNIZED`. Both fail closed without touching the dataset. A routing call refused
+for another reason keeps its own code: a provider failure (`LLM_TIMEOUT`, ...) or the account's
+daily LLM limit (`LLM_USAGE_LIMIT_EXCEEDED`, 429, as at the planning call; it used to be reported
+as `INTENT_NOT_RECOGNIZED`).
 
 **ML planning** mirrors analysis planning: `MLPlanningRequest` (question, context,
 attempt, issues, previous `MLPlan`), one provider call per attempt, the same repair table
@@ -352,7 +355,7 @@ exception type only) and never affect the call.
 | `status` | Cause (`fatal_error.kind`) | Codes | HTTP |
 |---|---|---|---|
 | `succeeded` | complete (visualization or narrative problems only add warnings) | | 200 |
-| `planning_failed` | `planning` | `UNSUPPORTED_REQUEST`, `INTENT_NOT_RECOGNIZED`, `LLM_REFUSED`, `PLANNING_FAILED` | 422 |
+| `planning_failed` | `planning` | `UNSUPPORTED_REQUEST`, `INTENT_NOT_RECOGNIZED`, `LLM_REFUSED`, `PLANNING_FAILED` (422); `LLM_USAGE_LIMIT_EXCEEDED` at routing or planning (429) | 422 / 429 |
 | `validation_failed` | `validation` | `INVALID_ANALYSIS_PLAN` (a well-formed plan that breaks the dataset's rules), `PLANNING_ATTEMPTS_EXHAUSTED`, `LLM_SCHEMA_MISMATCH` (an answer of the wrong structure, any task), `LLM_MALFORMED_OUTPUT`, `LLM_OUTPUT_TOO_LONG`, `PLAN_NOT_STRUCTURED` | 422 |
 | `validation_failed` | `validation` (ML) | `INVALID_ML_PLAN`, ML data rules (`ML_SINGLE_CLASS`, `ML_TOO_FEW_ROWS`, `ML_TARGET_LEAKAGE`, ...) | 422 |
 | `execution_failed` | `execution` | engine limits and failures; ML limits (`ML_TOO_MANY_ROWS`, `ML_MATRIX_TOO_LARGE`, `ML_TRAINING_TIMEOUT`, `ML_MEMORY_LIMIT`, `ML_MODEL_TOO_LARGE`), `ML_TRACKING_UNAVAILABLE` (503), `ML_TRAINING_FAILED` (500) | 422 (500/503 for data/storage/MLflow) |

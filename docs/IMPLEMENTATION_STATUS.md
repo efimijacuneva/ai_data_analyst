@@ -531,3 +531,22 @@ Follow-ups from the read-only project audit (2026-10-06):
   (`growth-from-a-missing-baseline`). Accepted rather than chased with further runs.
 - Documentation only (testing.md, this file, README); no code changed.
 
+### Cleanup after the real-model evaluation (2026-10-16)
+
+- **Router-stage daily limit** (application): a routing call refused by the account's daily LLM
+  limit failed the job as `INTENT_NOT_RECOGNIZED` (422, "could not be classified"). It now keeps
+  `LLM_USAGE_LIMIT_EXCEEDED` (429), as at the planning call, and is not retried; malformed,
+  wrong-structure and refused routing answers still fail closed as before.
+- **ML summary prompt** `ml-report-v3`: names the words the grounding check rejects in an ML
+  report (only "predict..." is allowed there). A real Groq prediction job had fallen back to the
+  fact-only summary.
+- **Evaluation:** a call's recorded latency leaves out its measured pacing wait (records written
+  earlier keep their values); the score's reasons describe a plan only once it passed validation
+  ("no validated plan" otherwise), so no rejected answer appears in a record.
+- **Tooling:** ruff ignores the local `eval-runs/` folder (`extend-exclude`).
+- **Decision records:** ADR-031 names the paced command; ADR-025's limitation now points at
+  real-provider runs; **ADR-033** records the paced real-model evaluation, `null` as "left out"
+  in model answers and the schema sent once.
+- Verified offline only (fake provider): 1748 backend tests passed (unit 1408, API 239,
+  integration 101), 99% branch coverage, ruff and mypy strict clean, evaluation 43/43.
+

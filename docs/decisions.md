@@ -542,7 +542,8 @@ brief requires not trusting generated text).
 
 *Limitations:* the grounding check is lexical and English-oriented (it cannot verify that a
 correct number is attributed to the right category); provider-side limits on schema complexity
-are only exercised by the opt-in real-provider smoke test; the synchronous endpoint held the
+and request size are exercised only by real-provider runs (the real-model evaluation, ADR-033);
+the synchronous endpoint held the
 request for the whole LLM round trip (resolved by background jobs, ADR-028).
 
 ## ADR-026: ML engine: allowlisted scikit-learn pipelines, isolated training, pickle-free artifacts
@@ -822,8 +823,8 @@ plan (route, plan shape, stable failure codes, per-call error codes) and narrati
 grounding status, every number traceable to the answer, required mentions, forbidden claims).
 The baseline scripts the model's answers with the fake provider, including failures a real model
 cannot be asked to produce (malformed JSON, cut-off output, timeouts, rate limits, invented
-numbers). The same cases run against the configured provider with `--mode configured`, which
-skips the injected-failure cases.
+numbers). The same cases run against the configured provider with `--mode configured --run-dir
+<dir>` (paced, budgeted and resumable: ADR-033), which skips the injected-failure cases.
 
 *Alternatives:* LLM-as-judge scoring (rejected as a gate: subjective, costly, non-deterministic);
 golden narratives (brittle: any rewording fails); evaluating against the live API (needs the
@@ -862,3 +863,49 @@ ungroundable); Spearman or significance tests (out of scope; reported as unsuppo
 *Consequences:* the same questions work through `POST /query` and the workflow; old plans and
 stored results stay valid (all new fields are optional). The planner prompt grows by a few
 hundred tokens. Period-over-period trends (`LAG`) remain a follow-up.
+
+---
+
+## ADR-033: Real-model evaluation on a free tier, `null` as "left out", the schema sent once
+**Status:** Accepted · implemented
+
+*Context:* the scripted baseline (ADR-031) proves the pipeline, not a model. A free API tier
+(Groq: 8,000 tokens per minute, about 200,000 per day) cannot take the 29 real-model cases back
+to back, and a rate limit or an outage says nothing about the model. Running the cases against
+Groq `openai/gpt-oss-120b` then showed two costly mismatches between what a model sends and
+what the application accepted.
+
+*Decisions:*
+1. **Paced, budgeted, resumable real-model runs** (`backend/evals/pacing.py`, `store.py`,
+   `compare.py`). Every call waits for a request gap and for room in a 60-second token window, and
+   is refused before it is sent when it would pass the daily budget (a ledger shared by all runs).
+   Each finished case is appended to a run directory whose manifest (provider, model, prompt
+   versions, case and data hashes, the settings that change answers) must match to resume. A case
+   cut short by the provider or the budget is not scored (a transient failure runs once more); a
+   request refused as too large for the tier is stored as not scored and the run goes on. Records
+   keep the scores, call metadata (latency without the pacing wait), the summary, the validated
+   plan and its SQL (without parameter values), and rejected planning attempts as field paths and
+   rule codes only; never a prompt or the text of a rejected answer.
+2. **`null` and "left out" mean the same in a model's answer** (`structured.absent_for_null`, the
+   one exception to ADR-025's strict parsing): `null` in an optional list field takes its default
+   (an empty list), and a left-out field that allows `null` is `null`. A wrong type, a `null`
+   required list and a left-out field that does not allow `null` stay errors; plans sent to the
+   API are not normalized. A third of the real model's first plans wrote `"having": null` for "no
+   conditions", and each rejection cost a second planning call.
+3. **The answer's JSON schema is sent once per request:** as the provider's structured-output
+   schema (`json_schema`, `output_config`), or appended to the system message by the provider in
+   plain JSON mode. Prompts no longer embed it (`planner-v5`, `ml-planner-v2`): the planner prompt
+   had carried it too (73% of its text), which put planning requests at the free tier's
+   per-request limit.
+
+*Alternatives:* unpaced runs (rejected: rate limits would be scored as model failures); a paid
+tier (not needed once paced); accepting more than `null` (rejected: that is guessing); keeping
+the schema in the prompt and shortening the language guide instead (rejected: the duplicate was
+the cause, and removing it cut a planning request from about 7,500 to about 4,300 tokens).
+
+*Consequences:* a full run takes one to two days on the free tier and costs nothing; new prompt
+versions or cases need a new run directory. Final run (`planner-v5`): 27 of 29 cases passed, none
+refused, about 6,500 tokens per question (the first run passed 69% of the cases it could score);
+results and known limitations in [testing.md](testing.md#real-model-results-groq-gpt-oss-120b-free-tier).
+The planner prompt no longer states the field limits; the strict model still enforces them, at
+the cost of a repair if a model exceeds one.

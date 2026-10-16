@@ -177,6 +177,21 @@ def test_a_conditional_count_per_group_is_not_a_filter_on_the_rows(
     assert any("('Performance Index', 'gt') missing" in r for r in result.reasons)
 
 
+def test_a_rejected_plan_is_not_described_in_the_score(
+    dataset: LocalDataset, settings: Settings
+) -> None:
+    """A plan that never passed validation is the model's answer: the reasons say so, without
+    quoting it (a valid plan is still described: see the tests above)."""
+    unknown_column = {"aggregations": [{"function": "avg", "column": "Shoe Size", "alias": "a"}]}
+
+    result = _run(_with_plan("avg-performance", unknown_column), dataset, settings)
+
+    assert result.layers["plan"] == "fail"
+    assert "plan: no validated plan" in result.reasons
+    assert any("PLANNING_ATTEMPTS_EXHAUSTED" in r for r in result.reasons)
+    assert not any("Shoe Size" in reason for reason in result.reasons)
+
+
 def _correlation_case(column: str, other_column: str) -> Case:
     """The correlation case, with the model's plan correlating these two columns."""
     case = _case("correlation-coefficient")

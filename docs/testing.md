@@ -72,7 +72,17 @@ make frontend-check  # frontend only: format check, lint, typecheck, unit tests
 These run `docker compose run --rm api pytest --cov` inside the dev image. `TEST_DATABASE_URL`
 is injected by Compose.
 
-Current suite: **1737 tests** (unit 1398, API 238, integration 101), 99% branch coverage.
+Current suite: **1748 tests** (unit 1408, API 239, integration 101), 99% branch coverage.
+
+**Cleanup after the real-model evaluation** added 11 tests: a routing call over the daily LLM
+limit reports `LLM_USAGE_LIMIT_EXCEEDED` (429) while malformed, wrong-structure and refused
+routing answers still fail closed and provider errors keep their codes (`test_agent_llm.py`, 5),
+and through the worker the job fails with that code, no request is sent and nothing is retried
+(`test_abuse_protection.py`, 1); every word the ML report prompt bans is one the ML-mode check
+rejects (`test_agent_llm.py`, 1); the paced provider measures each call's real wait and a
+recorded latency leaves it out, while latencies without one wait per call stay as measured
+(`test_evaluation_paced.py`, 3); a rejected plan is not described in the score's reasons
+(`test_evaluation.py`, 1).
 
 **Schema sent once** added 6 tests: the planner's real request carries its JSON schema exactly
 once in schema mode, in plain JSON mode (appended to the system message) and with Anthropic
@@ -314,7 +324,7 @@ LLM integration (suite then 809 tests, 98.6%) added 231:
   ratios, dates and their parts); invented metrics, wrong numbers, computed shares/differences,
   unknown categories, unknown dates and causal/predictive/correlational/prescriptive claims are
   flagged; the fact-only narrative always passes.
-- `test_agent_llm.py` (42): the graph through the provider abstraction with the fake provider:
+- `test_agent_llm.py` (48): the graph through the provider abstraction with the fake provider:
   successful planning and grounded report, a plan with `null` for empty lists used at the first
   attempt, prompt rules and versions (every word the report prompt bans is one the grounding
   check rejects; the retry messages use none; the planner prompts do not repeat the answer
@@ -490,8 +500,10 @@ as `{attempt, stage, path, code}` (`evals/diagnostics.py`): `stage` says whether
 answer had the wrong structure (`answer`) or a well-formed plan broke the dataset's rules
 (`validation`); the path keeps only schema field names and list positions (a key the model
 invented becomes `*`), and no message or text of a rejected answer is stored. The score's
-reasons still describe the last plan the workflow held, as in offline runs. Exit status of a
-configured run: 0 every selected case finished and
+reasons describe a plan only once it passed validation ("no validated plan" otherwise), in
+offline runs too. A call's recorded latency leaves out the time it waited for the pacer (each
+call's real wait is measured; records written before this keep their latencies). Exit status
+of a configured run: 0 every selected case finished and
 passed, 1 a case failed, 3 stopped early or cases left (run the same command again), 4 the run
 directory cannot be used.
 
@@ -541,8 +553,9 @@ case, refused as too large in every earlier run, passed. Its two failures give n
   right, but the model explained the missing value with "because" in both attempts, so the
   grounding check rejected the text and the fact-only summary was shown.
 
-The comparison reports' latency figures include the pacing waits, so they are not the model's
-response times.
+These runs were recorded before the evaluation left the pacing wait out of a call's latency, so
+their latency figures include the waits and are not the model's response times; runs recorded
+since report the call alone.
 
 ### Known limitations of the evaluation
 

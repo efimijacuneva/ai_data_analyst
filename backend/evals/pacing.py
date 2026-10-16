@@ -232,6 +232,9 @@ class PacedProvider:
         self._inner = inner
         self._pacer = pacer
         self.too_large_requests = 0  # refused as larger than the provider accepts
+        # Real milliseconds each call spent waiting for the pacer, in call order (one per
+        # call, also for a refused one): the call's recorded latency includes this wait.
+        self.waits_ms: list[float] = []
 
     @property
     def name(self) -> str:
@@ -242,7 +245,11 @@ class PacedProvider:
         return self._inner.model
 
     def complete(self, request: StructuredRequest) -> LLMResponse:
-        self._pacer.before_call(request.task)  # may refuse: then no request is made
+        started = time.perf_counter()
+        try:
+            self._pacer.before_call(request.task)  # may refuse: then no request is made
+        finally:
+            self.waits_ms.append(round((time.perf_counter() - started) * 1000, 2))
         spent = self._pacer.estimate(request.task)  # unless the provider reports its usage
         try:
             response = self._inner.complete(request)

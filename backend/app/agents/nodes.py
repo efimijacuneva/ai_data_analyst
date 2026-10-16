@@ -68,7 +68,7 @@ from app.agents.visualization import (
     plan_visualization,
 )
 from app.core.errors import AppError, NotFoundError
-from app.llm.errors import LLMError, LLMOutputError, LLMProviderError
+from app.llm.errors import LLMError, LLMOutputError, LLMProviderError, LLMRefusalError
 from app.llm.structured import LLMCallRecorder
 from app.observability.base import NOOP_TRACE, NOOP_TRACER, Tracer, WorkflowTrace
 from app.services.analysis.errors import InvalidPlanError, PlanIssue
@@ -282,7 +282,7 @@ def orchestrator(state: WorkflowState, context: WorkflowContext) -> Update:
         decision = context.router.route(state.user_question)
     except LLMProviderError as exc:
         return _from_llm_error("orchestrator", exc)
-    except LLMError:  # malformed, invalid or refused classification: fail closed
+    except (LLMOutputError, LLMRefusalError):  # malformed, invalid or refused: fail closed
         return _fail(
             "orchestrator",
             "planning",
@@ -290,6 +290,8 @@ def orchestrator(state: WorkflowState, context: WorkflowContext) -> Update:
             "The request could not be classified as a supported analysis.",
             422,
         )
+    except LLMError as exc:  # not an answer (e.g. the account's daily LLM limit): its own code
+        return _from_llm_error("orchestrator", exc)
     route = ROUTES.get(decision.intent)
     if route is None:
         unsupported = PlanIssueModel(

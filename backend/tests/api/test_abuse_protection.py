@@ -14,7 +14,7 @@ from app.core.counters import MemoryCounterStore
 from app.db.database import Database
 from app.llm.providers.fake import FakeLLMProvider
 from app.main import create_app
-from app.services.llm_usage import LLMUsageLimiter
+from app.services.llm_usage import LLMUsageLimiter, LLMUsageLimitError
 from app.services.storage.s3 import S3ObjectStorage
 from app.workers.runner import JobRunner
 from tests.factories import PASSWORD, register_and_login, upload
@@ -366,6 +366,7 @@ def _worker_client(
     storage: S3ObjectStorage,
     *,
     daily_limit: int,
+    llm_usage: LLMUsageLimiter | None = None,
 ) -> tuple[TestClient, PaidProvider]:
     provider = PaidProvider(responder=demo_responder)
     settings = db_settings.model_copy(
@@ -376,7 +377,7 @@ def _worker_client(
         storage=storage,
         settings=settings,
         provider=provider,
-        llm_usage=LLMUsageLimiter(MemoryCounterStore(), daily_limit),
+        llm_usage=llm_usage or LLMUsageLimiter(MemoryCounterStore(), daily_limit),
     )
     queue = InlineJobQueue(runner, max_retries=2)
     return make_client(queue=queue, llm_daily_call_limit_per_user=daily_limit), provider
@@ -403,6 +404,36 @@ def test_the_worker_refuses_real_calls_over_the_daily_limit(
         ("plan", "LLM_USAGE_LIMIT_EXCEEDED"),
     ]
     assert [r.task for r in provider.requests] == ["route"]  # the refused call was never made
+    assert body["job"]["retry_count"] == 0  # a limit is not a transient failure
+
+
+def test_a_routing_call_over_the_daily_limit_reports_the_limit(
+    make_client: Any,
+    db_settings: Settings,
+    database: Database,
+    storage: S3ObjectStorage,
+    sample_data_dir: Any,
+) -> None:
+    """The limit can be reached between submission and the routing call (another job of the
+    same account): the job fails with the limit's code, not as a question that could not be
+    classified, and is not retried."""
+    worker_usage = LLMUsageLimiter(MemoryCounterStore(), 1)
+    client, provider = _worker_client(
+        make_client, db_settings, database, storage, daily_limit=1, llm_usage=worker_usage
+    )
+    headers = register_and_login(client, "route-limit@example.com")
+    sales = upload(client, headers, (sample_data_dir / "sales.csv").read_bytes())
+    worker_usage.consume(_user_id(client, headers))  # the account's one call is spent
+
+    body = ask(client, headers, sales.json()["dataset"]["id"], "total revenue by category")
+
+    failure = failed(body)
+    assert failure["code"] == "LLM_USAGE_LIMIT_EXCEEDED"
+    assert failure["message"] == LLMUsageLimitError.message
+    assert [(c["task"], c["error_code"]) for c in failure["llm_calls"]] == [
+        ("route", "LLM_USAGE_LIMIT_EXCEEDED")
+    ]
+    assert provider.requests == []  # the refused call was never made
     assert body["job"]["retry_count"] == 0  # a limit is not a transient failure
 
 

@@ -32,7 +32,8 @@ PLANNER_PROMPT_VERSION = "planner-v5"
 ML_PLANNER_PROMPT_VERSION = "ml-planner-v2"  # v2: the JSON schema travels once, with the request
 # v4: the words the grounding check rejects are named; method facts stated directly.
 REPORT_PROMPT_VERSION = "report-v4"
-ML_REPORT_PROMPT_VERSION = "ml-report-v2"  # v2: explicit rounding rule
+# v3: the words the grounding check rejects in an ML report are named. v2: rounding rule.
+ML_REPORT_PROMPT_VERSION = "ml-report-v3"
 
 _DATA_RULES = """\
 How to treat the input:
@@ -223,7 +224,13 @@ three significant digits for values below 1 (0.989). Keep counts and whole numbe
 the baseline. Mention only model families, columns and classes that appear in the facts.
 - Feature importance shows which inputs the model relies on; it is not a cause. Do not \
 claim that a feature causes the outcome, do not promise how the model will perform in \
-the future, do not claim correlations and do not recommend actions.
+the future, do not claim correlations and do not recommend actions. These words are \
+rejected automatically wherever they appear, even when you describe how the model was \
+trained or evaluated: because, due to, cause, caused, driven by, drives, leads to, as a \
+result, thanks to, will, should, expected to, likely to, forecast, projected, correlated, \
+associated with, relationship between, recommend. Saying what the model predicts is \
+allowed. State a method fact directly instead (for example: "The test split was used \
+once, for the selected model.").
 - Put every relevant warning in "caveats" (overfitting, leakage suspicion, baseline, \
 missing values, undefined metrics).
 - "summary": two to four plain sentences. "key_points": up to five short sentences. \

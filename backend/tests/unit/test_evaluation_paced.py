@@ -41,6 +41,8 @@ from evals.pacing import (
 from evals.runner import (
     INTERRUPTING_CODES,
     TOO_LARGE,
+    CaseResult,
+    case_record,
     dry_run,
     expected_calls,
     most_calls,
@@ -231,6 +233,59 @@ def test_a_failed_call_says_why_and_a_rejected_answer_counts_its_estimate() -> N
     ]
     # The rejected request cost nothing; the answer the service rejected was generated.
     assert pacer.used_today() == DayUsage(requests=2, tokens=7_000)  # the plan default
+
+
+# A real (short) request gap: these tests measure actual waiting, not the fake clock.
+REAL_GAP = PacingLimits(requests_per_minute=600, tokens_per_minute=1_000_000)  # 100 ms apart
+
+
+def test_the_paced_provider_records_how_long_each_call_waited() -> None:
+    provider = PacedProvider(_provider(route=[_reply(500)]), Pacer(UsageLedger(None), REAL_GAP))
+
+    for _ in range(3):
+        provider.complete(_request())
+
+    assert len(provider.waits_ms) == 3  # one per call
+    assert provider.waits_ms[0] < 50  # nothing to wait for yet
+    assert min(provider.waits_ms[1:]) >= 90  # the request gap
+
+
+def test_a_recorded_latency_leaves_out_the_pacing_wait(
+    tmp_path: Path, dataset_path: Path, settings: Settings
+) -> None:
+    case = _case("avg-performance")
+    store = RunStore(tmp_path / "run")
+
+    run_paced(
+        CaseFile(dataset=DATASET, cases=[case]),
+        dataset_path,
+        settings,
+        _provider(route=[ROUTE], plan=case.script["plan"]),
+        store,
+        pacer=Pacer(UsageLedger(None), REAL_GAP),
+    )
+
+    record = store.completed()["avg-performance"]
+    assert [call.task for call in record.calls] == ["route", "plan", "report"]
+    # The plan and report calls each waited about 100 ms for the gap; the fake answers at once.
+    assert all(call.latency_ms < 50 for call in record.calls), record.calls
+
+
+def test_latencies_stay_as_measured_without_one_wait_per_call(
+    dataset_path: Path, settings: Settings
+) -> None:
+    case = _case("avg-performance")
+    state = run_case(case, LocalDataset(dataset_path, settings), settings, scripted_provider(case))
+    result = CaseResult(id=case.id, category=case.category, question=case.question)
+    measured = [call.latency_ms for call in state.llm_calls]
+
+    unpaced = case_record(case, result, state)
+    mismatched = case_record(case, result, state, pacing_waits_ms=[1.0])
+    long_waits = case_record(case, result, state, pacing_waits_ms=[10_000.0] * len(measured))
+
+    assert [c.latency_ms for c in unpaced.calls] == measured
+    assert [c.latency_ms for c in mismatched.calls] == measured
+    assert [c.latency_ms for c in long_waits.calls] == [0.0] * len(measured)  # never below 0
 
 
 @pytest.mark.parametrize(
@@ -510,14 +565,10 @@ def test_rejected_planning_attempts_keep_only_field_paths_and_rule_codes(
         (2, "validation", "aggregations.0.column", "unknown_column"),
     ]
     assert (record.plan, record.sql) == (None, None)  # a rejected plan is not recorded
+    assert "plan: no validated plan" in record.reasons  # nor described by the score
     text = store.results_path.read_text(encoding="utf-8")
-    assert "secret_sql" not in text  # the unusable answer: nowhere in the record
-    assert "DROP TABLE" not in text
-    diagnostics = json.dumps(
-        [[i.model_dump() for i in record.plan_issues], record.plan, record.sql]
-    )
-    assert "Shoe Size" not in diagnostics  # the rejected plan: not in the diagnostics
-    # (The score's reasons describe the last plan the workflow held, as they always have.)
+    for answer_text in ("secret_sql", "DROP TABLE", "Shoe Size"):
+        assert answer_text not in text  # no rejected answer anywhere in the record
 
 
 def test_an_ml_case_keeps_its_validated_ml_plan(

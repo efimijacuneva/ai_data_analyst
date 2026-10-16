@@ -32,6 +32,7 @@ from app.core.config import Settings
 from app.llm.base import LLMProvider, LLMResponse, LLMTask
 from app.llm.errors import LLMRateLimitError, LLMTimeoutError, LLMUnavailableError
 from app.llm.providers.fake import FakeLLMProvider
+from app.llm.structured import LLMCallRecord
 from app.services.analysis.plan import AnalysisPlan, BinaryExpression, ColumnOperand
 from app.services.ml.plan import MLPlan
 from evals.cases import Case, CaseFile, Expectation, NarrativeExpectation, PlanExpectation
@@ -310,7 +311,10 @@ def score_plan(expect: Expectation, state: WorkflowState, mode: Mode) -> list[st
     if expect.planning_attempts is not None and state.planning_attempts != expect.planning_attempts:
         reasons.append(f"planning attempts {state.planning_attempts} != {expect.planning_attempts}")
     if expect.plan is not None:
-        reasons += _score_plan_shape(expect.plan, state.analysis_plan)
+        # Only a plan that passed validation is described: a rejected one is the model's
+        # answer, and its contents stay out of the record ("no validated plan").
+        validated = state.validation_result is not None and state.validation_result.valid
+        reasons += _score_plan_shape(expect.plan, state.analysis_plan if validated else None)
     missing = [w for w in expect.warnings_include if not any(w in have for have in state.warnings)]
     if missing:
         reasons.append(f"warnings lack {missing}")
@@ -612,7 +616,10 @@ def case_record(
     *,
     outcome: Literal["scored", "too_large"] = "scored",
     planning: PlanningLog | None = None,
+    pacing_waits_ms: Sequence[float] = (),
 ) -> CaseRecord:
+    """``pacing_waits_ms``: how long each of the case's calls waited for the pacer, in call
+    order; the recorded latency of each call is reduced by its wait."""
     # A plan is recorded only once it passed validation: a rejected one is the model's answer.
     validated = state.validation_result is not None and state.validation_result.valid
     return CaseRecord(
@@ -628,7 +635,7 @@ def case_record(
         intent=state.intent,
         planning_attempts=state.planning_attempts,
         narrative=state.report_data.narrative if state.report_data is not None else None,
-        calls=list(state.llm_calls),
+        calls=_without_waits(state.llm_calls, pacing_waits_ms),
         finished_at=dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
         plan=_plan_json(state.analysis_plan) if validated else None,
         ml_plan=_plan_json(state.ml_plan) if validated else None,
@@ -639,6 +646,19 @@ def case_record(
 
 def _plan_json(plan: AnalysisPlan | MLPlan | None) -> dict[str, Any] | None:
     return plan.model_dump(mode="json", exclude_none=True) if plan is not None else None
+
+
+def _without_waits(
+    calls: Sequence[LLMCallRecord], waits_ms: Sequence[float]
+) -> list[LLMCallRecord]:
+    """The calls with each one's pacing wait taken out of its latency. One wait per call, in
+    order; anything else (no pacer, or an unexpected count) leaves the latencies as measured."""
+    if len(waits_ms) != len(calls):
+        return list(calls)
+    return [
+        call.model_copy(update={"latency_ms": round(max(call.latency_ms - wait, 0.0), 2)})
+        for call, wait in zip(calls, waits_ms, strict=True)
+    ]
 
 
 def record_result(record: CaseRecord) -> CaseResult:
@@ -703,29 +723,32 @@ def run_paced(
             break
         log(f"[{position}/{len(todo)}] {case.id}")
         dataset, rows = dataset_for(case)
-        refused = _too_large_requests(paced)
+        refused, waited = _too_large_requests(paced), _waits(paced)
         planning = PlanningLog()
         state = run_case(case, dataset, settings, llm, planning=planning)
         code = interruption(state)
         if code in TRANSIENT_CODES and pacer is not None:
             log(f"  {code}")
             pacer.cool_down()
-            refused = _too_large_requests(paced)
+            refused, waited = _too_large_requests(paced), _waits(paced)
             planning = PlanningLog()
             state = run_case(case, dataset, settings, llm, planning=planning)
             code = interruption(state)
+        waits = paced.waits_ms[waited:] if paced is not None else []  # the kept run's calls
         if _too_large_requests(paced) > refused:
             unscored = CaseResult(
                 id=case.id, category=case.category, question=case.question, reasons=[TOO_LARGE]
             )
-            record = case_record(case, unscored, state, outcome="too_large", planning=planning)
+            record = case_record(
+                case, unscored, state, outcome="too_large", planning=planning, pacing_waits_ms=waits
+            )
             label = "NOT SCORED (a request was too large for the provider's tier)"
         elif code is not None:
             stop_reason = f"{case.id} was interrupted ({code}), so it was not scored"
             break
         else:
             result = score(case, state, rows, "configured")
-            record = case_record(case, result, state, planning=planning)
+            record = case_record(case, result, state, planning=planning, pacing_waits_ms=waits)
             label = "PASS" if record.passed else "FAIL"
         store.append(record)
         done[case.id] = record
@@ -755,6 +778,11 @@ def run_paced(
 
 def _too_large_requests(paced: PacedProvider | None) -> int:
     return paced.too_large_requests if paced is not None else 0
+
+
+def _waits(paced: PacedProvider | None) -> int:
+    """How many calls the paced provider has made so far (one pacing wait each)."""
+    return len(paced.waits_ms) if paced is not None else 0
 
 
 def dry_run(

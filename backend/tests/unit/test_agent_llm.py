@@ -48,6 +48,7 @@ from app.llm.errors import (
 from app.llm.prompting import extract_block
 from app.llm.providers.fake import FakeLLMProvider
 from app.services.analysis.plan import AnalysisPlan, ComparisonFilter
+from app.services.llm_usage import LLMUsageLimitError
 from tests.agent_fakes import (
     DATASET_ID,
     GOOD_NARRATIVE,
@@ -572,7 +573,7 @@ def test_prompts_state_the_answer_rules() -> None:
         ML_PLANNER_PROMPT_VERSION,
         REPORT_PROMPT_VERSION,
         ML_REPORT_PROMPT_VERSION,
-    ) == ("router-v3", "planner-v5", "ml-planner-v2", "report-v4", "ml-report-v2")
+    ) == ("router-v3", "planner-v5", "ml-planner-v2", "report-v4", "ml-report-v3")
 
 
 def test_planner_prompts_do_not_repeat_the_answer_schema() -> None:
@@ -592,6 +593,19 @@ def test_every_word_the_report_prompt_bans_is_one_the_grounding_check_rejects() 
 
     assert len(words) >= 15
     assert [w for w in words if not _UNSUPPORTED_CLAIMS.search(w)] == []
+
+
+def test_every_word_the_ml_report_prompt_bans_is_one_the_ml_grounding_check_rejects() -> None:
+    """An ML report may say what the model predicts ("predict..." is allowed there); every
+    other word the check rejects stays rejected and is named in the prompt (ml-report-v3)."""
+    prompt = " ".join(ML_REPORT_SYSTEM_PROMPT.split())
+    listed = prompt.split("trained or evaluated: ")[1].split(". Saying what the model")[0]
+    words = [word.strip() for word in listed.split(",")]
+
+    assert len(words) >= 15
+    assert [w for w in words if not _UNSUPPORTED_CLAIMS.search(w)] == []
+    assert not [w for w in words if w.startswith("predict")]  # allowed in an ML report
+    assert "Saying what the model predicts is allowed." in prompt
 
 
 def test_the_retry_messages_do_not_use_a_banned_word() -> None:
@@ -616,3 +630,48 @@ def test_a_plan_with_null_for_empty_lists_is_used_without_a_second_call() -> Non
     assert state.planning_attempts == 1
     assert state.analysis_plan == AnalysisPlan.model_validate(REVENUE_BY_CATEGORY)
     assert [(c.task, c.error_code) for c in state.llm_calls if c.task == "plan"] == [("plan", None)]
+
+
+@pytest.mark.parametrize(
+    ("route_reply", "status", "code", "http_status"),
+    [
+        # The account's daily LLM limit, reached at the routing call: its own code and 429
+        # (as at the planning call).
+        pytest.param(
+            LLMUsageLimitError(),
+            "planning_failed",
+            "LLM_USAGE_LIMIT_EXCEEDED",
+            429,
+            id="daily limit",
+        ),
+        # Unusable answers still fail closed, as before.
+        pytest.param("{not json", "planning_failed", "INTENT_NOT_RECOGNIZED", 422, id="malformed"),
+        pytest.param(
+            {"intent": "admin", "reason": "x"},
+            "planning_failed",
+            "INTENT_NOT_RECOGNIZED",
+            422,
+            id="wrong structure",
+        ),
+        pytest.param(
+            LLMResponse(text="{}", stop_reason="refused"),
+            "planning_failed",
+            "INTENT_NOT_RECOGNIZED",
+            422,
+            id="refused",
+        ),
+        # Provider failures keep their codes, as before.
+        pytest.param(LLMTimeoutError(), "failed", "LLM_TIMEOUT", 504, id="provider timeout"),
+    ],
+)
+def test_a_routing_failure_reports_its_own_cause(
+    route_reply: Any, status: str, code: str, http_status: int
+) -> None:
+    fake = provider(route=[route_reply])
+
+    state = run_llm_workflow(fake)
+
+    assert state.status == status
+    assert state.fatal_error is not None
+    assert (state.fatal_error.code, state.fatal_error.http_status) == (code, http_status)
+    assert [r.task for r in fake.requests] == ["route"]  # nothing planned after it
