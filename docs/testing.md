@@ -516,6 +516,34 @@ summary kept but no prompt, a transient failure run once more, an interruption t
 run unscored, the expected calls per case against the real workflow, the dry run, the command
 line and the comparison report.
 
+### Real-model results (Groq, gpt-oss-120b, free tier)
+
+The 29 cases a real model can run, against `openai/gpt-oss-120b` on Groq's free tier (8,000
+tokens per minute, about 200,000 per day), paced and resumed over several days. Every run found
+something a real user would also have met; each fix was tested offline, then measured again in a
+fresh run (new prompt versions need a new run directory):
+
+| Run | Prompts (plan / report) | Passed (of scored) | Refused as too large | Second plans | Tokens | Found, and fixed |
+|---|---|---|---|---|---|---|
+| First full run | planner-v3 / report-v3 | 18 / 26 (69%) | 3 | 8 | 320,435 | Groq refused answers that were not valid JSON, which failed the question → treated as a repairable malformed answer; correct plans failed over-strict checks (correlation column order, conditional counts) → evaluation fixes; plan diagnostics added to the records |
+| Diagnostics (8 cases) | planner-v3 / report-v3 | – | – | 7 | 135,779 | a third of the first plans wrote `null` for empty lists and were rejected → `null` means "nothing" ([agents.md](agents.md#32-structured-output)); missing groups dropped in plain breakdowns and causal words in summaries → planner-v4, report-v4 |
+| v4 run | planner-v4 / report-v4 | 22 / 24 (92%) | 5 | 0 | 223,164 | no plan rejected any more; the plan request (about 7,300 tokens) was at the free per-request limit because the answer schema was sent twice → sent once |
+| **v5 run (final)** | planner-v5 / report-v4 | **27 / 29 (93%)** | **0** | **0** | **188,094** | – |
+
+The final run, in detail: analytics 24/25, plan 29/29, narrative 24/25; 84 calls, none failed; a
+plan request averages about 4,300 tokens (about 7,500 before), a question about 6,500; 25
+summaries, 22 written at the first attempt, 2 after one regeneration, 1 fact-only. The sales
+case, refused as too large in every earlier run, passed. Its two failures give no wrong number:
+
+- `compare-extracurricular`: the model adds the missing group as a third row to a comparison of
+  named groups, although the prompt asks it not to; the two named groups' averages are right.
+- `growth-from-a-missing-baseline`: the plan and the note that the change cannot be computed are
+  right, but the model explained the missing value with "because" in both attempts, so the
+  grounding check rejected the text and the fact-only summary was shown.
+
+The comparison reports' latency figures include the pacing waits, so they are not the model's
+response times.
+
 ### Known limitations of the evaluation
 
 - 43 cases on two synthetic datasets: indicative of behaviour, not a statistical measure.
@@ -532,8 +560,8 @@ line and the comparison report.
 - The token ledger sees only the evaluation's own calls. The web app with the same key draws on
   the same provider quota (do not use it during a run), and a provider's daily window need not
   be the UTC day: the budget leaves headroom for both.
-- On Groq's free tier a planning request is about 7,300 tokens, close to its 8,000-token
-  per-request ceiling: a second planning attempt (with the rejected plan and its issues) can
-  exceed it. Such cases are not scored, so the free tier measures repairs only partly; a paid
-  tier or a shorter planner prompt lifts this. The application on that tier fails such a
-  question with `LLM_REQUEST_FAILED` (logged as `llm_request_rejected: HTTP 413`).
+- On Groq's free tier a request larger than the whole 8,000-token per-minute limit is refused
+  (HTTP 413). With the schema sent once a planning request is about 4,300 tokens and none was
+  refused in the final run; a much wider dataset or a long repair could still reach the limit.
+  Such cases are not scored, and the application fails such a question with
+  `LLM_REQUEST_FAILED` (logged as `llm_request_rejected: HTTP 413`).

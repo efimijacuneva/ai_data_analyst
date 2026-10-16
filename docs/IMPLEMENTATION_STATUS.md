@@ -39,7 +39,7 @@ Legend: ✅ implemented and verified · 🟡 in progress · ⬜ not started · �
 - [x] Analysis API works (questions as background jobs: submit, status, result, cancel)
 - [x] Background worker works (Redis + Celery, verified live incl. duplicate delivery, worker kill and broker outage)
 - [x] LangGraph workflow works (LLM routing/planning/narrative; deterministic mode kept)
-- [x] LLM provider abstraction works (fake verified live; Anthropic/OpenAI-compatible verified through their SDKs over a mocked transport; a real-provider run is the owner's opt-in smoke test)
+- [x] LLM provider abstraction works (fake verified live; Anthropic/OpenAI-compatible verified through their SDKs over a mocked transport; OpenAI-compatible verified live against Groq, `openai/gpt-oss-120b`: the real-model evaluation passed 27 of 29 cases, see [testing.md](testing.md#real-model-results-groq-gpt-oss-120b-free-tier))
 - [x] ML pipeline works (classification + regression, verified live on the sample data)
 - [x] MLflow tracking works (local server: runs, nested candidate runs, params, metrics, tags)
 - [x] Model logging works (MLflow model format, skops, stored in the S3 emulator, reloaded and hash-verified)
@@ -516,4 +516,18 @@ Follow-ups from the read-only project audit (2026-10-06):
 - Verified offline only (fake provider): 1737 backend tests passed (unit 1398, API 238,
   integration 101), 99% branch coverage, ruff and mypy strict clean, evaluation 43/43. Whether
   the free tier's request-size refusals are gone is shown only by the next real-model run.
+
+### Real-model evaluation closed (2026-10-16)
+
+- **Final Groq run** (`eval-runs/groq-v5`, planner-v5, report-v4, 29 cases): **27 passed, 2
+  failed, none refused as too large**, no plan rejected for its structure, no second planning
+  call, no failed call; 188,094 tokens (about 6,500 per question; a plan request about 4,300,
+  about 7,500 before). The sales case, refused in every earlier run, passed: the request-size
+  fix is confirmed on the real provider. From the first full run: 69% → 93% of scored cases,
+  320,435 → 188,094 tokens. All runs and what each found: [testing.md](testing.md#real-model-results-groq-gpt-oss-120b-free-tier).
+- **Known limitations** (no wrong number in either): the model can add the missing group to a
+  comparison of named groups (`compare-extracurricular`), and can explain an uncomputable value
+  with "because", which the grounding check rejects, so the fact-only summary is shown
+  (`growth-from-a-missing-baseline`). Accepted rather than chased with further runs.
+- Documentation only (testing.md, this file, README); no code changed.
 

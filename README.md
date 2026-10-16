@@ -249,6 +249,23 @@ and the summary deterministically against independently computed ground truth
 A browser smoke test drives the real UI against the running stack
 ([frontend/README.md](frontend/README.md)). See [docs/testing.md](docs/testing.md).
 
+## Real-model evaluation
+
+The same evaluation also runs against the configured real provider, paced to a free tier's
+per-minute and daily token limits and resumable across days (the key stays in the worker):
+
+```bash
+docker compose run --rm --no-deps worker python -m evals --mode configured --run-dir eval-runs/<name>
+docker compose run --rm --no-deps worker python -m evals.compare eval-runs/<name>   # vs the offline baseline
+```
+
+Against `openai/gpt-oss-120b` on Groq's free tier, the final run passed **27 of the 29** cases a
+real model can run (93%; the first run passed 69% of the cases it could score), with no request
+refused and about 6,500 tokens per question. Each run found something real users would also have
+met (answers the provider rejected as invalid JSON, `null` written for empty lists, the answer
+schema sent twice) and each was fixed and measured again. Runs, findings and numbers:
+[docs/testing.md](docs/testing.md#real-model-results-groq-gpt-oss-120b-free-tier).
+
 ## API overview
 
 | Method | Path | Purpose |
@@ -279,6 +296,10 @@ reference: [docs/api.md](docs/api.md) and the live OpenAPI spec at `/docs`.
   to localhost / the Compose network.
 - Rate limits use fixed windows and fail open if Redis is down; the LLM limit counts calls,
   not tokens. Behind a reverse proxy, `API_TRUSTED_PROXIES` must be set.
+- With a real model (Groq `gpt-oss-120b`), a comparison of named groups can include the missing
+  group as an extra row, and a summary that explains an uncomputable value with "because" is
+  replaced by the fact-only summary. On Groq's free tier a question uses about 6,500 tokens, so
+  about 20 questions fit in a day.
 
 ## Future technical improvements
 
@@ -288,8 +309,8 @@ reference: [docs/api.md](docs/api.md) and the live OpenAPI spec at `/docs`.
   infrastructure as code
   ([docs/aws.md](docs/aws.md)).
 - Moving explicit-plan training to the job queue; per-queue worker scaling.
-- Running the evaluation against a real provider regularly, and publishing its layers as
-  Langfuse scores.
+- Running the real-model evaluation automatically on every prompt change (today it is started
+  by hand), and publishing its layers as Langfuse scores.
 
 ## Documentation
 
