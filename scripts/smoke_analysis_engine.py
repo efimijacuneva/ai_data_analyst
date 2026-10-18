@@ -18,10 +18,11 @@ import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 SAMPLE = Path(__file__).resolve().parent.parent / "sample_data" / "sales.csv"
 PASSWORD = "smoke-test-password-42"
+REGISTRATION_FAILED = 3  # exit code: the throwaway account could not be registered
 failures: list[str] = []
 
 
@@ -41,10 +42,45 @@ def call(base: str, method: str, path: str, token: str | None = None, body: Any 
 
 
 def login(base: str, email: str) -> str:
-    call(base, "POST", "/api/v1/auth/register", body={"email": email, "password": PASSWORD})
+    """Register a new throwaway account and return its access token.
+
+    A refused registration stops the script (exit code 3) with the API's status, error code,
+    message and, when rate limited, how long to wait, instead of a misleading failed login.
+    """
+    status, body = call(base, "POST", "/api/v1/auth/register", body={"email": email, "password": PASSWORD})
+    if status != 201:
+        registration_failed(base, email, status, body)
     status, body = call(base, "POST", "/api/v1/auth/login", body={"email": email, "password": PASSWORD})
     assert status == 200, body
     return str(body["access_token"])
+
+
+def registration_failed(base: str, email: str, status: int, body: Any) -> NoReturn:
+    # The API's error format: {"error": {"code", "message", "request_id", "details"}}; a rate
+    # limit puts {"retry_after_seconds": n} in details (the same value as Retry-After).
+    error = body.get("error") if isinstance(body, dict) else None
+    if not isinstance(error, dict):
+        error = {}
+    details = error.get("details")
+    retry_after = details.get("retry_after_seconds") if isinstance(details, dict) else None
+    message = error.get("message", body if body is not None else "no response body")
+    lines = [f"Could not register the test account {email}: HTTP {status} "
+             f"{error.get('code', 'no error code')}: {message}"]
+    if status == 429:
+        wait = (f"Wait {retry_after} s (about {-(-retry_after // 60)} min)" if isinstance(retry_after, int)
+                else "Wait a while")
+        lines.append(f"{wait}, then run the script again. Every run registers new accounts, and the API "
+                     "allows REGISTER_MAX_PER_IP_PER_HOUR registrations (10 by default) per client address "
+                     "per hour.")
+    elif status == 409:
+        lines.append("That email is already registered. Run the script again: each run names its "
+                     "accounts after the current time.")
+    elif status >= 500:
+        lines.append(f"Check that the API at {base} is running and ready ({base}/ready).")
+    else:
+        lines.append("The API rejected the request; check that the scripts match the running API version.")
+    print("\n".join(lines), file=sys.stderr)
+    raise SystemExit(REGISTRATION_FAILED)
 
 
 def upload_csv(base: str, token: str, path: Path) -> str:

@@ -33,6 +33,10 @@ rather than `localhost` (Python tries IPv6 first; the ports are published on IPv
   (`--allow-fake` for a dry run with a demo question).
   Run: `python scripts/smoke_llm_workflow.py --base-url http://127.0.0.1:8000 [--question "..."]`
 - `job_client.py`: shared helpers for the smoke scripts (submit a job, poll it, read the result).
+- Test accounts: each smoke run registers one or two new throwaway accounts, and the API allows
+  `REGISTER_MAX_PER_IP_PER_HOUR` registrations (10 by default) per client address per hour. A
+  refused registration stops the script at once with **exit code 3**, the API's status, error
+  code and message, and how long to wait when rate limited.
 - Tracing: with `LANGFUSE_ENABLED=true` and the `observability` profile running, every job the
   scripts start appears in the Langfuse UI as an `ai-data-analyst.workflow` trace (the ML trace
   carries the MLflow run id); with Langfuse off or down they behave exactly the same.
