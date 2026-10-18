@@ -17,7 +17,8 @@ background jobs on Celery workers, so the API answers in milliseconds however lo
 
 - **Web UI:** register and log in, upload datasets with progress, browse versions and profiles,
   ask a question, follow the job, cancel it, and read the result (grounded summary, key
-  numbers, chart, table, plan and SQL); job history, models and predictions.
+  numbers, chart, table, plan and SQL) or download it as a Markdown report; job history, models
+  and predictions.
 - **Datasets:** validated CSV/XLSX upload (content sniffing, size, row, column and zip-bomb
   limits), immutable versions, a typed Parquet copy and an automatic profile.
 - **Deterministic analytics:** a typed `AnalysisPlan` DSL compiled to parameterised SQL and

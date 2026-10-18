@@ -317,6 +317,85 @@ describe("job page", () => {
     );
   });
 
+  it("downloads the result as a Markdown report from above the result", async () => {
+    const createObjectURL = vi.fn<(blob: Blob) => string>(() => "blob:report");
+    Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() });
+    const saved: string[] = [];
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      saved.push(this.download);
+    });
+    mockApi({
+      ...ME,
+      "GET /jobs/j-1": {
+        status: 200,
+        body: job({ status: "succeeded", completed_at: "2026-09-27T10:00:05Z" }),
+      },
+      "GET /jobs/j-1/result": { status: 200, body: succeededResult() },
+    });
+
+    try {
+      renderApp("/jobs/j-1");
+      await userEvent.click(await screen.findByRole("button", { name: "Download report (.md)" }));
+
+      expect(saved).toEqual(["analysis-report-sales-2026-09-27.md"]);
+      const blob = createObjectURL.mock.calls[0]?.[0] as Blob;
+      expect(blob.type).toBe("text/markdown;charset=utf-8");
+      const text = new TextDecoder("utf-8").decode(await blob.arrayBuffer());
+      expect(text).toContain("**Question:** total revenue by category");
+      expect(text).toContain("*Grounded: every number in this summary was checked");
+      expect(text).toContain("| Electronics | 234,820.04 |");
+    } finally {
+      click.mockRestore();
+      Reflect.deleteProperty(URL, "createObjectURL");
+      Reflect.deleteProperty(URL, "revokeObjectURL");
+    }
+  });
+
+  it("offers no report for a failed or cancelled job", async () => {
+    mockApi({
+      ...ME,
+      "GET /jobs/j-1": { status: 200, body: job({ status: "cancelled" }) },
+      "GET /jobs/j-1/result": {
+        status: 200,
+        body: { job: job({ status: "cancelled" }), outcome: null },
+      },
+      "GET /jobs/j-2": { status: 200, body: job({ id: "j-2", status: "failed" }) },
+      "GET /jobs/j-2/result": {
+        status: 200,
+        body: {
+          job: job({ id: "j-2", status: "failed" }),
+          outcome: {
+            result: null,
+            failure: {
+              workflow_id: "w-1",
+              status: "planning_failed",
+              kind: "planning",
+              code: "UNSUPPORTED_REQUEST",
+              message: "Forecasting is not supported.",
+              node: "orchestrator",
+              issues: [],
+              analysis_plan: null,
+              ml_plan: null,
+              steps: [],
+              llm_calls: [],
+            },
+          },
+        },
+      },
+    });
+
+    const cancelled = renderApp("/jobs/j-1");
+    expect(await screen.findByText(/This job was cancelled/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Download report/ })).toBeNull();
+    cancelled.unmount();
+
+    renderApp("/jobs/j-2");
+    expect(await screen.findByText("Forecasting is not supported.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Download report/ })).toBeNull();
+  });
+
   it("shows a cancelled job without a result", async () => {
     mockApi({
       ...ME,

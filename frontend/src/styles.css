@@ -173,6 +173,10 @@ pre {
   flex-wrap: wrap;
 }
 
+.actions.end {
+  justify-content: flex-end;
+}
+
 .grid-2 {
   display: grid;
   grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);

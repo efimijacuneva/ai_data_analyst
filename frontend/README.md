@@ -8,8 +8,9 @@ new versions; browse datasets, versions and column profiles; ask a question as a
 or **prediction (ML)** job; watch the job's status (it polls until the job finishes); cancel a
 queued or running job; read the result (grounded summary, key numbers, the chart described by
 the backend's chart spec, the computed table, the validated plan, the executed SQL, workflow
-steps and LLM call metadata) or the failure reason; browse job history; open trained models
-(test metrics, confusion matrix, feature importance) and predict with them.
+steps and LLM call metadata) or the failure reason; download a finished result as a Markdown
+report; browse job history; open trained models (test metrics, confusion matrix, feature
+importance) and predict with them.
 
 ## How it talks to the backend
 
@@ -26,6 +27,32 @@ steps and LLM call metadata) or the failure reason; browse job history; open tra
   `succeeded`, `failed` or `cancelled`; then `GET /jobs/{id}/result`. Cancel uses
   `POST /jobs/{id}/cancel` and reports a running job's cancellation as _requested_ until the
   backend says it is cancelled.
+
+## Markdown report
+
+**Download report (.md)**, above a finished result, saves the result as a Markdown file
+(`src/utils/report.ts`, `src/utils/download.ts`). It is built in the browser from the result
+already loaded: no request is made, nothing is recomputed, and there is no backend endpoint.
+
+- **Content:** the question, dataset and version, the finish time, the summary with its label,
+  key numbers, every computed row (or, for a prediction, the model, metrics, baseline,
+  candidates, confusion matrix and feature importance), warnings, and the executed SQL with its
+  bound values. Numbers are formatted as on the page (`formatCell`, `formatValue`).
+- **Labels:** _Grounded_ only for model text that passed the grounding check; otherwise
+  _Fact-only summary_, or a note that there is no summary.
+- **Rows:** the analysis result, not the dataset's rows. A top-N result cut off by the plan says
+  so; rows beyond the limit were never computed and are not in the file.
+- **Bound values** are the plan's constants (values from the question, a LIMIT one row above the
+  row limit), the same ones the page shows under the executed SQL; never data rows or
+  credentials.
+- **Left out:** internal ids (job, dataset, version, model, MLflow run), LLM call records, model
+  and prompt names, workflow steps, the raw plan JSON and rejected model answers.
+- **Escaping:** text from users, datasets and the model is put on one line and its Markdown and
+  HTML characters are backslash-escaped, so it cannot become a heading, list, link, image, HTML
+  or a table cell; the SQL sits in a fence longer than any backtick run inside it.
+- **File:** UTF-8, named e.g. `analysis-report-sales-2026-10-16.md` or
+  `prediction-report-churn-2026-10-16.md`; Cyrillic and other letters in the dataset name are
+  kept, characters a filename cannot hold are dropped.
 
 ## Security
 
@@ -63,8 +90,9 @@ docker run --rm --network ai-data-analyst_default \
 ```
 
 It registers a throwaway user, uploads the sample datasets, runs an analysis and a prediction
-job, predicts with the model, cancels a job, checks the history and logs out, and fails on any
-page error, console error or CSP violation. Screenshots go to `.e2e-out/` (git-ignored).
+job, downloads both Markdown reports and checks their names and content, predicts with the
+model, cancels a job, checks the history and logs out, and fails on any page error, console
+error or CSP violation. Screenshots and the downloaded reports go to `.e2e-out/` (git-ignored).
 
 ## Structure
 
@@ -75,6 +103,7 @@ src/components/   layout, tables, feedback, upload, ask form, result views, char
 src/hooks/        useAsync (page data), useJobPolling
 src/pages/        login/register, datasets, dataset detail, job, jobs, models
 src/test/         test setup, fetch mock, fixtures
+src/utils/        formatting, error messages, the Markdown report and the file download
 nginx/            server config template and security headers
 e2e/              browser smoke test
 ```

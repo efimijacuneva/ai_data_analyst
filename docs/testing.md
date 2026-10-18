@@ -26,9 +26,9 @@
 | Observability | `backend/tests/unit/test_observability_*.py`, `backend/tests/api/test_observability_api.py` | the real Langfuse SDK exporting into memory; a local stand-in HTTP server for failures | trace structure, node and LLM observations, retries, MLflow link, privacy of the exported payload, failure isolation, architecture rules |
 | Background jobs | `backend/tests/unit/test_job_*.py`, `test_agent_job_hooks.py`, `backend/tests/integration/test_job*.py`, `backend/tests/api/test_jobs_api.py` | Postgres + S3 emulator (or in-memory storage); kombu's in-memory broker; no Redis | state machine, owner scoping, claims under concurrency, duplicate delivery, retries, cancellation, time limits, recovery, task payloads, architecture rules |
 | ML | `backend/tests/unit/test_ml_*.py`, `test_agent_ml.py`, `backend/tests/api/test_ml_models.py` | nothing / Postgres + S3 emulator; MLflow via a temporary SQLite store or an in-memory fake | plan validation, preparation rules, deterministic training, no leakage (preprocessing fitted on train only), metrics, isolation limits, MLflow run/params/metrics/tags/artifacts, pickle-free loading, ownership |
-| Frontend | `frontend/src/**/*.test.ts(x)` | Node (in Docker); `fetch` mocked at the network boundary | API client and error mapping, token store, auth flow and protected routes, upload with progress, job submission, polling, cancellation, results, failures, `503 JOB_RESULT_UNAVAILABLE`, chart adapter and fallbacks, history, models and predictions |
+| Frontend | `frontend/src/**/*.test.ts(x)` | Node (in Docker); `fetch` mocked at the network boundary | API client and error mapping, token store, auth flow and protected routes, upload with progress, job submission, polling, cancellation, results, failures, `503 JOB_RESULT_UNAVAILABLE`, chart adapter and fallbacks, history, models and predictions, the Markdown report and its download |
 | E2E smoke | `scripts/smoke_*.py` | full compose stack (api, worker, redis, mlflow) | analysis and ML jobs end to end, queueing, cancellation, cross-user denial |
-| Browser smoke | `frontend/e2e/smoke.mjs` | full compose stack incl. `frontend`; the Playwright container | register, log in, upload, analysis and prediction jobs, model prediction, cancellation, history, logout; fails on page errors, console errors and CSP violations |
+| Browser smoke | `frontend/e2e/smoke.mjs` | full compose stack incl. `frontend`; the Playwright container | register, log in, upload, analysis and prediction jobs, both Markdown reports downloaded and checked, model prediction, cancellation, history, logout; fails on page errors, console errors and CSP violations |
 
 Required scenarios (from the project brief): successful upload, invalid file, empty dataset,
 malformed data, missing values, duplicate rows, analytical question, missing dataset,
@@ -73,6 +73,16 @@ These run `docker compose run --rm api pytest --cov` inside the dev image. `TEST
 is injected by Compose.
 
 Current suite: **1748 tests** (unit 1408, API 239, integration 101), 99% branch coverage.
+
+**Markdown report export** added 16 frontend tests (82 in 8 files; no backend change): the
+report's content, the summary labels (grounded only for model text that passed the check),
+results with no key numbers, no rows, missing values and a cut-off top-N, the bound values,
+escaping of hostile questions, dataset names, summaries, warnings, cell values and SQL with
+backticks, Macedonian text in the file and its name, a prediction report with and without a
+confusion matrix, no internal ids or LLM records, file names (`report.test.ts`, 13); the UTF-8
+download through a temporary link (`download.test.ts`, 1); the button above a finished result,
+and none for a failed or cancelled job (`job.test.tsx`, 2). The browser smoke test downloads
+both reports and checks their names and content.
 
 **Cleanup after the real-model evaluation** added 11 tests: a routing call over the daily LLM
 limit reports `LLM_USAGE_LIMIT_EXCEEDED` (429) while malformed, wrong-structure and refused

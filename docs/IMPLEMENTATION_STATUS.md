@@ -16,7 +16,7 @@ Legend: ✅ implemented and verified · 🟡 in progress · ⬜ not started · �
 | ML engine and MLflow | ✅ | +319 tests, 99.0% branch coverage | MLPlan DSL + validation, deterministic preparation, allowlisted scikit-learn pipelines (preprocessing fitted on train only), seeded stratified 70/15/15 split, baseline + validation-based selection, single test evaluation, isolated training process (timeout kill, memory limit), MLflow server, skops artifacts with SHA-256 verification, owner-scoped `ml_models` (migration 0004), inference API, ML route, ML charts and grounded report |
 | LLM/agent observability (Langfuse) | ✅ | +96 tests | Provider-neutral tracing interface with one Langfuse adapter; one trace per workflow; node and LLM observations; retry kinds; error categories; MLflow link; metadata only; never fatal; optional self-hosted profile. Evaluation scores and an evaluation set are not implemented |
 | Background jobs (Redis + Celery) | ✅ | 1413 tests in the suite (unit 1106, API 206, integration 101), 99% branch coverage; ruff + mypy strict clean | Durable `jobs` table (migration 0005) with an explicit state machine, Redis broker, Celery worker (threads pool), job-id-only payloads, single-claim idempotency, bounded retries, cooperative cancellation, soft/hard limits, PostgreSQL-backed reconciliation, owner-scoped `/jobs` API replacing the synchronous workflow endpoint. See [jobs.md](jobs.md) |
-| Frontend | ✅ | 60 unit tests (Vitest, in the image build with lint, typecheck and format check); browser smoke test passed against the running stack | React + TypeScript + Vite, served by nginx with a strict CSP and a same-origin `/api` proxy; authentication, datasets and upload with progress, questions as jobs with polling and cancellation, results with charts from backend specs, history, models and predictions (ADR-029). See [frontend/README.md](../frontend/README.md) |
+| Frontend | ✅ | 60 unit tests (Vitest, in the image build with lint, typecheck and format check); browser smoke test passed against the running stack | React + TypeScript + Vite, served by nginx with a strict CSP and a same-origin `/api` proxy; authentication, datasets and upload with progress, questions as jobs with polling and cancellation, results with charts from backend specs, a Markdown report download, history, models and predictions (ADR-029). See [frontend/README.md](../frontend/README.md) |
 | Hardening and evaluation | ✅ | 1553 backend tests (unit 1225, API 227, integration 101), 99% branch coverage; ruff + mypy strict clean; frontend 65 tests; evaluation 33/33 | Full security review; login throttle; per-user request budgets and quotas; per-user daily LLM call limit (real providers only); no-store headers; bounded offsets; evaluation framework with deterministic three-layer scoring ([security.md](security.md#6-rate-limits-and-quotas), [testing.md](testing.md#5-llm--agent-evaluation-framework), ADR-030, ADR-031) |
 | AWS deployment | ⏸ | – | requires owner approval before any cloud action |
 | CI/CD | 🟡 | CI: each job's commands run locally (backend gate, evaluation, frontend check, image builds); actionlint clean; first run on GitHub follows the owner's push | CI implemented (`.github/workflows/ci.yml`, ADR-016); CD (OIDC, ECR, deploy) not yet |
@@ -44,7 +44,7 @@ Legend: ✅ implemented and verified · 🟡 in progress · ⬜ not started · �
 - [x] MLflow tracking works (local server: runs, nested candidate runs, params, metrics, tags)
 - [x] Model logging works (MLflow model format, skops, stored in the S3 emulator, reloaded and hash-verified)
 - [x] Visualization works (backend chart specs rendered in the web UI; unsupported specs degrade to a message)
-- [ ] Reports work (report data and grounded narrative are produced; no report documents/endpoint yet)
+- [x] Reports work (report data and a grounded narrative per result; a finished result downloads as a Markdown report from the job page, built in the browser from the stored result, verified in a real browser; no PDF and no report endpoint)
 - [x] Langfuse traces work (local self-hosted Langfuse 4.46.0: analysis and ML workflows traced, linked to MLflow, verified live)
 - [x] Frontend works (verified in a real browser against the running stack)
 - [ ] Unit tests pass (passing at the last run; final sign-off with the acceptance run)
@@ -549,4 +549,21 @@ Follow-ups from the read-only project audit (2026-10-06):
   in model answers and the schema sent once.
 - Verified offline only (fake provider): 1748 backend tests passed (unit 1408, API 239,
   integration 101), 99% branch coverage, ruff and mypy strict clean, evaluation 43/43.
+
+### Markdown report export (2026-10-16)
+
+- **Download report (.md)** on the job page, above a finished result (right-aligned, the
+  existing secondary button): the result as a UTF-8 Markdown file, built in the browser from the
+  result already loaded (`frontend/src/utils/report.ts`, `download.ts`). No backend change,
+  endpoint, migration or dependency, and nothing is recomputed; failed and cancelled jobs offer
+  no report.
+- Content and rules in [frontend/README.md](../frontend/README.md#markdown-report): numbers
+  formatted as on the page; _Grounded_ only for model text that passed the grounding check;
+  every computed row, with a note when the plan's top-N cut the result off; the SQL with its
+  bound values (the plan's constants, as on the page); no internal ids, LLM call records,
+  prompts, raw plan or rejected answers; text from users, datasets and the model escaped
+  (threat 30 in [security.md](security.md)); Cyrillic kept in the content and the file name.
+- Verified with the fake provider only: frontend check stage (format, lint, typecheck) and 82
+  unit tests passed (+16); the browser smoke test, with the new download step for both
+  reports, passed against the running stack after rebuilding the frontend container.
 

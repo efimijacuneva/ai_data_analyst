@@ -7,7 +7,9 @@ import { ErrorMessage, Loading, Notice, StatusBadge } from "../components/feedba
 import { FailureView, ResultView } from "../components/ResultView";
 import { useAsync } from "../hooks/useAsync";
 import { useJobPolling } from "../hooks/useJobPolling";
+import { downloadTextFile } from "../utils/download";
 import { formatDateTime, humanize, isCancellable, isTerminal } from "../utils/format";
+import { buildMarkdownReport, isReportable, reportFilename } from "../utils/report";
 
 export function JobPage() {
   const { jobId = "" } = useParams();
@@ -104,7 +106,27 @@ function JobOutcome({ job }: { job: Job }) {
     return <ErrorMessage error={outcome.error} onRetry={outcome.reload} />;
   const data = outcome.data;
   if (!data) return null;
-  if (data.outcome?.result) return <ResultView result={data.outcome.result} />;
+  const result = data.outcome?.result;
+  if (result) {
+    return (
+      <div className="stack">
+        {isReportable(result) && (
+          <div className="actions end">
+            <button
+              type="button"
+              className="button secondary"
+              onClick={() =>
+                downloadTextFile(reportFilename(result, job), buildMarkdownReport(result, job))
+              }
+            >
+              Download report (.md)
+            </button>
+          </div>
+        )}
+        <ResultView result={result} />
+      </div>
+    );
+  }
   if (data.outcome?.failure) return <FailureView failure={data.outcome.failure} />;
   if (job.status === "cancelled") {
     return (

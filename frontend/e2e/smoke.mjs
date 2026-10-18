@@ -7,8 +7,11 @@
 //     sh -c "cd /tmp && npm i -s playwright@1.63.0 && node /e2e/smoke.mjs"
 //
 // It registers a throwaway user, uploads two sample datasets, asks an analysis and a
-// prediction question, opens the model, predicts, cancels a job, and fails on any failed
-// check, uncaught page error, console error or Content-Security-Policy violation.
+// prediction question, downloads both Markdown reports, opens the model, predicts, cancels a
+// job, and fails on any failed check, uncaught page error, console error or
+// Content-Security-Policy violation.
+
+import { readFile } from "node:fs/promises";
 
 import { chromium } from "/tmp/node_modules/playwright/index.mjs";
 
@@ -51,6 +54,17 @@ async function ask(question, jobTypeLabel) {
   await page.getByLabel("Question", { exact: true }).fill(question);
   await page.getByRole("button", { name: "Run" }).click();
   await page.waitForURL(/\/jobs\/[0-9a-f-]+$/);
+}
+
+// Saves the job page's Markdown report next to the screenshots and returns its name and text.
+async function downloadReport() {
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: "Download report (.md)" }).click(),
+  ]);
+  const name = download.suggestedFilename();
+  await download.saveAs(`${OUT}/${name}`);
+  return { name, text: await readFile(`${OUT}/${name}`, "utf8") };
 }
 
 try {
@@ -99,6 +113,21 @@ try {
   );
   check("status succeeded", await page.getByText("Succeeded").first().isVisible());
   await shot("2-analysis-result");
+  const analysisJobId = page.url().split("/jobs/")[1];
+  const analysisReport = await downloadReport();
+  check(
+    "analysis report downloaded as Markdown",
+    /^analysis-report-sales-\d{4}-\d{2}-\d{2}\.md$/.test(analysisReport.name),
+    analysisReport.name,
+  );
+  check(
+    "report holds the question, the grounded summary and the computed rows",
+    analysisReport.text.includes("**Question:** total revenue by category") &&
+      analysisReport.text.includes("*Grounded: every number in this summary was checked") &&
+      analysisReport.text.includes("| Electronics |") &&
+      analysisReport.text.includes("```sql"),
+  );
+  check("report holds no internal id", !analysisReport.text.includes(analysisJobId));
 
   console.log("4. Prediction question on churn.csv");
   await nav("Datasets").click();
@@ -110,6 +139,17 @@ try {
   check("model metrics", await page.getByText("Selected model (test)").isVisible());
   check("ML charts rendered", (await page.locator(".recharts-surface, table.heatmap").count()) > 0);
   await shot("3-ml-result");
+  const mlReport = await downloadReport();
+  check(
+    "prediction report downloaded as Markdown",
+    /^prediction-report-churn-\d{4}-\d{2}-\d{2}\.md$/.test(mlReport.name),
+    mlReport.name,
+  );
+  check(
+    "prediction report holds the model evaluation",
+    mlReport.text.includes("**Question:** predict churn") &&
+      mlReport.text.includes("| Selected model (test) |"),
+  );
 
   console.log("5. Model page and a prediction");
   await page.getByRole("link", { name: "Open the model" }).click();
