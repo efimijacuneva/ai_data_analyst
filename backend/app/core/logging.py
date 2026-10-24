@@ -60,6 +60,7 @@ _DB_DETAIL_LINE = re.compile(r"^(\s*DETAIL:).*$", flags=re.MULTILINE)
 
 # Marks handlers installed by configure_logging so reconfiguring replaces only ours.
 _HANDLER_MARKER = "_ai_data_analyst_handler"
+_configured: tuple[LogLevel, LogFormat] | None = None
 
 
 def is_sensitive_key(key: str) -> bool:
@@ -91,6 +92,11 @@ def bind_context(**values: str | None) -> Iterator[None]:
     finally:
         for var, token in reversed(tokens):
             var.reset(token)
+
+
+def current_context() -> dict[str, str]:
+    """The bound log context, to carry it into a child process (app/core/isolation.py)."""
+    return {key: value for key, var in _CONTEXT_VARS.items() if (value := var.get()) is not None}
 
 
 def scrub_exception_text(text: str) -> str:
@@ -154,8 +160,15 @@ QUIET_LOGGERS = (
 )
 
 
+def logging_setup() -> tuple[LogLevel, LogFormat] | None:
+    """The last configure_logging() arguments (child processes log the same way)."""
+    return _configured
+
+
 def configure_logging(level: LogLevel, fmt: LogFormat) -> None:
     """Route all logging (including uvicorn's) to stdout in the chosen format."""
+    global _configured
+    _configured = (level, fmt)
     handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(JsonFormatter() if fmt == "json" else ConsoleFormatter())
     setattr(handler, _HANDLER_MARKER, True)

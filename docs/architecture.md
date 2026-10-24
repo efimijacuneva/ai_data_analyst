@@ -159,11 +159,11 @@ Module map (modules exist only once implemented; no empty placeholders):
 
 | Package | Key modules | Status |
 |---|---|---|
-| `core/` | `config.py`, `logging.py`, `middleware.py`, `errors.py`, `security.py` | implemented |
+| `core/` | `config.py`, `logging.py`, `middleware.py`, `errors.py`, `security.py`, `admission.py` (slots shared through Redis, leases, revocation), `isolation.py` (heavy steps in killable child processes) | implemented |
 | `db/` | `base.py`, `database.py`, `models/*.py`, `repositories/*.py`; migrations in `backend/migrations/` | implemented |
 | `api/` | `routes/health.py`, `auth.py`, `datasets.py`, `analysis.py` (engine), `jobs.py`, `models.py`, `dependencies.py` | implemented |
 | `services/storage` | `base.py` (ObjectStorage protocol, key validation), `keys.py`, `s3.py`, `init_bucket.py` | implemented |
-| `services/data` | `formats.py`, `errors.py`, `uploads.py` (receive and sniff), `ingestion.py`, `profiling.py`; use cases in `services/datasets.py` | implemented |
+| `services/data` | `formats.py`, `errors.py`, `uploads.py` (receive and sniff), `ingestion.py`, `profiling.py`, `processing.py` (parse, Parquet copy and profile, in a child process); use cases in `services/datasets.py` | implemented |
 | `services/analysis` | `plan.py` (DSL), `types.py`, `compiler.py`, `executor.py` (DuckDB sandbox), `results.py`, `service.py` (`AnalysisEngine`), `errors.py` | implemented |
 | `agents/` | `state.py`, `models.py`, `planner.py` (Planner protocol, LLM and deterministic planners), `routing.py` (intent routing), `outputs.py` (the only model-produced structures), `prompts.py` (versioned prompts), `narrative.py` + `grounding.py` (grounded report), `demo.py` (offline demo model), `tools.py` (owner-bound tools), `nodes.py`, `graph.py` (topology + routing), `visualization.py`, `report.py`, `workflow.py` (wiring), `outcome.py` (the published job outcome); the ML route | implemented |
 | `llm/` | `base.py` (LLMProvider protocol), `factory.py` (the only provider switch), `providers/anthropic.py`, `providers/openai_compatible.py`, `providers/fake.py`, `structured.py` (parsing, call records), `schema.py` (constrained-decoding schema derivation), `prompting.py` (data blocks), `errors.py` | implemented |

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router";
 
@@ -35,17 +35,24 @@ export function LoginPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  const submits = useRef(0); // the latest submission decides what the form shows
 
   if (status === "authenticated") return <Navigate to={state?.from ?? "/datasets"} replace />;
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    submits.current += 1;
+    const submission = submits.current;
     setBusy(true);
     setError(null);
     try {
-      await login(email.trim(), password);
-      navigate(state?.from ?? "/datasets", { replace: true });
+      if (await login(email.trim(), password)) {
+        navigate(state?.from ?? "/datasets", { replace: true });
+      } else if (submission === submits.current) {
+        setBusy(false); // overtaken by a logout: nothing happened
+      }
     } catch (reason) {
+      if (submission !== submits.current) return; // a later submission is on its way
       setError(reason);
       setBusy(false);
     }

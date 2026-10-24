@@ -1,6 +1,8 @@
 """Abuse protection over HTTP: login throttling, rate limits, quotas, bounded list offsets,
 security headers, and the per-user daily LLM limit (fake providers only, no Redis)."""
 
+import threading
+import time
 import uuid
 from collections.abc import Iterator
 from typing import Any
@@ -9,8 +11,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.agents.demo import demo_responder
+from app.core import counters as counters_module
 from app.core.config import Settings
-from app.core.counters import MemoryCounterStore
+from app.core.counters import CounterStore, CounterStoreError, MemoryCounterStore
 from app.db.database import Database
 from app.llm.providers.fake import FakeLLMProvider
 from app.main import create_app
@@ -45,7 +48,7 @@ def make_client(
     def _make(
         *,
         queue: Any = None,
-        counters: MemoryCounterStore | None = None,
+        counters: CounterStore | None = None,
         peer: str = "testclient",
         **overrides: Any,
     ) -> TestClient:
@@ -93,6 +96,57 @@ def test_repeated_failed_logins_are_throttled(make_client: Any) -> None:
     assert error["details"] == {"retry_after_seconds": int(blocked.headers["Retry-After"])}
     # Another account from the same client is not affected.
     assert _login(client, "other@example.com", PASSWORD).status_code == 200
+
+
+class _UnreachableRedis:
+    """The shared counter store's host is gone: every call blocks until the test ends."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.release = threading.Event()
+
+    def _hang(self) -> None:
+        self.calls += 1
+        self.release.wait(30)
+        raise CounterStoreError("TimeoutError")
+
+    def increment(self, key: str, window_seconds: int) -> int:
+        self._hang()
+        return 0  # pragma: no cover
+
+    def get(self, key: str) -> tuple[int, int]:
+        self._hang()
+        return 0, 0  # pragma: no cover
+
+    def reset(self, key: str) -> None:
+        self._hang()
+
+
+def test_logins_stay_fast_and_throttled_while_redis_hangs(
+    make_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(counters_module, "BREAKER_SECONDS", 120)  # no re-check in this test
+    redis_down = _UnreachableRedis()
+    client = make_client(counters=redis_down)
+    try:
+        register_and_login(client, "victim@example.com")  # its rate limit meets the outage
+        failures = []
+        for _ in range(5):
+            started = time.monotonic()
+            assert _login(client, "victim@example.com", "wrong-password-123").status_code == 401
+            failures.append(time.monotonic() - started)
+        started = time.monotonic()
+        blocked = _login(client, "victim@example.com", PASSWORD)
+        blocked_after = time.monotonic() - started
+    finally:
+        redis_down.release.set()
+
+    # Counted in the process during the outage: the throttle still holds.
+    assert blocked.status_code == 429
+    assert blocked.json()["error"]["code"] == "TOO_MANY_LOGIN_ATTEMPTS"
+    assert blocked_after < 0.2  # no password hash, and no wait for Redis
+    assert max(failures) < 1.0  # the password hash only: Redis is not waited for again
+    assert redis_down.calls == 1  # one call waited its 0.25 s; the breaker kept the rest away
 
 
 def test_unknown_accounts_are_throttled_identically(make_client: Any) -> None:

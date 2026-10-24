@@ -124,6 +124,15 @@ export function toUserError(error: unknown): UserError {
     case 502:
     case 503:
     case 504:
+      if (error.code === "SERVER_BUSY") {
+        // Every slot for this kind of work (training, upload, query) stayed busy.
+        return {
+          title: "Server busy",
+          message: withRetryHint(error.message, error),
+          details: [],
+          reference,
+        };
+      }
       return {
         title: "Service temporarily unavailable",
         message:

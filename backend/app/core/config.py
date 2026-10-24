@@ -42,6 +42,9 @@ class Settings(BaseSettings):
 
     # repr=False keeps the connection string (it contains a password) out of logs/tracebacks.
     database_url: str = Field(repr=False)
+    # Migrations only (the one-shot migrate service): the schema owner's connection, so the
+    # API and the workers can run as a role that cannot change the schema. Unset = DATABASE_URL.
+    migration_database_url: str | None = Field(default=None, repr=False)
     db_pool_size: int = Field(default=5, ge=1, le=50)
     db_max_overflow: int = Field(default=10, ge=0, le=100)
     db_connect_timeout_seconds: int = Field(default=5, ge=1, le=60)
@@ -133,9 +136,26 @@ class Settings(BaseSettings):
     ml_threads: int = Field(default=2, ge=1, le=32)
     ml_random_seed: int = Field(default=42, ge=0, le=2**31 - 1)
     ml_max_prediction_rows: int = Field(default=1000, ge=1, le=100_000)
+    # Verified pipelines kept in memory per process for predictions, least recently used
+    # evicted first. 0 = load and verify the model from the store on every request.
+    ml_model_cache_size: int = Field(default=8, ge=0, le=64)
+    # Model downloads and checks running at once per process, stuck ones included: a download
+    # thread that hangs cannot be killed, so it keeps its place until it ends, and no
+    # replacement is started beyond this.
+    ml_max_model_loads: int = Field(default=2, ge=1, le=16)
     # "process": train in a separate, killable process with a memory limit (default).
     # "inline": train in the calling process (tests only; no hard timeout).
     ml_isolation: Literal["process", "inline"] = "process"
+    # The same for upload processing (parsing, the Parquet copy, profiling) and analytical
+    # queries: "process" runs them in a separate process that is killed when its admission
+    # slot is lost (default; required in production), "inline" in the calling process.
+    data_isolation: Literal["process", "inline"] = "process"
+    # Optional address-space limits for those child processes, on top of what a child starts
+    # with (the preloaded libraries). 0 = no limit, the default until limits are measured on
+    # the target server; exceeding one fails the operation (DATASET_LIMIT_EXCEEDED /
+    # QUERY_RESOURCE_LIMIT) and the child is killed.
+    upload_max_memory_mb: int = Field(default=0, ge=0, le=65_536)
+    query_max_memory_mb: int = Field(default=0, ge=0, le=65_536)
 
     # --- LLM/agent observability: Langfuse (docs/observability.md) ---------------------
     # Off by default: the application never needs Langfuse to run. Enabled without a base
@@ -189,6 +209,22 @@ class Settings(BaseSettings):
     # never counted). Checked at job submission and before every call. 0 = unlimited.
     llm_daily_call_limit_per_user: int = Field(default=200, ge=0, le=1_000_000)
 
+    # --- Admission control (app/core/admission.py, docs/security.md) -------------------------
+    # Concurrent memory-heavy operations across the API and every worker: trainings, upload
+    # processing and analytical queries each hold one of their kind's slots while they run.
+    admission_enabled: bool = True
+    # "redis": slots shared through the broker's Redis (required in production). "memory":
+    # slots per process, only for a single process without Redis (tests, local tools).
+    admission_store: Literal["redis", "memory"] = "redis"
+    admission_training_slots: int = Field(default=1, ge=1, le=64)
+    admission_upload_slots: int = Field(default=1, ge=1, le=64)
+    admission_query_slots: int = Field(default=2, ge=1, le=64)
+    # How long a request waits for a slot (then 503 SERVER_BUSY), and a job (it stops waiting
+    # when cancelled). A crashed holder's slot is free again after one lease.
+    admission_request_wait_seconds: int = Field(default=30, ge=0, le=600)
+    admission_job_wait_seconds: int = Field(default=600, ge=0, le=3600)
+    admission_lease_seconds: int = Field(default=30, ge=5, le=600)
+
     @property
     def max_upload_bytes(self) -> int:
         return self.max_upload_size_mb * 1024 * 1024
@@ -222,6 +258,7 @@ class Settings(BaseSettings):
         "llm_temperature",
         "llm_effort",
         "mlflow_tracking_uri",
+        "migration_database_url",
         "mlflow_artifact_location",
         "langfuse_base_url",
         "langfuse_public_key",
@@ -257,12 +294,16 @@ class Settings(BaseSettings):
     def _upper_log_level(cls, value: object) -> object:
         return value.upper() if isinstance(value, str) else value
 
-    @field_validator("database_url")
+    @field_validator("database_url", "migration_database_url")
     @classmethod
-    def _check_database_url(cls, value: str) -> str:
-        if not value.startswith(_SUPPORTED_DB_SCHEME):
-            raise ValueError(f"DATABASE_URL must start with '{_SUPPORTED_DB_SCHEME}'")
+    def _check_database_url(cls, value: str | None) -> str | None:
+        if value is not None and not value.startswith(_SUPPORTED_DB_SCHEME):
+            raise ValueError(f"database URLs must start with '{_SUPPORTED_DB_SCHEME}'")
         return value
+
+    @property
+    def migrations_database_url(self) -> str:
+        return self.migration_database_url or self.database_url
 
     @model_validator(mode="after")
     def _llm_configuration(self) -> Self:
@@ -300,6 +341,36 @@ class Settings(BaseSettings):
             )
         if self.celery_task_soft_time_limit <= self.ml_train_timeout_seconds:
             raise ValueError("CELERY_TASK_SOFT_TIME_LIMIT must exceed ML_TRAIN_TIMEOUT_SECONDS")
+        if (
+            self.admission_job_wait_seconds + self.ml_train_timeout_seconds
+            >= self.celery_task_soft_time_limit
+        ):
+            raise ValueError(
+                "ADMISSION_JOB_WAIT_SECONDS plus ML_TRAIN_TIMEOUT_SECONDS must stay below "
+                "CELERY_TASK_SOFT_TIME_LIMIT"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _admission_safety(self) -> Self:
+        broker = self.celery_broker_url.get_secret_value() if self.celery_broker_url else ""
+        if (
+            self.admission_enabled
+            and self.admission_store == "redis"
+            and not broker.startswith(("redis://", "rediss://"))
+        ):
+            raise ValueError(
+                "ADMISSION_STORE=redis needs a redis:// CELERY_BROKER_URL; set "
+                "ADMISSION_STORE=memory for a single process without Redis"
+            )
+        if self.app_env != "production":
+            return self
+        if not self.admission_enabled:
+            raise ValueError("ADMISSION_ENABLED=false is not allowed in production")
+        if self.admission_store != "redis":
+            raise ValueError("ADMISSION_STORE=memory is not allowed in production")
+        if "inline" in (self.ml_isolation, self.data_isolation):
+            raise ValueError("ML_ISOLATION and DATA_ISOLATION must be 'process' in production")
         return self
 
     @model_validator(mode="after")

@@ -14,6 +14,13 @@ RUN pip install --no-cache-dir "psycopg2-binary==2.9.13" "boto3==1.43.102" \
 ENV MLFLOW_DISABLE_TELEMETRY=true \
     DO_NOT_TRACK=true
 
+# No server-side job system. MLflow 3 starts it by default for its GenAI features (LLM
+# evaluation, scorers, prompt optimisation): a job runner and seven huey consumers, each a
+# full Python process, about 1.3 GB in all. The application only tracks runs and stores and
+# loads model artifacts, which the web server handles on its own.
+ENV MLFLOW_SERVER_ENABLE_JOB_EXECUTION=false \
+    MLFLOW_SERVER_JOB_ENABLE_PERIODIC_TASKS=false
+
 USER mlflow
 WORKDIR /home/mlflow
 EXPOSE 5000

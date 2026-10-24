@@ -49,6 +49,7 @@ _INFRA_ENV = {
         "AWS_ACCESS_KEY_ID",
         "AWS_SECRET_ACCESS_KEY",
         "SAMPLE_DATA_DIR",
+        "TEST_REDIS_URL",
     )
 }
 # pydantic-settings reads the environment even in Settings.model_validate(), so every
@@ -72,6 +73,9 @@ def make_settings(**overrides: object) -> Settings:
         "s3_connect_timeout_seconds": 1,
         "s3_read_timeout_seconds": 5,
         "s3_max_attempts": 1,
+        # One test process, no broker: slots in memory (tests that share slots through
+        # Redis build their own store).
+        "admission_store": "memory",
     }
     values.update(overrides)
     return Settings.model_validate(values)
@@ -101,6 +105,16 @@ def _isolate_settings_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """Tests see only the settings they pass explicitly (deterministic on any machine)."""
     for name in _SETTINGS_ENV_VARS:
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_admission_slots() -> Iterator[None]:
+    """Each test starts with every admission slot free (slots are per process)."""
+    from app.core import admission
+
+    admission._instances.clear()
+    yield
+    admission._instances.clear()
 
 
 @pytest.fixture

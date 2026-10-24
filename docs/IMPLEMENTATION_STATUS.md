@@ -18,10 +18,10 @@ Legend: ✅ implemented and verified · 🟡 in progress · ⬜ not started · �
 | Background jobs (Redis + Celery) | ✅ | 1413 tests in the suite (unit 1106, API 206, integration 101), 99% branch coverage; ruff + mypy strict clean | Durable `jobs` table (migration 0005) with an explicit state machine, Redis broker, Celery worker (threads pool), job-id-only payloads, single-claim idempotency, bounded retries, cooperative cancellation, soft/hard limits, PostgreSQL-backed reconciliation, owner-scoped `/jobs` API replacing the synchronous workflow endpoint. See [jobs.md](jobs.md) |
 | Frontend | ✅ | 60 unit tests (Vitest, in the image build with lint, typecheck and format check); browser smoke test passed against the running stack | React + TypeScript + Vite, served by nginx with a strict CSP and a same-origin `/api` proxy; authentication, datasets and upload with progress, questions as jobs with polling and cancellation, results with charts from backend specs, a Markdown report download, history, models and predictions (ADR-029). See [frontend/README.md](../frontend/README.md) |
 | Hardening and evaluation | ✅ | 1553 backend tests (unit 1225, API 227, integration 101), 99% branch coverage; ruff + mypy strict clean; frontend 65 tests; evaluation 33/33 | Full security review; login throttle; per-user request budgets and quotas; per-user daily LLM call limit (real providers only); no-store headers; bounded offsets; evaluation framework with deterministic three-layer scoring ([security.md](security.md#6-rate-limits-and-quotas), [testing.md](testing.md#5-llm--agent-evaluation-framework), ADR-030, ADR-031) |
-| AWS deployment | ⏸ | – | requires owner approval before any cloud action |
-| CI/CD | 🟡 | CI: each job's commands run locally (backend gate, evaluation, frontend check, image builds); actionlint clean; first run on GitHub follows the owner's push | CI implemented (`.github/workflows/ci.yml`, ADR-016); CD (OIDC, ECR, deploy) not yet |
-| Terraform | ⬜ | – | S3, ECR, IAM, EC2, CloudWatch, SSM |
-| End-to-end acceptance | ⬜ | – | acceptance scenarios, checklist below |
+| AWS deployment | 🟡 | locally only: `infrastructure/aws/validate.sh` (compose config, ShellCheck, a fake host that starts empty with failure injection, the user data and the first deployment run for real in a throwaway container, backup permissions under real Linux users and capabilities, the leftovers and teardown tools against a scripted AWS CLI); the local production smoke on the release images | Private acceptance environment on one EC2 instance: a host-level IMDS guard applied before Docker starts, an explicit first deployment (`bootstrap.sh`), locked, journalled and drained switches with recovery, releases by image digest, backups to S3 with prepared file ownership, cost safeguards, runbook and teardown tools ([aws.md](aws.md), [runbook.md](runbook.md), ADR-034 to ADR-036). Nothing provisioned: G1 and G2 need the owner's approval |
+| CI/CD | 🟡 | CI: each job's commands run locally (backend gate, evaluation, frontend check, image builds, infrastructure checks); actionlint clean; first run on GitHub follows the owner's push. CD: actionlint clean, its steps run locally (build, scan, smoke by digest); never run against AWS | CI (`ci.yml`, ADR-016) with a CRITICAL vulnerability gate and an infrastructure job; CD (`deploy.yml`, ADR-036): a release job without a reviewer (build if new, push missing tags, scan and smoke the digests, findings in its summary) and a deploy job after the owner's approval; rollback, recover and status from the host alone |
+| Terraform | 🟡 | `fmt -check`, `init -backend=false` and `validate` of every root (Terraform 1.17.0, AWS provider 6.70.0), Trivy config clean with listed accepted findings; no plan against AWS | `bootstrap` (state bucket), `shared` (ECR, OIDC deploy role, budget, Session Manager), `environments/acceptance` (VPC, instance, IAM, buckets, SSM, logs, alarms, idle stop); ADR-017 |
+| End-to-end acceptance | ⬜ | the A0-A9 evaluation tested on complete and on omitted or corrupted evidence (each case fails for its reason); the combined maximum's overlap measurement tested | `scripts/acceptance.py` ready; the run needs the provisioned instance ([testing.md](testing.md#the-a0-a9-harness)) |
 
 ## Acceptance checklist
 
@@ -54,8 +54,8 @@ Legend: ✅ implemented and verified · 🟡 in progress · ⬜ not started · �
 - [ ] CI works (workflow added and verified locally job by job; confirmed by the first green run on GitHub)
 - [x] Docker image builds
 - [ ] ECR configuration works
-- [ ] AWS deployment is documented
-- [ ] Terraform validates
+- [x] AWS deployment is documented (design, runbook, teardown inventory; not provisioned)
+- [x] Terraform validates (locally, in the pinned image; no plan against AWS)
 - [x] Security review completed (code-level review of backend and UI, 2026-09-28; cloud controls follow the deployment)
 - [ ] Documentation complete
 - [ ] End-to-end demo completed
@@ -567,3 +567,389 @@ Follow-ups from the read-only project audit (2026-10-06):
   unit tests passed (+16); the browser smoke test, with the new download step for both
   reports, passed against the running stack after rebuilding the frontend container.
 
+
+### Memory for a small server (2026-10-21)
+
+- **MLflow job system off** (`infrastructure/docker/mlflow/Dockerfile`): MLflow 3 started a job
+  runner and seven queue consumers for its GenAI features by default; the application does not
+  use them. Idle MLflow 1,734 → 360 MiB, the application containers idle 2,465 → 1,086 MiB and
+  after the ML smoke test 2,952 → 1,584 MiB; tracking, artifacts, model downloads and the UI
+  verified unchanged.
+- **Spreadsheets read in chunks** (`app/services/data/ingestion.py`): every 100,000 cells become
+  Arrow arrays instead of all rows staying Python objects; the columns are exactly those of one
+  pass (checked against the previous implementation over generated sheets, 10,000 once
+  locally). The largest file the limits allow (9.4 million cells): 668 → 362 MiB, same time.
+- **Model cache size** `ML_MODEL_CACHE_SIZE` (default 8, unchanged; 0 = no cache).
+- **Production-like stack** `infrastructure/docker/compose.prodlike.yml`, separate from the
+  development stack: runtime images, small-server settings (one job at a time, 768 MiB per
+  training, 256 MiB per query, two cached models, thread pools and malloc arenas for two CPUs,
+  PostgreSQL with 32 MB of shared buffers), two CPUs, a fixed network trusted for client
+  addresses, a stable worker name. Upload and ML limits are the defaults.
+- **Memory benchmark** `scripts/memory_benchmark.py` (standard library only): cgroup sampling
+  from a separate container, the smoke scripts, the browser test, the largest allowed inputs, a
+  concurrency test, and the P1–P7 criteria ([testing.md §6](testing.md#6-memory-and-capacity-benchmark-production-like-stack)).
+- **Result:** within 1.5 GiB for the containers everything works, but only with swap (about
+  250 MiB in normal use, 510 MiB with the largest inputs), and concurrent CPU-heavy operations
+  are 2.7–2.9× slower on two CPUs: a 2 GiB server suits a lightly used demo, 4 GiB is the
+  reliable size ([aws.md](aws.md#7-memory-budget)). P1–P3, P6 and P7 pass;
+  P4 and P5 fail.
+- **Found, not changed:** a forkserver process (about 135 MiB) stays in the API and in the
+  worker after their first training; an explicit training runs inside the API request (its
+  largest memory peak); and, as before, a spreadsheet column mixing dates and numbers stores the
+  numbers as dates (0 becomes 1970-01-01).
+- Verified with the fake provider only: 1763 backend tests passed (unit 1422, API 240,
+  integration 101), 99% branch coverage, ruff and mypy strict clean, evaluation 43/43; frontend
+  check stage and 82 tests passed; the three smoke scripts passed on both stacks and the browser
+  smoke test on the production-like stack.
+
+### Production hardening (2026-10-21)
+
+- **Admission control** (`app/core/admission.py`): trainings (the API's explicit training and ML
+  jobs' training step), upload processing and analytical queries (direct and in analysis jobs)
+  each run only while holding one of their kind's slots (1, 1, 2 by default), shared by the API
+  and every worker through Redis leases that their holder renews; a crashed holder's slot frees
+  itself after one lease. Requests wait 30 s, then `503 SERVER_BUSY` with `Retry-After`; jobs wait
+  up to 10 minutes and stop waiting when cancelled or past their deadline; one slot per thread
+  (no deadlock); per-process slots if Redis is unreachable. API contract: one new 503 code,
+  documented in the OpenAPI responses and [api.md](api.md); the web UI shows "Server busy" with
+  the wait.
+- **Spreadsheet correctness:** a column keeps a type only when combining its cells loses nothing
+  (whole numbers with decimals, dates with datetimes); every other mix is exact text. Fixes the
+  silent conversion of a number among dates into 1970-01-01.
+- **Model cache:** concurrent requests for a model not in memory share one download and integrity
+  check; a failed load reaches every waiter and is not kept.
+- **PostgreSQL** ([database.md](database.md)): production roles `ada_migrator` (schema),
+  `ada_app` (rows only) and `ada_mlflow` (its own database) with least privilege, default
+  privileges and connection limits; `MIGRATION_DATABASE_URL` for Alembic; a memory and
+  connection budget for 4 GiB with durability settings stated and data checksums; the test
+  database only where asked for; backup and restore scripts (restore refuses an existing
+  database). Verified in a throwaway cluster by `scripts/verify_database_setup.py` (26 checks,
+  which also found and fixed a `restore.sh` bug). No existing database or volume was changed.
+- **Benchmark:** a telemetry completeness gate, the Docker VM's and each container's process
+  memory, the tested configuration, latency per phase, checks of only the MLflow runs it
+  created, adversarial spreadsheets, and no overwriting of earlier results. Runs D and E on the
+  hardened stack (4 GiB thresholds): every workload passed, at most 1.8 GiB for the containers,
+  no OOM kill or restart, 13 of this run's MLflow runs complete; P4 and P5 fail on the strict
+  no-swap rule (a few MiB swapped by the Docker VM) and on time under concurrency (trainings take
+  turns by design) ([testing.md §6](testing.md#after-the-hardening-runs-d-and-e-4-gib-thresholds)).
+  Runs A–C (2 GiB) are kept unchanged.
+- Not changed, for a separate decision: explicit-plan training still runs in the API request
+  (moving it to the worker would change `POST /models` to return a job); the forkserver process
+  stays after a first training.
+- Verified with the fake provider only: 1821 backend tests passed (unit 1463, API 252,
+  integration 106), 99% branch coverage, ruff and mypy strict clean, evaluation 43/43; frontend
+  check stage passed with 83 tests (one run failed one timing-dependent login test, which then
+  passed in three full reruns and the rerun of the check stage).
+
+### Admission and recovery hardening (2026-10-22)
+
+Implemented after an independent review that failed the previous hardening's sign-off.
+No API contract changed; the synchronous training endpoint stays.
+
+- **Admission fails closed** (`app/core/admission.py`): no per-process fallback. Without Redis
+  nothing heavy is admitted: a request answers `503 SERVER_BUSY` after 5 s, a job fails
+  `SERVER_BUSY` after its 600 s wait (never retried). `ADMISSION_STORE` (`redis` by default,
+  needs a Redis broker; `memory` only when chosen). Production refuses `ADMISSION_ENABLED=false`,
+  the memory store and inline isolation. A job's cancellation is checked before its first
+  attempt and right after it gets a slot.
+- **Lost leases stop the work** (`app/core/isolation.py`): training (reading the columns,
+  preparing, fitting), upload processing (parsing, Parquet, profiling) and queries (reading,
+  executing) run in child processes of a fork server, killed with SIGKILL when the slot is
+  revoked: a third of a lease before it can run out without a confirmation, or at once when the
+  lease is found gone. Every Redis call is waited for only until its caller's deadline. A marker
+  key pauses admissions for one lease after Redis loses its data. Children die with the process
+  that started them; a cancelled job or one past its deadline kills its child within 2 s.
+  `DATA_ISOLATION` (`process`, required in production). DuckDB is not preloaded in the fork
+  server (its address-space reservation counted against the training memory limit).
+- **Model cache:** a waiter whose download is stuck answers `503 ML_TRACKING_UNAVAILABLE`
+  instead of downloading again; one new download may replace a stuck one.
+- **PostgreSQL** ([database.md](database.md)): the application role can no longer write the
+  migration version table; backups carry a row-count manifest from their own snapshot and
+  checksums; a restore drill in a throwaway server marks verified backups; retention keeps the
+  newest complete and the newest verified backups; restores run in one transaction into a
+  database nobody may connect to until its counts match; the memory figure is documented as an
+  estimate, not a bound; the off-server backup and MLflow recovery plan is in [aws.md](aws.md).
+- **Web session:** a 401 ends only the session its request was sent with; the flaky login test
+  waits for the request it checks.
+- **Benchmark:** per-operation split of broker queue, admission wait and active time under
+  concurrency; the Docker VM's swap activity; PostgreSQL connections; a mixed-type spreadsheet
+  at the upload limit; prospective 4 GiB acceptance criteria (A0–A9), not run.
+
+**Verified:** backend ruff, format and strict mypy clean; the full backend suite, 1868 tests
+passed, 99% branch coverage ([testing.md](testing.md#4-running-the-tests)); 90 frontend tests, ESLint, `tsc`, Prettier; the
+offline evaluation (43/43); `scripts/verify_database_setup.py` (48/48); the session race tests
+20 times in a row; the failure drills on the production-like stack (Redis stopped, restarted,
+its admission state deleted, the API killed during a training: [security.md](security.md#7-admission-control-what-it-guarantees-and-where-that-ends)).
+Benchmark runs F, G and H ([testing.md §6](testing.md#6-memory-and-capacity-benchmark-production-like-stack)):
+Run F found a training memory regression (fixed: DuckDB no longer preloaded) and an invalid
+generated spreadsheet (fixed); Run G passed both, but one browser check did not wait for the
+page (fixed); Run H, on the final code, passed P0–P3 and P5–P7 and failed P4 on the strict
+no-swap rule (the Docker VM's own swap). Runs A–E keep their results.
+
+**Not yet shown:** the 4 GiB size, which needs the acceptance run on a real 4 GiB server; the
+limits of section 7 of [security.md](security.md#7-admission-control-what-it-guarantees-and-where-that-ends)
+(an unkillable process in uninterruptible I/O, clock jumps on the Redis host, frozen processes,
+a Redis with failover, the rate limiter's own Redis calls).
+
+### Production safety fixes (2026-10-22)
+
+Implemented after a second independent review (pass with conditions; no provisioning or public
+deployment). No API contract changed.
+
+- **Admission state** (`app/core/admission.py`): each kind's leases are one Redis hash with no
+  expiry (`ada:admission:v2:{kind}`) that records the `run_id` of the Redis server that wrote
+  it. Missing (lost, deleted, evicted) or written by another server (a restart, a restored or
+  rolled-back copy), it pauses that kind for one lease, and old holders whose leases are
+  missing are stopped first; a surviving lease is kept. Holders are mirrored into the previous
+  version's set and its holders are counted, so both versions can run during an upgrade. At
+  most 16 store calls in flight per process; a grant that arrives after its caller gave up is
+  returned at once.
+- **Child answers** (`app/core/isolation.py`): read in pieces between the slot, cancellation
+  and time checks, and capped (64 MiB; a training's four times `ML_MAX_MODEL_MB` plus 64 MiB):
+  a child stalled mid-answer is killed and reaped like any other.
+- **Memory:** optional `UPLOAD_MAX_MEMORY_MB` and `QUERY_MAX_MEMORY_MB` (off by default) limit
+  the upload and query children, counted from their starting size; `ML_MAX_MODEL_LOADS` (2)
+  bounds model loads per process, hanging ones included. The claim that admission bounds
+  memory is corrected; what each limit does not cover is listed
+  ([security.md §8](security.md#8-memory-what-is-limited-and-what-is-not)).
+- **Rate limits** (`app/core/counters.py`): a Redis call waits 0.25 s at most, then Redis is
+  not asked for 10 s and limits count in the process (weaker than shared counts: per process,
+  from zero); the LLM usage limit still fails closed, after 1 s at most.
+- **Backups** ([database.md](database.md#7-backup-and-restore)): restores require checksums
+  and a manifest unless `--allow-unverified`; unique backup names and one backup at a time
+  per folder; a `.verified` marker holds the checksum of the files it verified and a stale
+  one counts for nothing; the drill re-checks the files at the end.
+- **Web session:** overlapping logins, a logout during a login and a failed `/auth/me` cannot
+  leave the wrong session or one without a user; the login page navigates only when its login
+  took effect.
+- **AWS design** ([aws.md](aws.md)): the instance role is limited to `datasets/*` and
+  `mlflow/*` (no deletion of MLflow artifacts, no `DeleteObjectVersion`) and may only add
+  backups to a bucket of their own, with versioning, Object Lock, explicit denies and a restore
+  operator role; the shared instance role is documented as such. Nothing is created.
+- **Benchmark:** P0 also checks that the measurement is sound (the same containers, no empty
+  samples, the connection probe, admission telemetry, no negative active time); `recheck`
+  applies those checks to earlier runs without writing anything (Runs A–H keep their files
+  and verdicts; no problem found in what they recorded). Admissions are opened with the new
+  keys.
+
+**Verified:** backend ruff, format and strict mypy clean (221 files); the full backend suite,
+1892 tests passed (unit 1519, API 259, integration 114), 99% branch coverage; the frontend
+check (Prettier, ESLint, `tsc`, 96 tests); the offline evaluation (43/43, scripted model);
+`scripts/verify_database_setup.py` (56/56); the documentation's links and anchors. The drills
+on the production-like stack (its own Redis, network and volumes; the development stack and
+other projects untouched, checked before and after), with the new images: Redis stopped
+before an upload (`503 SERVER_BUSY` after 6 s; after the restart the first upload met the
+pause and answered 503 after 30 s, a later one 201); Redis stopped during a training
+(revoked 20.0 s after the grant, the step stopped with 10 s to spare); Redis restarted during
+a training (new `run_id`, the pause logged, the training finished unrevoked, a waiting job
+admitted after the pause and the training); the admission state deleted or rolled back during
+a training (revoked as lost 7 s later, the waiting job admitted only after the pause, about
+31 s, and after the training's child was gone); the API killed during a training (its child
+gone; the waiting job admitted once the lease ran out, 31 s after the grant). Results:
+`.benchmark-out/failure-tests-redis-v2.json`.
+
+**Not yet shown:** the 4 GiB size and memory safety under combined workloads on the target
+server (no benchmark run after these changes; Runs A–H keep their results); the optional
+child memory limits' values for that server; the off-server backup design in AWS (nothing is
+created); and the limits in sections 5, 7 and 8 of [security.md](security.md) (an unkillable
+process, clock jumps on the Redis host, frozen processes, a Redis with failover, per-process
+rate limits during an outage, the pause after a Redis restart).
+
+### Private AWS acceptance environment, prepared locally (2026-10-22)
+
+Implemented and validated on the laptop only, after the owner's approval of the plan for local
+work. **No AWS call was made, nothing was provisioned, no Terraform plan or apply was run, no
+real model was called.** No API contract changed.
+
+- **Backend fixes found on the way:**
+  - the rate limiter's in-process fallback is bounded (50,000 windows; the soonest to expire go
+    first);
+  - `python -m app.core.admission_status` (`status`, `open`, `wait-drained`, `cleanup-legacy`)
+    lets a deployment wait for a drained Redis and open admissions on a fresh one; upgrades are
+    drained only (mixed versions are not supported);
+  - a child's answer is read into one preallocated buffer (peak under 2.2 times its size,
+    tested), and each heavy step logs its size;
+  - a child that dies under a configured memory limit answers that limit's 422, and a workbook
+    parser's `MemoryError` is no longer reported as a malformed file.
+- **The environment** (ADR-034, ADR-035, ADR-036; [aws.md](aws.md), [runbook.md](runbook.md)):
+  - Terraform: `bootstrap`, `shared`, `environments/acceptance` and two modules;
+  - one `c7i-flex.large` with no inbound rule and no key pair, reached through Session Manager;
+  - least-privilege roles, a backup bucket that only grows, enforced by its policy;
+  - the production compose stack and the host scripts (drained deploys with rollback, backups to
+    S3);
+  - cost safeguards that do not depend on the application (auto-stop, expiry, idle stop, budget
+    alerts, which are not a cap), and a teardown inventory.
+- **CI/CD:**
+  - a CRITICAL vulnerability gate on the images, and an infrastructure job;
+  - a manual, approved deployment workflow (OIDC, ECR, an SSM document) that smokes the exact
+    images before pushing them.
+- **Acceptance:** `scripts/acceptance.py` evaluates A0-A9 from a run's own files, with the
+  thresholds fixed in the script; the benchmark gained the combined maximum
+  ([testing.md](testing.md#the-a0-a9-harness)).
+
+**Verified:**
+- backend ruff, format and strict mypy clean (223 files);
+- the full backend suite, 1908 tests passed (unit 1524, API 262, integration 122), 99% branch coverage;
+- the frontend check (Prettier, ESLint, `tsc`, 96 tests);
+- the offline evaluation (43/43, scripted model);
+- `infrastructure/aws/validate.sh` (Terraform fmt and validate of three roots, Trivy, ShellCheck, compose config, 46 infrastructure tests, actionlint);
+- `scripts/verify_database_setup.py` (56/56);
+- the local production smoke on the release images: 44/44 with calibration, then 45/45 with the
+  final settings (the API smokes, the browser smoke, the largest workloads, the combined maximum
+  9/9, backup, drill, upload to the emulator, restore)
+  ([testing.md](testing.md#the-local-production-smoke-before-any-instance)).
+
+**Not yet shown** (needs the instance, after G1 and G2):
+- the 4 GiB size (A0-A9);
+- IAM's evaluation of every policy;
+- S3's enforcement of conditional writes and Object Lock;
+- the minimal SSM-agent permissions and Session Manager;
+- the IMDS guard on Amazon Linux;
+- the CloudWatch agent's metrics and the alarms;
+- what the Free plan permits (console checks in [aws.md](aws.md#13-before-g1-and-g2-and-what-only-aws-can-show)).
+
+### Infrastructure review fixes (2026-10-23)
+
+An independent review of the AWS preparation found it unready (FAIL). Fixed and tested locally;
+**no AWS call was made, nothing was provisioned, no Terraform plan or apply was run, no real
+model was called.** No API contract changed. Details: [security.md](security.md) ("Infrastructure
+review"), [aws.md](aws.md), [testing.md](testing.md#the-aws-preparation-its-review-and-what-the-tests-show).
+
+- **First deployment** (`bootstrap.sh`, separate from `deploy.sh`): on a host that has only what the
+  user data prepared, it establishes the IMDS guard check, the secrets, the images, the backups
+  volume, the database (a half-initialised volume is refused, never dropped) and the stack,
+  verifies them, and only then installs the units and commits; a failure stops what it started.
+- **IMDS isolation at every boot:** a host-level guard (iptables `raw` table, the app bridge's
+  fixed name and subnet) installed by the user data and applied by Docker's own unit before every
+  daemon start (fail closed); a minute timer restores a missing rule; Docker waits for the
+  secrets; IMDSv2 token probes from allowed and denied containers in `verify.sh`.
+- **Switches:** the lock before the state; one atomic state file; a journal that blocks every
+  switch and backup until `recover` (also at boot); every way back drained first; rollbacks never
+  migrate; a failed stop restarts the old release; the state committed after the units.
+- **Releases by digest:** `ada-install-bundle` records the four digests; compose runs images by
+  digest; the workflow's release job (no reviewer) pushes only missing tags and scans and smokes
+  exactly the digests, with the HIGH findings in its summary; the deploy job waits for approval;
+  rollback, recover and status run from the host alone. Two roles: release (ECR) and deploy (SSM).
+- **Backups under Linux permissions:** the volume is postgres's (0750, files 0640) via a
+  `prepare-backups` service (CHOWN, FOWNER, DAC_READ_SEARCH); `backup.sh`, the drill and
+  `restore.sh` as postgres; the uploader through group 70; the operator's drill on a private copy.
+- **A0-A9:** evidence bound to one run, release and its digests, with the measured files'
+  checksums; every criterion derived from recorded values; missing or malformed evidence fails;
+  503s only when provoked and recorded; all drills required, judged from their own times (lease
+  order, the killed API's child gone, the replacement's timing). The combined maximum measures
+  the slot and model-load intervals from the logs, with host telemetry during them.
+- **Teardown:** `leftovers.sh` answers only when every check answered (INCOMPLETE otherwise);
+  `empty-backup-bucket.sh` empties the Object Lock bucket after its retention, never with the
+  bypass. **Identities:** IAM users with MFA or IAM Identity Center for the restore role; session
+  ARNs refused. **Terraform:** the instance after its route and permissions; new alarms for a
+  restored IMDS rule, a failed first boot and failed switches. **Docs:** container secrets do reach
+  Docker's configuration on disk (corrected).
+- **Found by the new tests and runs:** the second `prepare-backups` run needed DAC_READ_SEARCH;
+  `empty-backup-bucket.sh` read a failed listing as empty; `backup-policy-check.sh` read the old
+  state file; the host bundle lacked the new PostgreSQL scripts (the tests now build the bundle
+  from its Dockerfile); the smoke's backups ran as root; the first stricter combined maximum hit
+  the per-user query limit and measured continuity where it should sum.
+
+**Verified:**
+- backend ruff, format and strict mypy clean (223 files);
+- the full backend suite, 1909 tests passed (unit 1524, API 263, integration 122), 99% branch coverage;
+- the frontend check (Prettier, ESLint, `tsc`, 96 tests);
+- the offline evaluation (43/43, scripted model);
+- `scripts/verify_database_setup.py` (56/56);
+- `infrastructure/aws/validate.sh`: Terraform fmt and validate of three roots, Trivy, ShellCheck, compose config, 182 infrastructure tests, the fresh-host run, 14 permission checks under real Linux users and capabilities, actionlint;
+- the local production smoke on the rebuilt release images: 48/48 (the API smokes, the browser smoke, the largest workloads, the combined maximum achieved: the upload and the training held their slots together for 83.1 s, every slot at once for 66.9 s of it, two model loads overlapping in it; the backups as production does them).
+
+**Not yet shown** (needs the instance, after G1 and G2): everything AWS evaluates (IAM, S3's
+conditional writes and Object Lock, SSM, the alarms); the guard on AL2023's kernel and Docker at a
+real boot and the probes' real answers; systemd's own ordering; the deploy workflow on GitHub; the
+4 GiB size (A0-A9).
+
+### Infrastructure review, second round (2026-10-23)
+
+A second independent review of the AWS preparation found it still unready (FAIL): A0-A9 could
+pass on incomplete evidence, an interrupted first deployment was unsafe, and six smaller
+findings. Fixed and tested locally; **no AWS call was made, nothing was provisioned, no Terraform
+plan or apply was run, no real model was called.** No API contract and no acceptance threshold
+changed. Details: [security.md](security.md) ("Infrastructure review, second round"),
+[aws.md](aws.md), [testing.md](testing.md#the-aws-preparation-its-review-and-what-the-tests-show).
+
+- **A0-A9 fail closed:** an explicit list of the 17 workloads the benchmark runs, each required
+  exactly once, ok and inside the run; the combined maximum against the slots and model-load limit
+  in the release's own settings; an unreadable or unparsable `/proc` counter recorded as missing,
+  never zero; the API-crash drill judged against the dead holder's lease expiry read from Redis
+  0.5 s after the kill, and the pauses against the reopening time Redis recorded; the whole
+  release identity (run id, tag, image repositories, tags and digests, host bundle digest, the
+  images running) checked in every file. The review's 21 counterexamples are tests.
+- **An unresolved first deployment:** its journal is never overwritten; only its own release
+  resumes it; another waits for `recover`, which stops every container of the stack first (with
+  nothing committed it starts nothing, and again changes nothing); a failed stop or cleanup keeps
+  the journal and blocks.
+- **The database:** the init script ends with a completion marker the first deployment waits
+  for, then `postgres/check-setup.sql` checks the setup itself (attributes, memberships, owners,
+  CONNECT, schema CREATE, default privileges, production.conf's settings in effect), on a real
+  cluster set up right and 16 ways wrong (`verify_database_setup.py`).
+- **Smaller fixes:** the teardown removes the backup-policy check's objects once unlocked;
+  `leftovers.sh` counts the project's alarms; an IMDS probe that cannot run is BROKEN, never
+  denied; on a committed host Docker and the stack wait for the secrets (`ada-secrets-gate`,
+  retried, an alarm); a dry run pulls, starts, records and commits nothing, its lock and reads
+  documented (`host_dry_run` in the workflow).
+- **Found by the new tests and runs:** `ada-install-bundle --dry-run` installed the bundle (its
+  argument was read after the digests overwrote it); the test Docker stand-in read `psql -f` as
+  a compose file; `permissions_check.py` could catch PostgreSQL's init server shutting down
+  (it now waits over TCP).
+
+**Verified:**
+- backend ruff, format and strict mypy clean (223 files);
+- the full backend suite, 1909 tests passed, 99% branch coverage;
+- the frontend check (Prettier, ESLint, `tsc`, 96 tests);
+- the offline evaluation (43/43, scripted model);
+- `scripts/verify_database_setup.py` (75/75);
+- `infrastructure/aws/validate.sh`: Terraform fmt and validate of three roots, Trivy, ShellCheck, compose config, 282 infrastructure tests, the fresh-host run, 14 permission checks under real Linux users and capabilities, actionlint;
+- the host bundle built from its Dockerfile (the setup check included), and the benchmark sampler's parsing on a real kernel's `/proc`. No new production smoke: the release images are unchanged, and the last one (smoke 9, 48/48) is kept as it is.
+
+**Not yet shown** (needs the instance, after G1 and G2): everything AWS evaluates (IAM, S3's
+conditional writes and Object Lock, SSM, the alarms); the guard and the secrets gate under
+AL2023's systemd and Docker at a real boot, and the probes' real answers; the deploy workflow on
+GitHub; the 4 GiB size (A0-A9).
+
+### Infrastructure review, third round (2026-10-24)
+
+A third independent review accepted the deployment fixes and the interrupted first deployment,
+and returned FAIL on the acceptance evidence (false passes) and on PostgreSQL's first start.
+Each counterexample was reproduced first against the code as it was (16 false passes of the
+evaluator; the first deployment refusing a correctly initialised database), then fixed. **No AWS
+call, no provisioning, no Terraform plan or apply, no real model call.** No API contract and no
+acceptance threshold changed. Details: [security.md](security.md) ("Infrastructure review, third
+round"), [testing.md](testing.md#the-a0-a9-harness), [database.md](database.md).
+
+- **Telemetry:** one strictly ordered series of strict-JSON host samples inside the run; invalid,
+  repeated or out-of-order timestamps, contradictory or backwards counters invalidate it; it must
+  cover the measured run and the every-slot window, their ends included (no 5 s gap, 0.9 and 0.8
+  samples a second); the swap-in rate comes from real pairs of samples or is not measured (fail).
+- **Counters:** OOM kills, restarts and OOMKilled in an exact per-service schema; the collector
+  records an unreadable counter as null, never 0 or false.
+- **Phases:** every manifest entry validated before use (null, strings, malformed objects,
+  duplicates, unexpected phases, invalid or overlapping times reported, never skipped).
+- **Runtime configuration:** the api's and worker's effective capacity settings (the app's own
+  get_settings() in each container), their image by digest, bound to the release's settings file
+  and constant through the run; `run` and `drills` refuse to start otherwise; the combined
+  maximum tests exactly the release's model-load limit (no longer capped at two), the drills its
+  lease. `env/acceptance.env` states `ADMISSION_LEASE_SECONDS=30` (the default).
+- **PostgreSQL's first start:** `wait-final-server.sh` waits (bounded) for the final server over
+  TCP; the production health check asks over TCP; `check-setup.sql` refuses the image's init
+  server; the marker is read once the final server is up.
+- **Contract test:** the real collector (`run`, `drills`, `browser`, `record`) into the real
+  evaluator against a stand-in stack; incomplete collections fail.
+- **Found on the way:** the old evaluator's own passing fixture put the every-slot window outside
+  its phase (the new interval check caught it).
+
+**Verified:**
+- backend ruff, format and strict mypy clean (223 files); the full backend suite, 1909 tests passed, 99% branch coverage;
+- the frontend check (Prettier, ESLint, `tsc`, 96 tests); the offline evaluation (43/43, scripted model);
+- `scripts/verify_database_setup.py` (79/79), including the image's init server held open: the marker there first, the setup check refusing it, the wait timing out on it and returning only with the final server;
+- `infrastructure/aws/validate.sh`: Terraform fmt and validate of three roots, Trivy, ShellCheck, compose config, 390 infrastructure tests (the 61 counterexamples and the contract test among them), the fresh-host run, 14 permission checks, actionlint;
+- the local production smoke on the rebuilt release images (`production-smoke-10`): 51/51, with the database checked as the first deployment checks it and the combined maximum on the release's capacity (the upload and the training together for 62.8 s, every slot at once for 40.6 s of it, two model loads at once).
+
+**Not yet shown** (needs the instance, after G1 and G2): everything AWS evaluates; the guard and
+the secrets gate at a real boot; the collector on the instance (journalctl, the awslogs driver's
+local logs, the real Redis and containers); the deploy workflow on GitHub; the 4 GiB size (A0-A9).

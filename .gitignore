@@ -58,6 +58,8 @@ frontend/coverage/
 frontend/*.tsbuildinfo
 # browser smoke-test screenshots (frontend/e2e)
 .e2e-out/
+# memory benchmark samples, reports and generated inputs (scripts/memory_benchmark.py)
+.benchmark-out/
 .vite/
 npm-debug.log*
 
@@ -73,6 +75,7 @@ crash.*.log
 *.tfvars
 *.tfvars.json
 !*.tfvars.example
+backend.hcl
 override.tf
 override.tf.json
 *_override.tf

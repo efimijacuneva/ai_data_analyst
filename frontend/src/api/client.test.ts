@@ -156,6 +156,16 @@ describe("toUserError", () => {
     ],
     [apiError(429, "RATE_LIMITED", ""), "Too many requests", "Please wait a moment and try again."],
     [
+      apiError(
+        503,
+        "SERVER_BUSY",
+        "The server is busy with other large operations. Try again shortly.",
+        { operation: "training", retry_after_seconds: 10 },
+      ),
+      "Server busy",
+      "The server is busy with other large operations. Try again shortly. You can try again in about 10 seconds.",
+    ],
+    [
       apiError(500, "INTERNAL_ERROR", "stack trace here"),
       "Server error",
       "Something went wrong on our side. Please try again later.",

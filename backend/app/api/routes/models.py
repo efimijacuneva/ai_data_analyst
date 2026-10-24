@@ -80,7 +80,10 @@ def _error(description: str) -> dict[str, Any]:
             "ML_MATRIX_TOO_LARGE, ML_TRAINING_TIMEOUT, ML_MEMORY_LIMIT, ML_MODEL_TOO_LARGE)."
         ),
         429: _error("Training rate limit reached (RATE_LIMITED); see Retry-After."),
-        503: _error("MLflow not configured or unavailable (ML_TRACKING_*)."),
+        503: _error(
+            "MLflow not configured or unavailable (ML_TRACKING_*), or every training slot "
+            "stayed busy (SERVER_BUSY, see Retry-After)."
+        ),
     },
     dependencies=[TrainingRateLimit],
 )

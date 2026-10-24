@@ -36,7 +36,7 @@ from app.services.ml.tracking import (
 from app.services.ml.training import TrainingOutcome, train_candidates
 from tests import ml_targets
 from tests.conftest import make_settings
-from tests.ml_fakes import job, plan
+from tests.ml_fakes import job, plan, task
 
 
 @pytest.fixture(scope="module")
@@ -240,20 +240,31 @@ def test_tracking_request_holds_no_secret_looking_keys(saved: Any) -> None:
 # --- isolation --------------------------------------------------------------------------------
 
 
-def test_inline_runner_trains_in_process() -> None:
-    assert InlineRunner()(job(plan(model_families=["logistic_regression"]))).selected_family == (
-        "logistic_regression"
+def test_inline_runner_reads_prepares_and_trains_in_process(tmp_path: Path) -> None:
+    report = InlineRunner()(task(tmp_path, plan(model_families=["logistic_regression"])))
+
+    assert report.outcome.selected_family == "logistic_regression"
+    assert report.rows_used + report.rows_dropped == report.rows_total == 400
+    assert len(report.sample) == 20  # for the model signature, not the training data
+
+
+def test_process_runner_gives_the_same_result_as_inline(tmp_path: Path) -> None:
+    training = task(
+        tmp_path, plan(model_families=["logistic_regression", "random_forest_classifier"])
     )
 
+    isolated = ProcessRunner(timeout_seconds=120, memory_mb=2048)(training)
+    inline = InlineRunner()(training)
 
-def test_process_runner_gives_the_same_result_as_inline() -> None:
-    training_job = job(plan(model_families=["logistic_regression", "random_forest_classifier"]))
-
-    isolated = ProcessRunner(timeout_seconds=120, memory_mb=2048)(training_job)
-    inline = train_candidates(training_job)
-
-    assert isolated.selected_family == inline.selected_family
-    assert isolated.test_metrics == inline.test_metrics
+    assert isolated.outcome.selected_family == inline.outcome.selected_family
+    assert isolated.outcome.test_metrics == inline.outcome.test_metrics
+    assert isolated.sample.equals(inline.sample)
+    assert (isolated.rows_used, isolated.class_counts) == (inline.rows_used, inline.class_counts)
+    # The same data through the in-memory path gives the same model.
+    direct = train_candidates(
+        job(plan(model_families=["logistic_regression", "random_forest_classifier"]))
+    )
+    assert direct.selected_family == isolated.outcome.selected_family
 
 
 @pytest.mark.parametrize(
@@ -267,12 +278,24 @@ def test_process_runner_gives_the_same_result_as_inline() -> None:
     ],
 )
 def test_process_runner_limits_and_failures(
-    target: Any, error: type[Exception], code: str, caplog: pytest.LogCaptureFixture
-) -> None:
+    target: Any, error: type[Exception], code: str, caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+) -> None:  # fmt: skip
     runner = ProcessRunner(timeout_seconds=3, memory_mb=512, target=target)
 
     with caplog.at_level(logging.INFO), pytest.raises(error) as info:
-        runner(job(plan(model_families=["logistic_regression"])))
+        runner(task(tmp_path, plan(model_families=["logistic_regression"])))
 
     assert getattr(info.value, "code", None) == code
     assert "/etc/passwd" not in caplog.text  # no traceback or message leaves the child
+
+
+def test_an_oversized_training_answer_is_a_model_too_large_error(tmp_path: Path) -> None:
+    runner = ProcessRunner(
+        timeout_seconds=30, memory_mb=8192, max_model_mb=1, target=ml_targets.huge_answer
+    )
+
+    with pytest.raises(MLResourceLimitError) as info:
+        runner(task(tmp_path, plan(model_families=["logistic_regression"])))
+
+    assert info.value.code == "ML_MODEL_TOO_LARGE"  # refused before it was read

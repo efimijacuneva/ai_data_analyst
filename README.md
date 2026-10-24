@@ -239,8 +239,12 @@ The API reloads on code changes; the worker does not (`docker compose restart wo
 
 CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs the same checks in the
 same containers on every push and pull request: lint, types, the full suite on
-PostgreSQL and the S3 emulator, the migration check, the evaluation, the frontend checks
-and the image builds. It uses no secrets and deploys nothing.
+PostgreSQL and the S3 emulator, the migration check, the evaluation, the frontend checks,
+the image builds with a vulnerability gate, and the infrastructure checks
+(`infrastructure/aws/validate.sh`: Terraform, Trivy, ShellCheck, compose, the host scripts'
+tests, actionlint). It uses no secrets and deploys nothing. Deployment is a separate, manual
+workflow ([deploy.yml](.github/workflows/deploy.yml)) to a private acceptance environment that
+is implemented and validated locally but not provisioned ([docs/aws.md](docs/aws.md)).
 
 The suite is offline and deterministic: the LLM is a scripted fake, MLflow a temporary store or
 fake, Celery is replaced by the real job runner executing inline, Langfuse exports into memory.
@@ -295,7 +299,8 @@ reference: [docs/api.md](docs/api.md) and the live OpenAPI spec at `/docs`.
   by the CSP) and has no token refresh; the job list does not include the question text.
 - Local services have no authentication beyond network isolation (MLflow, Redis) and are bound
   to localhost / the Compose network.
-- Rate limits use fixed windows and fail open if Redis is down; the LLM limit counts calls,
+- Rate limits use fixed windows; while Redis is down they count in each API process (weaker
+  than the shared counts); the LLM limit counts calls,
   not tokens. Behind a reverse proxy, `API_TRUSTED_PROXIES` must be set.
 - With a real model (Groq `gpt-oss-120b`), a comparison of named groups can include the missing
   group as an extra row, and a summary that explains an uncomputable value with "because" is
@@ -306,9 +311,8 @@ reference: [docs/api.md](docs/api.md) and the live OpenAPI spec at `/docs`.
 
 - httpOnly cookie sessions with CSRF protection for the UI.
 - Authentication and TLS for Redis and MLflow outside local development.
-- Cloud deployment with managed PostgreSQL, S3 and Redis, and continuous deployment with
-  infrastructure as code
-  ([docs/aws.md](docs/aws.md)).
+- A public deployment (TLS, DNS) after the private 4 GiB acceptance run; managed PostgreSQL
+  and Redis if one server stops being enough ([docs/aws.md](docs/aws.md)).
 - Moving explicit-plan training to the job queue; per-queue worker scaling.
 - Running the real-model evaluation automatically on every prompt change (today it is started
   by hand), and publishing its layers as Langfuse scores.
@@ -320,6 +324,7 @@ reference: [docs/api.md](docs/api.md) and the live OpenAPI spec at `/docs`.
 | [architecture.md](docs/architecture.md) | system overview, layering, data model |
 | [frontend/README.md](frontend/README.md) | the web UI: features, backend integration, security, commands |
 | [jobs.md](docs/jobs.md) | background jobs: lifecycle, retries, idempotency, cancellation, recovery |
+| [database.md](docs/database.md) | PostgreSQL: roles and privileges, connections, memory, durability, backups |
 | [agents.md](docs/agents.md) | LangGraph workflow, LLM layer, prompts, grounding |
 | [data-pipeline.md](docs/data-pipeline.md) | upload, validation, storage layout, profiling |
 | [analytics-engine.md](docs/analytics-engine.md) | AnalysisPlan DSL, compiler, DuckDB sandbox |
@@ -328,5 +333,7 @@ reference: [docs/api.md](docs/api.md) and the live OpenAPI spec at `/docs`.
 | [api.md](docs/api.md) | endpoints, error format, status codes |
 | [security.md](docs/security.md) | threat model, controls, review log |
 | [testing.md](docs/testing.md) | test strategy and suites |
+| [aws.md](docs/aws.md) | the private AWS acceptance environment: network, IAM, secrets, memory, deployments, backups, cost |
+| [runbook.md](docs/runbook.md) | the owner's procedure: gates G1 and G2, pre-flight, acceptance run, operation, teardown |
 | [decisions.md](docs/decisions.md) | architecture decision records |
 | [IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md) | implementation status and acceptance checklist |

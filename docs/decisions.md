@@ -295,14 +295,15 @@ A typed SPA that talks only to the documented API. It is built in a multi-stage 
 client/API separation).
 
 ## ADR-015: AWS: single EC2 host running Compose, images from ECR
-**Status:** **Proposed** · to be confirmed with the cloud deployment
+**Status:** Accepted for the private acceptance environment · implemented locally, not
+provisioned (ADR-034)
 
 See [aws.md](aws.md). It uses the same images, IAM role pattern, S3 and CloudWatch as an
 ECS design, with far fewer moving parts and lower cost. The upgrade path to RDS, ElastiCache
 and ECS Fargate is documented. Requires the owner's approval before any resource is created.
 
 ## ADR-016: GitHub Actions with OIDC
-**Status:** Accepted · CI implemented; CD (deployment via OIDC) not yet
+**Status:** Accepted · CI implemented; CD implemented (manual, approved: ADR-036), not yet run
 
 CI on every push and PR (lint, types, tests, image build). CD only on `main` after CI passes,
 authenticating to AWS via OIDC. No AWS keys are stored in GitHub.
@@ -317,7 +318,7 @@ permissions are read-only; the only third-party action (`actions/checkout`) is p
 commit. `terraform fmt`/`validate` joins it with the Terraform code.
 
 ## ADR-017: Terraform with S3 remote state
-**Status:** Accepted · not implemented yet
+**Status:** Accepted · implemented and validated locally (fmt, validate, Trivy), not applied
 
 A flat root module plus small modules only where they remove real duplication. Remote state in
 S3 with native lockfile locking (`use_lockfile`, Terraform ≥ 1.10), so no DynamoDB table is needed.
@@ -792,7 +793,10 @@ new infrastructure and without making the API depend on an abuse aid for availab
    concurrent jobs cannot overshoot it and a refused call costs nothing. The counting lives in
    `app/services/llm_usage.py` because the API must never import the LLM layer.
 6. **Failure modes:** rate limits fail open (the API stays up; the event is logged); the LLM
-   limit fails closed (it protects money).
+   limit fails closed (it protects money). *Amended (2026-10-22):* a call to Redis now waits
+   0.25 s at most; while Redis is unreachable, rate limits and the login throttle count in each
+   API process (weaker than shared counts: per process, from zero; bounded in memory), and the
+   LLM limit fails closed after 1 s at most (docs/security.md, section 6).
 7. **Client address:** `X-Forwarded-For` only from `API_TRUSTED_PROXIES`, right-most untrusted
    entry.
 
@@ -909,3 +913,124 @@ refused, about 6,500 tokens per question (the first run passed 69% of the cases 
 results and known limitations in [testing.md](testing.md#real-model-results-groq-gpt-oss-120b-free-tier).
 The planner prompt no longer states the field limits; the strict model still enforces them, at
 the cost of a repair if a model exceeds one.
+
+## ADR-034: The private acceptance environment: one instance, no inbound access
+**Status:** Accepted · implemented locally (Terraform, compose, host scripts), not provisioned
+
+*Context:* the 4 GiB size has to be measured on a real server before anything is public, on a
+Free-plan account whose credits must not drain, with as few parts as one person can review.
+
+*Decisions:*
+1. **One `c7i-flex.large` in eu-central-1** (both configurable; another instance type only from
+   an allowlist the owner edits), Amazon Linux 2023, one public subnet with no NAT gateway and no
+   interface endpoints (billed by the hour); S3 through the free gateway endpoint.
+2. **No inbound rule, no key pair, no public endpoint**: SSM Session Manager for shells and port
+   forwarding; Run Command only through two documents with validated parameters. The TLS edge
+   exists only as a compose profile for a later, separately approved phase.
+3. **IMDSv2 with hop limit 2, and a host firewall rule** that lets only the compose app network
+   (api, worker, mlflow, the backup job) reach the metadata service: the instance role is shared
+   by those containers, not by the frontend, PostgreSQL or Redis.
+4. **Least privilege written out**: the instance role gets datasets and MLflow prefixes, only
+   `PutObject` on backups (with an explicit deny of everything else there), its own parameters
+   and log groups, and a minimal SSM-agent policy instead of `AmazonSSMManagedInstanceCore`
+   (which reads every parameter); both buckets accept it only through the VPC endpoint.
+5. **Secrets only in Parameter Store** (SecureString, `aws/ssm`), created by the owner's script,
+   read at boot into tmpfs; Terraform knows their names, never their values.
+6. **The cost safeguards do not depend on the application**: the user data arms an 8-hour
+   auto-stop (extendable to 24 h) and an expiry date before anything else; an alarm stops the
+   instance after two idle hours; a $10 budget alerts (it does not cap); a read-only leftovers
+   script lists what still costs after teardown.
+
+*Alternatives:* ECS/Fargate with RDS and ElastiCache (more parts and cost than a measurement
+needs); a NAT gateway or interface endpoints for private subnets (hourly cost); SSH with a
+bastion (keys to manage, an open port); `AmazonSSMManagedInstanceCore` (broader than needed).
+
+*Consequences:* reaching the application means an SSM tunnel; the instance's public IPv4 is
+billed; the permissions are exercised only at the pre-flight, after provisioning
+(docs/runbook.md). Trivy's findings that follow from the cost decisions are accepted in
+`infrastructure/terraform/.trivyignore.yaml`, each with its reason and an expiry date.
+
+*Amendment (2026-10-23, after an independent review):* (a) **The IMDS guard is the host's, not a
+release's**: the user data installs it, and Docker's own unit applies it before every start of
+the daemon (iptables `raw` table, by the app bridge's fixed name and subnet; fail closed), since
+Docker restarts containers as it starts; a timer restores a missing rule; IMDSv2 token probes
+from allowed and denied containers are part of `verify.sh`. (b) **The first deployment is its
+own path** (`bootstrap.sh`): it establishes the secrets, the images, the database and the stack
+itself and installs the release's units only after verification, instead of relying on units
+only a deployed release has. (c) **Identities as the account has them**: the restore role trusts
+IAM users with MFA or an Identity Center permission set's role (`restore_operator_identity`);
+session ARNs are refused.
+
+## ADR-035: Backups off the server: a bucket that can only grow
+**Status:** Accepted · implemented locally, not provisioned
+
+*Context:* a compromised server must not be able to read, replace or delete its own backups,
+and a restore must not trust what the server says about them.
+
+*Decisions:*
+1. **A bucket of its own**, versioned, with Object Lock (GOVERNANCE; 1 day in acceptance, 14
+   days planned for production) and expiry after 35 days.
+2. **Conditional writes enforced by S3**, not by the client: the bucket policy denies a
+   `PutObject` or `CompleteMultipartUpload` without `If-None-Match` to every principal (AWS's
+   documented pattern); the uploader also sends it, and SHA-256 checksums that S3 verifies.
+3. **Deletes, unlocks and protection changes** are denied to everyone but the named
+   administrators; **reads** to everyone but a restore operator role that needs MFA.
+4. **A backup counts only when restored**: dump, restore drill in a throwaway server, upload;
+   a restore from S3 runs the drill again off the server and ignores the server's marker.
+5. **Enforcement is proven on AWS before acceptance** (`backup_policy_check.py` as the
+   instance role: 403, accepted, 412, then 403 for delete, read, list and retention).
+
+*Alternatives:* the application's bucket with a prefix (one policy for two purposes); Object
+Lock in COMPLIANCE mode for acceptance (no one could remove the bucket for the retention);
+AWS Backup (another service and cost for one small database).
+
+*Consequences:* copying objects into the backup bucket is impossible; a teardown waits for the
+locks to expire or needs an administrator's bypass; a wrong administrator ARN locks everyone but
+the account root out of those changes (documented).
+
+*Amendment (2026-10-23):* the backups volume belongs to postgres (0750, files 0640), prepared by a
+one-off service with CHOWN, FOWNER and DAC_READ_SEARCH only; the uploader reads through group 70;
+the operator's drill copies a private download as root with four capabilities
+(`verify-copy.sh`). After the lock expires, `scripts/aws/empty-backup-bucket.sh` empties the
+bucket for teardown, never with the governance bypass; Terraform's `force_destroy` stays off (it
+would bypass the lock).
+
+## ADR-036: Releases: four immutable images, smoked before they are pushed, drained switches
+**Status:** Accepted · implemented locally (workflow, scripts, tests), not yet run
+
+*Context:* a deployment must be repeatable, reviewable and reversible on one host, without an
+AWS key in GitHub and without two releases ever sharing Redis's admission state.
+
+*Decisions:*
+1. **A release is four images with one tag, `sha-<commit>`**: backend, frontend, MLflow and a host
+   bundle (compose file, settings, scripts, units, the acceptance harness), all in ECR with
+   immutable tags and scanned; a fixable CRITICAL vulnerability stops it (HIGH are assessed).
+2. **The exact images are smoked before the push**: the production compose stack with an S3
+   emulator, the API smokes, the browser smoke, backups and a restore.
+3. **Manual, approved deployments only**: a `workflow_dispatch` in a GitHub environment with the
+   owner as required reviewer; the deploy role trusts that environment only and may run one SSM
+   document on the environment's instances. Terraform is never run by CI.
+4. **`deploy.sh` switches drained**: a backup that succeeds right then, the old release's API and
+   worker stopped, no admission lease left, admissions opened on the new Redis, migrations, the new
+   release, verification; any failure rolls back to the running release. Migrations keep the
+   previous release working (expand, then contract). Re-running a healthy release changes
+   nothing; every script refuses to run outside a host marked as an ADA host, and has a dry run.
+
+*Alternatives:* third-party deployment actions (more supply chain; the CLI on the runner
+suffices); rolling or blue-green on one host (two releases sharing Redis, unsupported for
+admission); pushing first and smoking on the server (a broken release would reach it).
+
+*Consequences:* a deployment stops the API for the switch (about a minute; jobs are recovered by
+reconciliation); the first deployment is a separate `initial` mode; the host keeps the
+previous release's bundle and images for a rollback.
+
+*Amendment (2026-10-23):* (a) **A release is its four image digests**, read from ECR (tags are
+immutable) and recorded in the host's `release.env`; compose runs the images by digest; a retry
+of a published release builds and pushes nothing; rollback, recover and status run from the host
+alone. (b) **Two jobs, two roles**: a release job without a reviewer builds, pushes the missing
+tags, then scans and smokes exactly the digests (findings in its summary), with a role that can
+only push and read ECR; the deploy job waits for the owner's approval, with a role that can only
+run the deploy document. (c) **Switches are locked first, journalled, always drained** (a way
+back stops the partial new release before the old one starts), rollbacks never migrate, an
+interrupted switch blocks everything until `recover` (also at boot), and the state is committed
+last, in one rename.

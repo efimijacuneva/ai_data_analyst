@@ -1,0 +1,50 @@
+# Accepted Trivy misconfiguration findings (trivy config --ignorefile). Each one is a decision
+# of docs/aws.md (cost: no customer-managed KMS keys, no NAT gateway or interface endpoints, no
+# paid logging) with what limits it. Any finding not listed here fails CI. Review them all
+# before the public deployment; several should then be revisited (marked "public phase").
+
+misconfigurations:
+  - id: AWS-0104
+    paths: ["modules/environment/network.tf"]
+    statement: >-
+      Egress to any address, on 443 only: the instance reaches SSM, ECR, CloudWatch and STS
+      through their public endpoints because a NAT gateway or interface endpoints are billed by
+      the hour. No inbound rule exists; only the app network's containers reach IMDS.
+    expired_at: 2027-06-30
+  - id: AWS-0178
+    paths: ["modules/environment/network.tf"]
+    statement: >-
+      No VPC flow logs in the private acceptance environment (CloudWatch ingestion cost; no
+      inbound traffic is possible). Public phase: enable them.
+    expired_at: 2027-06-30
+  - id: AWS-0132
+    paths: ["modules/private_bucket/main.tf"]
+    statement: >-
+      SSE-S3 (AES-256, keys managed by S3) instead of a customer-managed KMS key ($1 a month per
+      key plus requests). Access is limited by IAM and bucket policies (docs/aws.md).
+    expired_at: 2027-06-30
+  - id: AWS-0089
+    paths: ["modules/private_bucket/main.tf"]
+    statement: >-
+      No S3 server access logging (another bucket and its storage); CloudTrail's free event
+      history records the management calls. Public phase: revisit.
+    expired_at: 2027-06-30
+  - id: AWS-0017
+    paths: ["modules/environment/monitoring.tf", "shared/main.tf"]
+    statement: >-
+      Log groups use CloudWatch Logs' default encryption, not a customer-managed KMS key (cost).
+      The logs hold identifiers, codes and timings, never content or secrets (docs/security.md).
+    expired_at: 2027-06-30
+  - id: AWS-0095
+    paths: ["modules/environment/monitoring.tf"]
+    statement: >-
+      The alert topic is not encrypted: CloudWatch alarms cannot publish to a topic encrypted with
+      the AWS-managed SNS key, and a customer-managed key costs. Alarm messages hold alarm names
+      and states only.
+    expired_at: 2027-06-30
+  - id: AWS-0033
+    paths: ["shared/main.tf"]
+    statement: >-
+      ECR repositories use AES-256 (ECR-managed keys), not a customer-managed KMS key (cost). The
+      images hold no secrets (docs/security.md); tags are immutable and scanned on push.
+    expired_at: 2027-06-30

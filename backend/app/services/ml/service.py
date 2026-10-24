@@ -1,9 +1,10 @@
 """MLService: owner-scoped, deterministic training, evaluation, tracking and inference.
 
     train:   resolve version (owner-scoped) -> row limit -> validate plan against the
-             stored schema/profile -> read target + feature columns from the version's
-             Parquet copy -> prepare (checks) -> train/evaluate (isolated process)
-             -> save model (skops, hash, size limit) -> MLflow run -> ml_models row
+             stored schema/profile -> download the version's Parquet copy -> in an
+             isolated process: read target + feature columns, prepare (checks),
+             train/evaluate -> save model (skops, hash, size limit) -> MLflow run
+             -> ml_models row
     predict: owner-scoped model row -> validate rows against the stored feature schema
              -> load artifact (hash-verified, no pickle) -> predict
 
@@ -23,27 +24,28 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
-import pyarrow.parquet as pq
 from sqlalchemy.orm import Session
 
+from app.core.admission import Admission, get_admission
 from app.core.config import Settings
 from app.core.logging import bind_context
 from app.db.models.ml_model import MLModel
 from app.db.repositories.datasets import DatasetRepository
 from app.db.repositories.ml_models import MLModelRepository
-from app.services.analysis.errors import DatasetDataUnavailableError, PlanIssue
+from app.services.analysis.errors import PlanIssue
 from app.services.data.versions import download_version_parquet, resolve_owned_version
 from app.services.ml.artifacts import load_model, save_model
 from app.services.ml.errors import (
     InvalidMLPlanError,
     MLResourceLimitError,
+    MLTrackingUnavailableError,
     ModelNotFoundError,
     PredictionInputError,
 )
 from app.services.ml.estimators import hyperparameters
-from app.services.ml.isolation import InlineRunner, ProcessRunner, TrainingRunner
+from app.services.ml.isolation import InlineRunner, ProcessRunner, TrainingRunner, TrainingTask
 from app.services.ml.plan import MLPlan
-from app.services.ml.preparation import FeatureSpec, PrepLimits, feature_specs, model_frame, prepare
+from app.services.ml.preparation import FeatureSpec, PrepLimits, feature_specs, model_frame
 from app.services.ml.results import (
     FeatureSchemaEntry,
     MLEvaluation,
@@ -59,23 +61,42 @@ from app.services.ml.tracking import (
     TrackingRequest,
     require_tracker,
 )
-from app.services.ml.training import TrainingJob, TrainingOutcome
+from app.services.ml.training import TrainingOutcome
 from app.services.ml.validation import MLLimits, ml_columns, validate_ml_plan
 from app.services.storage.base import ObjectStorage
 
 logger = logging.getLogger(__name__)
 
 MAX_INPUT_ISSUES = 20
-_CACHE_SIZE = 8
+# Shared by every service instance in the process; each request applies its own
+# settings' capacity (ML_MODEL_CACHE_SIZE).
 _model_cache: "OrderedDict[tuple[uuid.UUID, str], Any]" = OrderedDict()
 _cache_lock = threading.Lock()
+# Signalled whenever a load ends: requests waiting for a free load place look again.
+_load_ended = threading.Condition(_cache_lock)
+_active_loads = 0  # loads running now (stuck ones included), under _cache_lock
+
+
+class _Load:
+    """A model being downloaded and verified; requests for the same model wait for it."""
+
+    def __init__(self) -> None:
+        self.started = time.monotonic()
+        self.done = threading.Event()
+        self.pipeline: Any = None
+        self.error: BaseException | None = None
+
+
+_loading: dict[tuple[uuid.UUID, str], _Load] = {}
 
 
 def build_runner(settings: Settings) -> TrainingRunner:
     if settings.ml_isolation == "inline":
         return InlineRunner()
     return ProcessRunner(
-        timeout_seconds=settings.ml_train_timeout_seconds, memory_mb=settings.ml_max_memory_mb
+        timeout_seconds=settings.ml_train_timeout_seconds,
+        memory_mb=settings.ml_max_memory_mb,
+        max_model_mb=settings.ml_max_model_mb,
     )
 
 
@@ -89,6 +110,7 @@ class MLService:
         tracker: ExperimentTracker | None,
         runner: TrainingRunner | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        admission: Admission | None = None,
     ) -> None:
         self._session = session
         self._datasets = DatasetRepository(session)
@@ -98,6 +120,7 @@ class MLService:
         self._tracker = tracker
         self._runner = runner or build_runner(settings)
         self._clock = clock
+        self._admission = admission or get_admission(settings)
 
     # --- training -------------------------------------------------------------------------
 
@@ -132,26 +155,28 @@ class MLService:
         )
         model_id = uuid.uuid4()
 
+        # Validated first: a plan that cannot train never takes a training slot.
         with (
+            self._admission.hold("training"),
             bind_context(user_id=str(owner_id), dataset_id=str(dataset_id)),
             tempfile.TemporaryDirectory(prefix="ada-ml-") as workdir,
         ):
-            frame = self._load_frame(version, plan, Path(workdir))
-            prepared = prepare(frame, plan, specs, self._prep_limits())
-            del frame
-            outcome = self._runner(
-                TrainingJob(
+            parquet_path = Path(workdir) / "data.parquet"
+            download_version_parquet(self._storage, version, parquet_path)
+            report = self._runner(
+                TrainingTask(
+                    parquet_path=parquet_path,
                     plan=plan,
-                    features=prepared.features,
-                    target=prepared.target,
                     specs=specs,
+                    limits=self._prep_limits(),
                     seed=seed,
                     threads=settings.ml_threads,
                 )
             )
+            outcome = report.outcome
             saved = save_model(
                 outcome.pipeline,
-                prepared.features,
+                report.sample,
                 Path(workdir) / "model",
                 max_bytes=settings.ml_max_model_mb * 1024 * 1024,
             )
@@ -161,12 +186,12 @@ class MLService:
                 feature_columns=list(plan.feature_columns),
                 selection_metric=plan.selection_metric,
                 selection_rule=outcome.selection_rule,
-                rows_total=prepared.rows_total,
-                rows_used=len(prepared.target),
-                rows_dropped=prepared.rows_dropped,
+                rows_total=report.rows_total,
+                rows_used=report.rows_used,
+                rows_dropped=report.rows_dropped,
                 split=outcome.split,
                 random_seed=seed,
-                class_distribution=prepared.class_counts,
+                class_distribution=report.class_counts,
                 class_labels=outcome.class_labels,
                 baseline=outcome.baseline,
                 candidates=outcome.candidates,
@@ -174,7 +199,7 @@ class MLService:
                 test_metrics=outcome.test_metrics,
                 confusion_matrix=outcome.confusion_matrix,
                 feature_importance=outcome.feature_importance,
-                warnings=[*prepared.warnings, *outcome.warnings],
+                warnings=[*report.warnings, *outcome.warnings],
             )
             tracked = tracker.log_training(
                 self._tracking_request(
@@ -228,7 +253,7 @@ class MLService:
                 "task_type": plan.task_type,
                 "model_family": outcome.selected_family,
                 "candidates": len(outcome.candidates),
-                "rows_used": len(prepared.target),
+                "rows_used": report.rows_used,
                 "features": len(specs),
                 "warnings": len(evaluation.warnings),
                 "mlflow_run_id": tracked.run_id,
@@ -247,17 +272,6 @@ class MLService:
             duration_ms=duration_ms,
             created_at=created_at,
         )
-
-    def _load_frame(self, version: Any, plan: MLPlan, workdir: Path) -> pd.DataFrame:
-        parquet_path = workdir / "data.parquet"
-        download_version_parquet(self._storage, version, parquet_path)
-        try:
-            table = pq.read_table(parquet_path, columns=[plan.target_column, *plan.feature_columns])
-        except (OSError, KeyError, ValueError) as exc:
-            logger.error("parquet_read_failed", extra={"error_type": type(exc).__name__})
-            raise DatasetDataUnavailableError() from exc
-        frame: pd.DataFrame = table.to_pandas()
-        return frame
 
     def _prep_limits(self) -> PrepLimits:
         s = self._settings
@@ -413,20 +427,89 @@ class MLService:
         )
 
     def _load_pipeline(self, record: MLModel) -> Any:
+        """The verified pipeline: from the cache, or downloaded and checked once.
+
+        Concurrent requests for a model that is not cached share one download and one
+        integrity check (each copy would cost the model's full memory); a failure reaches
+        every waiting request. A download cannot take longer than ``_load_wait_seconds``
+        with its retries: past that it is stuck, and its waiters answer 503. At most
+        ML_MAX_MODEL_LOADS loads run in the process, stuck ones included (their threads
+        cannot be killed, so they keep their place until they end): a new load, including
+        one replacing a stuck load, starts only in a free place, and a request that finds
+        none waits for one within the same bound, then answers 503. A load that ends late is
+        still verified before it is cached. The key includes the artifact hash, and the
+        caller has already resolved the record for its owner.
+        """
+        global _active_loads
         key = (record.id, record.artifact_sha256)
-        with _cache_lock:
-            if key in _model_cache:
-                _model_cache.move_to_end(key)
-                return _model_cache[key]
+        capacity = self._settings.ml_model_cache_size
+        bound = self._load_wait_seconds()
+        give_up = time.monotonic() + bound
+        with _load_ended:
+            while True:
+                if capacity and key in _model_cache:
+                    _model_cache.move_to_end(key)
+                    return _model_cache[key]
+                load = _loading.get(key)
+                if load is not None and time.monotonic() - load.started <= bound:
+                    leader = False  # one is running: wait for it
+                    break
+                if _active_loads < self._settings.ml_max_model_loads:
+                    load = _loading[key] = _Load()
+                    _active_loads += 1
+                    leader = True
+                    break
+                remaining = give_up - time.monotonic()
+                if remaining <= 0:
+                    logger.error("ml_model_loads_exhausted", extra={"model_id": str(record.id)})
+                    raise MLTrackingUnavailableError()
+                _load_ended.wait(min(remaining, 1.0))
+        if not leader:
+            if load.done.wait(max(load.started + bound - time.monotonic(), 0)):
+                if load.error is not None:
+                    raise load.error
+                return load.pipeline
+            logger.error("ml_model_load_stuck", extra={"model_id": str(record.id)})
+            raise MLTrackingUnavailableError()
+        started = time.monotonic()
+        try:
+            load.pipeline = self._download_and_verify(record)
+        except BaseException as exc:
+            load.error = exc
+            raise
+        else:
+            # With its duration: the acceptance run measures how many loads overlapped.
+            logger.info(
+                "ml_model_loaded",
+                extra={
+                    "model_id": str(record.id),
+                    "load_seconds": round(time.monotonic() - started, 3),
+                },
+            )
+        finally:
+            with _load_ended:
+                # Verified (hash and loader) like any load, also when it ended late.
+                if capacity and load.error is None:
+                    _model_cache[key] = load.pipeline
+                    while len(_model_cache) > capacity:
+                        _model_cache.popitem(last=False)
+                if _loading.get(key) is load:  # not replaced in the meantime
+                    del _loading[key]
+                _active_loads -= 1
+                _load_ended.notify_all()
+            load.done.set()
+        return load.pipeline
+
+    def _download_and_verify(self, record: MLModel) -> Any:
         tracker = require_tracker(self._tracker)
         with tempfile.TemporaryDirectory(prefix="ada-model-") as workdir:
             directory = tracker.download_model(record.mlflow_run_id, Path(workdir))
-            pipeline = load_model(directory, expected_sha256=record.artifact_sha256)
-        with _cache_lock:
-            _model_cache[key] = pipeline
-            while len(_model_cache) > _CACHE_SIZE:
-                _model_cache.popitem(last=False)
-        return pipeline
+            return load_model(directory, expected_sha256=record.artifact_sha256)
+
+    def _load_wait_seconds(self) -> float:
+        # Longer than a download can take with its retries, plus loading and checking.
+        settings = self._settings
+        return settings.mlflow_request_timeout_seconds * (settings.mlflow_max_retries + 1) + 60
 
 
 def clear_model_cache() -> None:

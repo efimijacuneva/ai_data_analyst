@@ -1,0 +1,15 @@
+# Copy to terraform.tfvars (git-ignored) and fill in at G1. Nothing here is secret, but the
+# values are specific to the owner's account: confirm each against the console first.
+state_bucket                    = "ada-terraform-state-<account id>"
+availability_zone               = "eu-central-1a"
+ami_id                          = "ami-<AL2023 x86_64 in eu-central-1, from the SSM public parameter>"
+expires_on                      = "<YYYY-MM-DD, a few days after the planned acceptance run>"
+compose_version                 = "v<X.Y.Z>"
+compose_sha256                  = "<sha256 of docker-compose-linux-x86_64 from that release's checksum file>"
+# D16: the identities the account actually has, as IAM sees them (aws:PrincipalArn): an IAM user
+# with MFA, or, with IAM Identity Center, the permission set's role (never an sts session ARN):
+#   arn:aws:iam::<account id>:role/aws-reserved/sso.amazonaws.com/<region>/AWSReservedSSO_<set>_*
+admin_principal_arns            = ["arn:aws:iam::<account id>:user/<MFA-protected admin user>"]
+restore_operator_identity       = "iam_user_with_mfa" # or "identity_center"
+restore_operator_principal_arns = ["arn:aws:iam::<account id>:user/<MFA-protected admin user>"]
+alert_email                     = ""

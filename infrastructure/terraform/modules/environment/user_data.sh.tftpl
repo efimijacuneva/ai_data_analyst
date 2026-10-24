@@ -1,0 +1,155 @@
+#!/bin/bash
+# First boot of an ADA host (cloud-init runs it once per instance). It prepares what every
+# release needs and what must hold before any container runs, in this order:
+#   1. the auto-stop (D12): the instance stops itself ${max_lifetime_hours} h after every boot unless
+#      extended (ada-extend), and shortly after boot once ${expires_on} has passed;
+#   2. a 1 GiB swap file and the packages (Docker, the CloudWatch agent, python3.11 for the
+#      acceptance harness);
+#   3. the IMDS guard (ada-imds-guard), the secrets gate (ada-secrets-gate: once a release is
+#      committed, Docker starts only with its secrets in /run/ada), and Docker's drop-in that runs
+#      both before every start of the daemon: in place before Docker first starts;
+#   4. Docker, the pinned Compose plugin, and ada-install-bundle (the ada-deploy document).
+# A release is deployed later, by its own approved workflow run (bootstrap.sh). No secret is in
+# here: settings and secrets come from Parameter Store when a release is deployed or booted.
+set -euo pipefail
+
+install -d -m 0755 /etc/ada /opt/ada/releases /var/lib/ada/state /var/log/ada
+cat > /etc/ada/instance.env <<'EOF'
+ADA_ENVIRONMENT=${environment}
+AWS_REGION=${region}
+ADA_REGISTRY=${registry}
+ADA_MAX_LIFETIME_HOURS=${max_lifetime_hours}
+ADA_EXPIRES_ON=${expires_on}
+EOF
+chmod 0644 /etc/ada/instance.env
+event() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) ada-event $*" >> /var/log/ada/host-events.log; }
+
+# --- 1. auto-stop first: whatever fails below, the instance does not run on -------------------
+cat > /usr/local/sbin/ada-autostop <<'EOF'
+#!/bin/sh
+# Stop this instance once its lifetime is over (shutdown = stop: instance_initiated_shutdown_behavior).
+. /etc/ada/instance.env
+now=$(date -u +%s)
+boot=$(( now - $(cut -d. -f1 /proc/uptime) ))
+deadline=$(( boot + ADA_MAX_LIFETIME_HOURS * 3600 ))
+if [ -f /var/lib/ada/state/stop_after ]; then
+  extended=$(cat /var/lib/ada/state/stop_after)
+  [ "$extended" -gt "$deadline" ] && deadline=$extended
+fi
+if [ "$(date -u +%Y%m%d)" -gt "$(printf '%s' "$ADA_EXPIRES_ON" | tr -d -)" ]; then
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) ada-event autostop reason=expired" >> /var/log/ada/host-events.log
+  shutdown -h now
+elif [ "$now" -ge "$deadline" ]; then
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) ada-event autostop reason=lifetime" >> /var/log/ada/host-events.log
+  shutdown -h now
+fi
+EOF
+cat > /usr/local/sbin/ada-extend <<'EOF'
+#!/bin/sh
+# ada-extend HOURS: keep running until HOURS from now (at most 24), then stop as usual.
+hours="$${1:?usage: ada-extend HOURS}"
+case "$hours" in ''|*[!0-9]*) echo "hours is a number" >&2; exit 2 ;; esac
+[ "$hours" -le 24 ] || { echo "at most 24 hours" >&2; exit 2; }
+echo $(( $(date -u +%s) + hours * 3600 )) > /var/lib/ada/state/stop_after
+echo "the instance stops after $(date -u -d @"$(cat /var/lib/ada/state/stop_after)")"
+EOF
+chmod 0755 /usr/local/sbin/ada-autostop /usr/local/sbin/ada-extend
+rm -f /var/lib/ada/state/stop_after  # a new instance starts with its own lifetime
+cat > /etc/systemd/system/ada-autostop.service <<'EOF'
+[Unit]
+Description=ADA: stop the instance when its lifetime is over
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ada-autostop
+EOF
+cat > /etc/systemd/system/ada-autostop.timer <<'EOF'
+[Unit]
+Description=ADA: check the instance's lifetime every 10 minutes
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=timers.target
+EOF
+systemctl daemon-reload
+systemctl enable --now ada-autostop.timer
+
+# --- 2. swap: 1 GiB (the acceptance criterion A4 allows at most 512 MiB in use) ---------------
+if [ ! -f /swapfile ]; then
+  dd if=/dev/zero of=/swapfile bs=1M count=1024 status=none
+  chmod 0600 /swapfile
+  mkswap /swapfile > /dev/null
+  echo '/swapfile none swap defaults 0 0' >> /etc/fstab
+fi
+swapon -a
+
+# Packages: Docker, the CloudWatch agent, python3.11 (the acceptance harness). Mirrors can fail
+# for a moment right after boot: three tries, then the first boot fails (host_failed).
+retry() {
+  for attempt in 1 2 3; do
+    "$@" && return 0
+    [ "$attempt" = 3 ] || sleep $((attempt * 15))
+  done
+  event host_failed "step=$1"
+  return 1
+}
+retry dnf install -y docker amazon-cloudwatch-agent python3.11 > /var/log/ada/packages.log
+
+# --- 3. the IMDS guard, before Docker ever starts ---------------------------------------------
+cat > /usr/local/sbin/ada-imds-guard <<'ADA_GUARD_EOF'
+${imds_guard}
+ADA_GUARD_EOF
+chmod 0755 /usr/local/sbin/ada-imds-guard
+cat > /usr/local/sbin/ada-secrets-gate <<'ADA_GATE_EOF'
+${secrets_gate}
+ADA_GATE_EOF
+chmod 0755 /usr/local/sbin/ada-secrets-gate
+install -d -m 0755 /etc/systemd/system/docker.service.d
+cat > /etc/systemd/system/docker.service.d/10-ada.conf <<'ADA_DROPIN_EOF'
+${docker_dropin}
+ADA_DROPIN_EOF
+cat > /etc/systemd/system/ada-imds-guard.service <<'ADA_UNIT_EOF'
+${guard_service}
+ADA_UNIT_EOF
+cat > /etc/systemd/system/ada-imds-guard.timer <<'ADA_UNIT_EOF'
+${guard_timer}
+ADA_UNIT_EOF
+
+# --- 4. Docker (its first start applies the guard), Compose, ada-install-bundle ---------------
+install -d -m 0755 /etc/docker
+cat > /etc/docker/daemon.json <<'EOF'
+{
+  "log-driver": "json-file",
+  "log-opts": {"max-size": "10m", "max-file": "3"},
+  "live-restore": true,
+  "no-new-privileges": true,
+  "userland-proxy": false
+}
+EOF
+systemctl daemon-reload
+systemctl enable --now docker
+/usr/local/sbin/ada-imds-guard check  # applied by Docker's unit before the daemon started
+systemctl enable --now ada-imds-guard.timer
+
+# The Docker Compose plugin, pinned to a release and its published checksum.
+install -d -m 0755 /usr/local/lib/docker/cli-plugins
+plugin=/usr/local/lib/docker/cli-plugins/docker-compose
+if ! echo "${compose_sha256}  $plugin" | sha256sum -c --status 2> /dev/null; then
+  retry curl -fsSL -o "$plugin.download" \
+    "https://github.com/docker/compose/releases/download/${compose_version}/docker-compose-linux-x86_64"
+  echo "${compose_sha256}  $plugin.download" | sha256sum -c --status \
+    || { echo "docker compose download does not match its pinned checksum" >&2; rm -f "$plugin.download"
+         event host_failed step=compose_checksum; exit 1; }
+  mv "$plugin.download" "$plugin"
+  chmod 0755 "$plugin"
+fi
+
+cat > /usr/local/sbin/ada-install-bundle <<'ADA_INSTALL_EOF'
+${install_bundle}
+ADA_INSTALL_EOF
+chmod 0755 /usr/local/sbin/ada-install-bundle
+
+event host_ready

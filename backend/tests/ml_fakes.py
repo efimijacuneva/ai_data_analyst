@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 
 from app.services.ml.errors import MLTrackingUnavailableError
+from app.services.ml.isolation import TrainingTask
 from app.services.ml.plan import MLPlan
 from app.services.ml.preparation import FeatureSpec, PrepLimits, feature_specs, prepare
 from app.services.ml.results import MLTrainingResult
@@ -77,6 +78,16 @@ def job(
     specs = specs_for(ml_plan)
     prepared = prepare(frame if frame is not None else synthetic_frame(), ml_plan, specs, LIMITS)
     return TrainingJob(ml_plan, prepared.features, prepared.target, specs, seed, 1)
+
+
+def task(
+    directory: Path, ml_plan: MLPlan | None = None, frame: pd.DataFrame | None = None
+) -> TrainingTask:
+    """A training task reading ``frame`` from a Parquet file, as the service writes it."""
+    ml_plan = ml_plan or plan()
+    path = directory / "data.parquet"
+    (frame if frame is not None else synthetic_frame()).to_parquet(path, index=False)
+    return TrainingTask(path, ml_plan, specs_for(ml_plan), LIMITS, seed=42, threads=1)
 
 
 def specs_for(ml_plan: MLPlan) -> list[FeatureSpec]:

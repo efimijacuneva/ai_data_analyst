@@ -15,12 +15,19 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from app.core.admission import Admission, get_admission
 from app.core.config import Settings
+from app.core.isolation import (
+    StepAnswerTooLargeError,
+    StepDiedError,
+    StepMemoryError,
+    run_isolated,
+)
 from app.core.logging import bind_context
 from app.db.repositories.datasets import DatasetRepository
 from app.services.analysis.compiler import CompilerLimits, compile_plan
-from app.services.analysis.errors import InvalidPlanError, PlanIssue
-from app.services.analysis.executor import ExecutionLimits, execute, load_table
+from app.services.analysis.errors import InvalidPlanError, PlanIssue, QueryResourceLimitError
+from app.services.analysis.executor import ExecutionLimits, QueryTask, RawResult, run_query
 from app.services.analysis.plan import AnalysisPlan
 from app.services.analysis.results import (
     AnalysisResult,
@@ -71,10 +78,18 @@ def validate_plan(
 
 
 class AnalysisEngine:
-    def __init__(self, session: Session, storage: ObjectStorage, settings: Settings) -> None:
+    def __init__(
+        self,
+        session: Session,
+        storage: ObjectStorage,
+        settings: Settings,
+        *,
+        admission: Admission | None = None,
+    ) -> None:
         self._datasets = DatasetRepository(session)
         self._storage = storage
         self._settings = settings
+        self._admission = admission or get_admission(settings)
 
     def run(
         self,
@@ -88,14 +103,15 @@ class AnalysisEngine:
         schema = DatasetSchema.from_column_schema(version.column_schema)
         query = compile_plan(plan, schema, compiler_limits(self._settings))
 
+        # Compiled first: an invalid plan never takes a query slot.
         with (
+            self._admission.hold("query"),
             bind_context(user_id=str(owner_id), dataset_id=str(dataset_id)),
             tempfile.TemporaryDirectory(prefix="ada-analysis-") as workdir,
         ):
             parquet_path = Path(workdir) / "data.parquet"
             download_version_parquet(self._storage, version, parquet_path)
-            table = load_table(parquet_path, query.source_columns)
-            raw = execute(query, table, execution_limits(self._settings))
+            raw = self._run(QueryTask(parquet_path, query, execution_limits(self._settings)))
 
         logger.info(
             "analysis_executed",
@@ -129,3 +145,19 @@ class AnalysisEngine:
                 duration_ms=raw.duration_ms,
             ),
         )
+
+    def _run(self, task: QueryTask) -> RawResult:
+        # Reading the columns and executing hold the data: in a child process that is
+        # killed if the query slot is lost (DATA_ISOLATION=process).
+        if self._settings.data_isolation == "inline":
+            return run_query(task)
+        limit = self._settings.query_max_memory_mb
+        try:
+            return run_isolated(run_query, task, memory_mb=limit or None)
+        except (StepMemoryError, StepAnswerTooLargeError):
+            raise QueryResourceLimitError() from None
+        except StepDiedError:
+            if not limit:
+                raise
+            # Under a memory limit, DuckDB or Arrow that cannot allocate aborts the child.
+            raise QueryResourceLimitError() from None

@@ -48,6 +48,7 @@ def _error(description: str) -> dict[str, Any]:
             "limit exceeded (RESULT_TOO_LARGE, QUERY_TIMEOUT, QUERY_RESOURCE_LIMIT)."
         ),
         429: _error("Query rate limit reached (RATE_LIMITED); see Retry-After."),
+        503: _error("Every query slot stayed busy (SERVER_BUSY); see Retry-After."),
     },
     dependencies=[QueryRateLimit],
 )

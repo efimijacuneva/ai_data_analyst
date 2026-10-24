@@ -1,0 +1,13 @@
+# Container exits and memory-limit hits, as ada-event lines (bin/host-events.sh).
+[Unit]
+Description=ADA: container exit and out-of-memory events
+After=docker.service
+Requires=docker.service
+
+[Service]
+ExecStart=/opt/ada/current/bin/host-events.sh docker
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

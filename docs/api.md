@@ -54,7 +54,7 @@ traces are never returned.
 | 429 | `RATE_LIMITED`, `TOO_MANY_LOGIN_ATTEMPTS` | a request budget or the failed-login limit; `Retry-After` header and `details.retry_after_seconds` |
 | 429 | `TOO_MANY_ACTIVE_JOBS`, `LLM_USAGE_LIMIT_EXCEEDED` | too many unfinished jobs (`details.max_active_jobs`); the account's daily language-model limit (real providers only) |
 | 500 | `INTERNAL_ERROR`, `DATASET_DATA_UNAVAILABLE` | unexpected; a version's stored Parquet is missing or unreadable. Details only in the logs, by `request_id` |
-| 503 | `SERVICE_UNAVAILABLE`, `STORAGE_UNAVAILABLE`, `JOB_QUEUE_UNAVAILABLE`, `ML_UNAVAILABLE`, `JOB_RESULT_UNAVAILABLE` | dependency down (readiness); object storage unreachable; no job queue / ML configured; a stored result unreadable |
+| 503 | `SERVICE_UNAVAILABLE`, `STORAGE_UNAVAILABLE`, `JOB_QUEUE_UNAVAILABLE`, `ML_UNAVAILABLE`, `JOB_RESULT_UNAVAILABLE`, `SERVER_BUSY` | dependency down (readiness); object storage unreachable; no job queue / ML configured; a stored result unreadable; `SERVER_BUSY`: every slot for this kind of operation (upload, query, training) stayed busy for 30 s, the slots could not be reached for 5 s, or the operation's slot was lost while it ran (`details.operation`, `details.retry_after_seconds`, `Retry-After`; see [security.md](security.md#7-admission-control-what-it-guarantees-and-where-that-ends)) |
 
 ## 3. Authentication
 

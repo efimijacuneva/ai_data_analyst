@@ -2,8 +2,10 @@
 
 Each limit is a fixed window over a subject (a user id, a client address, an account).
 Subjects are hashed before they become counter keys, so no email address or IP address
-is stored in Redis. When the counter store is unreachable the limiter fails **open**
-(logs ``rate_limit_unavailable`` and lets the request through): an outage of an
+is stored in Redis. While Redis is unreachable the API counts in its own process instead
+(``app.core.counters.for_rate_limits``): the limits still hold, per process, and a request
+waits for Redis 0.25 s at most. Only a store with no such fallback makes the limiter fail
+**open** (logs ``rate_limit_unavailable`` and lets the request through): an outage of an
 abuse-protection aid must not take the API down. The per-user LLM limit, which protects
 money rather than availability, fails closed instead (app/llm/usage.py).
 """

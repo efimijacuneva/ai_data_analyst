@@ -1,0 +1,19 @@
+# The committed release (bin/stack.sh), after its secrets, with the IMDS guard in place (Docker's
+# unit applies it before the daemon starts: docker.service.d/10-ada.conf, from the user data).
+# An interrupted switch is recovered first (stack.sh runs deploy.sh --mode recover).
+[Unit]
+Description=ADA: the application stack
+Requires=docker.service ada-secrets.service
+After=docker.service ada-secrets.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/usr/local/sbin/ada-imds-guard check
+ExecStart=/opt/ada/current/bin/stack.sh up
+ExecStop=/opt/ada/current/bin/stack.sh stop
+TimeoutStartSec=900
+TimeoutStopSec=180
+
+[Install]
+WantedBy=multi-user.target

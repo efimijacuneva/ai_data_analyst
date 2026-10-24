@@ -72,7 +72,120 @@ make frontend-check  # frontend only: format check, lint, typecheck, unit tests
 These run `docker compose run --rm api pytest --cov` inside the dev image. `TEST_DATABASE_URL`
 is injected by Compose.
 
-Current suite: **1748 tests** (unit 1408, API 239, integration 101), 99% branch coverage.
+Current suite: **1909 tests** (unit 1524, API 263, integration 122), 99% branch coverage; the
+frontend has 96; the infrastructure has 182 (`infrastructure/aws/tests`, run by
+`infrastructure/aws/validate.sh`: the host scripts on a fake host that starts empty, with
+failure injection; the boot order; the backup uploader and policy check; the leftovers and
+teardown tools; the A0-A9 evaluation against complete and corrupted evidence), plus the
+fresh-host run and 14 permission checks under real Linux users (section "The AWS preparation,
+its review, and what the tests show"). The infrastructure review added one backend test: a
+model load is logged with its duration, a cached model is not loaded again.
+
+**The AWS preparation** added 16 backend tests (unit 5, API 3, integration 8): the bounded
+in-process counters and their sweep; the answer received into one buffer (`tracemalloc`: peak
+under 2.2 times a 32 MiB answer); `admission_status` against the real Redis (status, drained,
+open and its timeout, legacy cleanup); a workbook's `MemoryError` not reported as malformed;
+a child that dies under an upload or query limit answering 422, and without a limit 500.
+
+**Production safety fixes** (the second independent review of admission, isolation, rate
+limits, backups and the web session) added 24 backend and 6 frontend tests. The real Redis
+(`test_admission_redis.py`, 13): each kind's state is one hash with no expiry and the
+previous version's set holds `v2:` copies that expire; a missing state pauses only that kind
+for one lease; state written by another server pauses admissions while a surviving lease is
+renewed and kept; after the state is lost or rolled back, the old step's child is gone before
+anything new is admitted, which happens only after the pause; holders of the previous
+version and of this one see each other (the previous version's script, kept in the test).
+Admission (`test_admission.py`, +2): at most the allowed store calls in flight, the others
+refused at once and nothing admitted; a grant that arrives after its caller gave up is
+returned. Child processes (`test_isolation.py`, +6): a child that stops half-way through its
+answer is killed and reaped on a time limit, a revoked slot and a cancelled job, within the
+usual bounds and without a stuck reader thread; an answer over its cap is refused unread; a
+large answer arrives whole; a memory limit counts from the child's starting size. Memory
+limits through the API (`test_child_memory_limits.py`, 3): an upload and a query over their
+limits answer 422, store nothing and leave no child; the same upload passes without a limit.
+Model loads (`test_ml_models.py`, +2): loads beyond `ML_MAX_MODEL_LOADS` wait for a free place;
+stuck loads keep their places, no further replacement starts, and their late results are
+verified and cached. A training answer over its cap is `ML_MODEL_TOO_LARGE`. Rate limits
+(`test_rate_limits.py`, +5; `test_abuse_protection.py`, +1): only shared stores are guarded;
+while the store hangs, limits hold in the process and cost one 0.25 s wait; after the breaker
+one call checks and the store takes over again; calls in flight are bounded; the usage limit
+refuses within a second and asks again next time; over HTTP, logins stay fast and throttled
+while Redis hangs. Frontend (`session.test.tsx`, +6): an earlier login that answers last or
+first, a logout before the login answers and while the account loads, a failed `/auth/me`
+(no session kept, nothing to restore), and the login page following its latest submission.
+The database verification checks 56 things ([database.md](database.md#9-verification)).
+
+**Admission and recovery** (fail-closed admission, heavy steps in killable child processes,
+the database recovery path, the web session) added 47 backend and 7 frontend tests; the
+timings are exact where they matter (a clock that only moves when the code waits) and the
+child processes are real. Admission (`test_admission.py`, 35 in all): without Redis nothing is
+admitted (a refused connection to a real Redis client; a request gives up after 5 s, a job
+after its whole wait; a process cut off from the store never runs beside the holder), a
+reply lost after the slot was taken neither leaks nor doubles it, a job cancelled before it
+waits never asks for a slot and one cancelled while it was granted gives it back; renewal
+every third of a lease, a lost lease revoked at once, unconfirmed renewals revoked exactly a
+third of a lease before it can run out, a recovered renewal extending it, an unexpected error
+counted as unconfirmed, a step still running at expiry reported as overdue, a revoked permit
+starting no step, a failure after revocation answering `SERVER_BUSY` while a cancellation
+stays one, every slot logging its wait and how long it was held, the renewer running in the
+caller's log context, and store calls that hang (a renewal that never answers still revoked
+on time, an acquisition that never answers counted as unreachable after the request's 5 s,
+slow failures not stretching those 5 s). Child processes (`test_isolation.py`, 14): results, coded errors
+rebuilt as the same exception, other errors as their type name only, memory errors, crashes
+and unpicklable answers reaped, a time limit, a revoked slot killing the child before another
+process can take the slot (lease lost; Redis unreachable or not answering, where the other
+process gets it only after the lease ran out), a cancelled job and a failing stop check killing the child, a
+child dying with the process that started it (SIGKILL of a real parent process: the fork
+server and the child are gone), and no DuckDB among the preloaded modules. The real Redis
+(`test_admission_redis.py`, +4): admissions pause for one lease without the marker; after a
+data loss the old step's child is gone before anything new is admitted, which happens only
+after the pause; a holder cut off from Redis stops before its lease runs out on Redis's clock;
+a short outage is ridden out. Settings (`test_config.py`, +6): the Redis store is the default
+and needs a Redis broker; production refuses switched-off admission, the memory store and
+inline steps; development may choose them. Model cache (`test_ml_models.py`, +1, and the
+concurrency tests now release the downloads only once every waiter is counted, not after a
+sleep): a stuck download's waiters answer 503 without downloading, one replacement starts
+after the bound, and a request during it waits. The training runner tests read a Parquet file
+as the service writes it. Frontend (`session.test.tsx`, 7): a 401 ends only the session its
+request was sent with (after logging out and in again, without a session, for uploads too),
+several 401s end a session once, a logout is not undone by a late answer, and logging out and
+in while an old page load is open keeps the new session; the flaky login test now waits for
+the list request instead of assuming it was sent (20 repeated runs passed). The database
+verification checks 48 things ([database.md](database.md#9-verification)).
+
+**Production hardening** added 58 tests. Admission control: a kind of operation runs at most
+its slots at once (threads), kinds are independent, a full kind answers `SERVER_BUSY` after the
+wait, a waiting request gets the slot when it frees, one slot per thread, a failure returns the
+slot, a crashed holder's lease runs out, holders renew, a job waits longer and stops when
+cancelled, an unreachable Redis falls back to per-process slots (that behaviour and its test
+were removed later: see above), the settings and their validation (`test_admission.py`, 15); against the real Redis (database 15): two processes share
+the slots, 20 simultaneous attempts never exceed the capacity, a crashed holder's slot frees
+itself, renewal keeps a slot, slots are anonymous and expire (`test_admission_redis.py`, 5);
+through the API and the runner: busy training, upload and query answer `503 SERVER_BUSY` with
+`Retry-After` and change nothing, an invalid plan is rejected before taking a slot, three
+overlapping trainings run one at a time, a failed training returns its slot, a job that gets no
+slot in time fails `SERVER_BUSY`, a job cancelled while waiting ends cancelled
+(`test_admission_api.py`, 8). Spreadsheet types: one kind of cell keeps its type, whole numbers
+with decimals and dates with datetimes combine, every other mix (a number among dates, a flag
+among numbers, times and datetimes, error cells, integers too large for int64) is exact text,
+and a real workbook with a 0 in a date column, formulas and booleans (`test_ingestion.py`, +23;
+the chunked reader, +1). Model cache: six concurrent requests share one download and integrity
+check with the cache on and off, a failed load reaches every waiter and is not kept, two models
+loading at once respect the capacity (`test_ml_models.py`, +4). Settings: migrations use
+`MIGRATION_DATABASE_URL` when set (`test_config.py`, +1). The frontend has 83 tests (a
+`SERVER_BUSY` message with the retry hint). The production database design is verified
+separately by `scripts/verify_database_setup.py` ([database.md](database.md#9-verification)).
+
+**Memory for a small server** added 15 tests: spreadsheets read in chunks give exactly the
+columns of one pass over all rows, checked against the previous implementation as an oracle
+over generated sheets (mixed and ragged rows, blanks, type changes between chunks, integers too
+large for int64, row limits, chunk sizes from 1 cell), plus the cases that needed care: whole
+numbers next to decimals stay "1" in a column that turns into text, a date before a datetime
+keeps the time, a column first seen in a later chunk, and a real workbook read in one-cell
+chunks; Python objects stay bounded by the chunk (`test_ingestion_streaming.py`, 14). The model
+cache's capacity comes from `ML_MODEL_CACHE_SIZE`, and 0 loads and verifies the model on every
+request (`test_ml_models.py`, +1; the default of 8 in `test_config.py`). The production-like
+memory benchmark is described in section 6.
 
 **Markdown report export** added 16 frontend tests (82 in 8 files; no backend change): the
 report's content, the summary labels (grounded only for model text that passed the check),
@@ -588,3 +701,425 @@ since report the call alone.
   refused in the final run; a much wider dataset or a long repair could still reach the limit.
   Such cases are not scored, and the application fails such a question with
   `LLM_REQUEST_FAILED` (logged as `llm_request_rejected: HTTP 413`).
+
+## 6. Memory and capacity benchmark (production-like stack)
+
+Can the whole application (API, worker, MLflow, PostgreSQL, Redis, web server) run on a server
+with 2 vCPUs and 2 GiB of memory? `scripts/memory_benchmark.py` answers it with measurements on
+`infrastructure/docker/compose.prodlike.yml`, a stack separate from the development one: runtime
+images, no API documentation, the small-server settings (one job at a time, a 768 MiB limit per
+training process, 256 MiB per query, two models in memory, numerical thread pools sized to two
+CPUs, two malloc arenas, PostgreSQL with 32 MB of shared buffers) and every application
+container on the same two CPUs. Features and data limits are the defaults: uploads up to 50 MiB,
+1,000,000 rows, 50,000 training rows and 50 features.
+
+```bash
+python scripts/memory_benchmark.py up [--enforce]   # --enforce: limits that add up to 1.5 GiB
+python scripts/memory_benchmark.py run --out .benchmark-out/<name> --browser
+python scripts/memory_benchmark.py stop
+```
+
+A sampler container reads each container's cgroup counters once a second (process memory,
+working set, swap, out-of-memory kills); nothing runs inside the measured containers. The
+workloads go through the web server like a browser: 5 minutes idle, the three smoke scripts,
+the browser smoke test, 8 trained models with cached predictions, then the largest inputs the
+limits accept (a 48 MiB CSV of 905,994 rows, a 46.8 MiB spreadsheet of 9.4 million cells, a
+50,000 × 50 training), four operations alone and the same four at once (an ML job, an analysis
+job, an explicit training and an upload). The budget assumes about 0.5 GiB of a 2 GiB server for
+the operating system, Docker and the agents: 1.5 GiB for the containers (1.2 GiB idle), at most
+512 MiB of swap. The S3 emulator is reported apart: on a server it is S3.
+
+| Criterion | Run A: no limits | Run B: limits = 1.5 GiB | Run C: as B, PostgreSQL sized for its buffers |
+|---|---|---|---|
+| P1 every workload passes | pass | **fail** (2 requests, HTTP 500) | pass |
+| P2 no OOM kill, no restart | pass | **fail** (PostgreSQL restarted) | pass |
+| P3 idle ≤ 1.2 GiB | pass (955 MiB) | pass (1,069 MiB) | pass (1,060 MiB) |
+| P4 light ≤ 1.5 GiB, no swap | **fail** by the strict rule: memory 1,423 MiB passes, but 0.1 MiB was swapped (by the Docker VM, already while idle) | **fail** (210 MiB swap) | **fail** (253 MiB swap) |
+| P5 heavy ≤ 1.5 GiB, ≤ 512 MiB swap, ≤ 2× alone | **fail** (1,716 MiB; up to 2.7× slower) | **fail** (432 MiB swap; failed requests) | **fail** (510 MiB swap; up to 2.9× slower) |
+| P6 /health p95 < 500 ms | pass (45 ms) | pass (40 ms) | pass (44 ms) |
+| P7 MLflow keeps runs and artifacts | pass | pass | pass |
+
+What the runs show (2026-10-21, Docker Desktop, cgroup v1, x86):
+
+- **Without limits**, the containers peak at 1,423 MiB of process memory in normal use and at
+  1,716 MiB (1,863 MiB working set) with the largest inputs. The API holds the largest peaks
+  (791 MiB) because an explicit training runs in its request; the worker peaks at 531 MiB,
+  MLflow at 379 MiB.
+- **With limits adding up to 1.5 GiB**, everything works when PostgreSQL has room for its shared
+  buffers (Run C), but only with swap: about 250 MiB in normal use and 510 MiB with the largest
+  inputs. At 56 MiB PostgreSQL was killed under concurrent load and every request using the
+  database failed until it had recovered (Run B).
+- **Concurrency on two CPUs** makes CPU-heavy operations 2.7–2.9× slower than alone; with one
+  job at a time a short job can also wait behind a long one (10.8 s once). That is CPU, not
+  memory.
+
+Effect of the memory work, measured on the development stack before and after:
+
+| Change | Before | After |
+|---|---|---|
+| MLflow job system off (idle MLflow) | 1,734 MiB, 10 processes | 360 MiB, 2 processes |
+| Application containers, idle | 2,465 MiB | 1,086 MiB |
+| Application containers after the ML smoke test | 2,952 MiB | 1,584 MiB |
+| Largest allowed spreadsheet (9.4 million cells), peak of the reading process | 668 MiB | 362 MiB |
+
+### After the hardening: Runs D and E (4 GiB thresholds)
+
+The benchmark now also fails a run whose telemetry is incomplete (**P0**: every container
+sampled once a second with no gap over 5 s, the Docker VM's memory, each container's processes
+every 5 s, the health probe), records the tested configuration (Docker host, image IDs, CPU
+pinning, limits, non-secret settings, hashes of the Compose file and of the tool), reports
+`/health` latency per phase, checks only the MLflow runs it created (each finished, with
+params, metrics and the model), adds adversarial spreadsheets (mixed types with date-styled
+cells, formulas, error cells, 32,767-character texts and ragged rows; 501 columns; a part
+compressed more than 250 to 1) and refuses an output folder that already holds results (Runs
+A–C are unchanged). The criteria's budgets are arguments; Runs D and E use a 4 GiB server's:
+3.5 GiB for the containers, 2 GiB idle, 256 MiB of swap.
+
+| Criterion | Run D | Run E |
+|---|---|---|
+| P0 telemetry complete | pass | pass |
+| P1 every workload passes | **fail**: the adversarial spreadsheets came from a broken generator (an invalid `styles.xml`; the application rightly answered `422 MALFORMED_DATASET`) | pass (mixed types stored exactly, 501 columns `DATASET_LIMIT_EXCEEDED`, the over-compressed part refused before parsing) |
+| P2 no OOM kill, no restart | pass | pass |
+| P3 idle ≤ 2 GiB | pass (1,062 MiB) | pass (1,556 MiB, idle after Run D's work, no restart in between) |
+| P4 light ≤ 3.5 GiB, no swap | **fail** by the strict rule: 1,503 MiB, but 0.5 MiB swapped by the Docker VM | **fail** by the strict rule: 1,626 MiB, 1.5 MiB swapped by the VM |
+| P5 heavy ≤ 3.5 GiB, ≤ 256 MiB swap, ≤ 2× alone | **fail** on time only: 1,803 MiB, 1.5 MiB swap; the ML job 3.25× | **fail** on time only: 1,809 MiB, 3.5 MiB swap; the ML job 2.7× |
+| P6 /health p95 < 500 ms | pass (41 ms) | pass (42 ms; max 355 ms) |
+| P7 this run's MLflow runs complete | pass (13 runs) | pass (13 runs) |
+
+- **Memory fits a 4 GiB server with room to spare:** at most 1.8 GiB for the containers (2.0
+  GiB working set) with the largest inputs, plus about 0.5 GiB for the operating system. The API
+  holds the largest peak (846 MiB: an explicit training runs in its request).
+- **P4** fails on the strict "no swap" rule only: the Docker VM swaps out a few MiB of idle pages
+  on its own (the VM never had less than 1.9 GiB available).
+- **P5** fails on time only, and by design: a training waits for the one training slot, so the
+  ML job's training runs after the explicit one.
+
+### Fail-closed admission and isolated steps: Run F
+
+The benchmark now also reports, under concurrency, each operation's time split from the API
+and worker logs (end to end, waiting in the broker's queue, waiting for an admission slot,
+and active work), the Docker VM's swap activity (MiB swapped in and out, the highest swap-in
+rate), PostgreSQL's open connections (sampled every 5 s), and a mixed-type spreadsheet at the
+upload limit (every column mixes numbers, text, dates and booleans, so each is kept as exact
+text). It opens admissions before the idle phase (a new or restarted Redis pauses them for one
+lease; at the time of these runs that was keyed on the admission marker, now on each kind's
+state).
+P0–P7 are defined as before. Run F used the same stack, settings and arguments as Run E, on
+the code with fail-closed admission and heavy steps in child processes.
+
+| Criterion | Run F |
+|---|---|
+| P0 telemetry complete | pass |
+| P1 every workload passes | **fail**: the 50,000 × 50 training answered `422 ML_MEMORY_LIMIT` after 5 s (a regression, below); the mixed-type spreadsheet answered `422 MALFORMED_DATASET` (the generator's fault, below) |
+| P2 no OOM kill, no restart | pass |
+| P3 idle ≤ 2 GiB | pass (1,384 MiB) |
+| P4 light ≤ 3.5 GiB, no swap | **fail** by the strict rule: 1,514 MiB, 0.5 MiB swapped by the Docker VM |
+| P5 heavy ≤ 3.5 GiB, ≤ 256 MiB swap, ≤ 2× alone | **fail** on time only: 1,746 MiB, 1 MiB swap; the ML job 2.61× (it waited 5.5 s for the training slot; its active time was 0.97× its time alone) |
+| P6 /health p95 < 500 ms | pass (27 ms; max 118 ms) |
+| P7 this run's MLflow runs complete | pass (12 runs) |
+
+- **The training regression.** The training child's memory limit (`RLIMIT_DATA`, the
+  small-server setting of 768 MiB) counts the address space the child inherits from the fork
+  server. With the upload and query modules preloaded there, a fresh child started at 478 MB
+  instead of 297 MB: DuckDB alone reserves about 170 MB (its resident memory grows by about
+  6 MB). Fixed by not preloading DuckDB (a query's child imports it in about 75 ms; a fresh
+  child now starts at about 309 MB), with a test that the preloaded modules do not load it.
+  The limit itself is unchanged.
+- **The spreadsheet.** The generator wrote a sheet larger than the 512 MiB uncompressed limit,
+  which the application refuses by design; it now stops at 480 MiB.
+- **Memory** peaked at 1,746 MiB for the containers (Run E: 1,809), the API at 768 MiB (Run E:
+  846): parsed tables and training data no longer live in the API process.
+- **PostgreSQL connections** peaked at 13 (9 to the application database, 4 to MLflow's,
+  the probe included), within the 21 the pools allow.
+- **Under concurrency** (seconds): the ML job 9.2 end to end, 5.5 of them waiting for the
+  training slot, 3.2 active (3.4 alone); the analysis job 9.8 end to end, 9.4 of them in the
+  broker's queue (one job at a time) and 0.1 active; the explicit training 5.0 (3.5 alone);
+  the upload 3.7 (3.0 alone).
+
+### Run G: both fixes verified
+
+Run G repeated Run F on the code with DuckDB not preloaded and the generator within the
+limits (same arguments).
+
+| Criterion | Run G |
+|---|---|
+| P0 telemetry complete | pass |
+| P1 every workload passes | **fail**: one check of the browser smoke test ("anonymous visitor lands on the login page") |
+| P2 no OOM kill, no restart | pass |
+| P3 idle ≤ 2 GiB | pass (1,371 MiB) |
+| P4 light ≤ 3.5 GiB, no swap | **fail** by the strict rule: 1,538 MiB, 34 MiB swapped (the Docker VM had about 900 MiB in swap from the start of this run) |
+| P5 heavy ≤ 3.5 GiB, ≤ 256 MiB swap, ≤ 2× alone | **fail** on time only: 2,128 MiB, 46 MiB swap; the ML job 2.09× (3.5 s waiting for the training slot; active 1.02× alone) |
+| P6 /health p95 < 500 ms | pass (23 ms; max 372 ms) |
+| P7 this run's MLflow runs complete | pass (13 runs) |
+
+- **Fixed:** the 50,000 × 50 training passed in 23 s under the unchanged 768 MiB limit; the
+  mixed-type spreadsheet (904,164 rows × 12 columns, 39.2 MiB, every column stored as exact
+  text) was accepted in 201 s.
+- **The browser check** looked for the login page with a check that does not wait
+  (`isVisible()`), right after opening the page, while the Docker VM was swapping (up to
+  1,539 pages a second in that phase); the next step, which waits, found the page and every
+  other check passed. The frontend image was the one that passed in Run F. The check now waits
+  for the page (up to 15 s), and the browser smoke test then passed four times in a row on the
+  same stack.
+- **Memory:** the new mixed-type spreadsheet is the costliest input: its upload's child
+  process peaked at 749 MiB, the API container at 1,206 MiB, all containers at 2,128 MiB:
+  within the 4 GiB thresholds, and outside the API process once the upload ends.
+- **PostgreSQL connections** peaked at 12 (8 to the application database, 4 to MLflow's).
+- **Under concurrency** (seconds): the ML job 9.7 end to end (2.4 in the broker's queue, 3.5
+  waiting for the training slot, 3.3 active, 3.3 alone); the analysis job 0.7 (0.4 active, 0.3
+  alone); the training 5.0 (3.2 alone); the upload 4.6 (2.5 alone).
+
+### Run H: the final code
+
+After Run G, the failure drills (section 7 of [security.md](security.md#7-admission-control-what-it-guarantees-and-where-that-ends))
+found that a call to an unreachable Redis could block beyond its socket timeouts and delay a
+revocation; every store call now has its caller's deadline. Run H measured that final code,
+with the waiting browser check, on the same stack and arguments.
+
+| Criterion | Run H |
+|---|---|
+| P0 telemetry complete | pass |
+| P1 every workload passes | pass (the browser smoke test, both large spreadsheets, the 50,000 × 50 training included) |
+| P2 no OOM kill, no restart | pass |
+| P3 idle ≤ 2 GiB | pass (1,382 MiB) |
+| P4 light ≤ 3.5 GiB, no swap | **fail** by the strict rule: 1,512 MiB, 68.5 MiB swapped (the Docker VM held about 1.06 GiB in swap from the start) |
+| P5 heavy ≤ 3.5 GiB, ≤ 256 MiB swap, ≤ 2× alone | pass: 2,114 MiB, 79 MiB swap, every operation ≤ 1.85× (but see below) |
+| P6 /health p95 < 500 ms | pass (22 ms; max 48 ms) |
+| P7 this run's MLflow runs complete | pass (13 runs) |
+
+- **P5 passes, but not because anything got faster:** the ML job's time alone was 6.5 s this
+  time (3.3–3.4 s in Runs F and G), so its ratio fell to 1.23; under concurrency it still
+  waited 4.5 s for the training slot. The explicit training was 1.85× its time alone and the
+  upload 1.64×. A single run on a busy laptop VM does not settle the time criterion either
+  way.
+- **Memory:** 2,114 MiB for the containers at the heaviest (the mixed-type spreadsheet's
+  upload child peaked at 766 MiB), 79 MiB of container swap; the Docker VM swapped in up to
+  1,975 pages a second during the heavy phase, which is this machine's VM (8 GiB, the
+  development stack running beside it), not a server.
+- **PostgreSQL connections** peaked at 12; `/health` p95 22 ms.
+- Runs A–G are unchanged, with their results as recorded.
+
+### Integrity checks added afterwards
+
+P0 now also checks that a measurement is sound: the same containers at the end of the run as
+at the start, no sample reading no memory, API and worker memory that moves, the PostgreSQL
+probe answering, admission telemetry for every timed operation, and no negative active time.
+`memory_benchmark.py recheck` applies these checks to a finished run's files and writes
+nothing. Applied to Runs A–H, it found no problem in what they recorded; what earlier runs did
+not record (the containers at the end, how often the probe answered; for Runs A–E the
+per-operation timing) cannot be checked, and is listed as such. Every run keeps its files
+(their checksums were the same before and after) and its recorded verdict.
+
+### 4 GiB production acceptance (defined before the run; not run yet)
+
+The local runs measure the containers inside the Docker Desktop VM (8 GiB) and cannot prove
+that a 4 GiB server is enough: the operating system's own share, swap on EBS, the production
+configuration (`production.conf` with 256 MB of shared buffers, the production database roles)
+and the real CPUs are all different. The 4 GiB size is accepted only by a run on a real
+server, against these criteria, fixed now so that the result cannot move them. They are
+separate from P0–P7: the earlier runs and their results stay as they are, and no earlier
+failure is reclassified.
+
+**Server and configuration.** One on-demand x86 EC2 instance with 4 GiB and 2 vCPUs, not
+burstable (no CPU credits), Amazon Linux 2023 with Docker, swap as production will have it (a
+1 GiB swap file), the production Compose configuration (`APP_ENV=production`, the database
+roles and `production.conf`, admission and process isolation as production requires) and the
+same benchmark workloads and inputs as Run H, through the web server. Started and destroyed
+for the run only (a few hours of one small instance), with the owner's approval.
+
+| Criterion | Pass when |
+|---|---|
+| A0 telemetry | complete, as P0, plus the host's own `/proc/meminfo` and `/proc/vmstat` (not a VM's) |
+| A1 workloads | every workload passes, the largest inputs, the mixed-type spreadsheet and the concurrency test included; no request answers 5xx except a `SERVER_BUSY` the test itself provokes |
+| A2 no kill | no out-of-memory kill (cgroup counters and the kernel log), no container restart |
+| A3 host memory | the host's available memory never below 400 MiB (10 %) |
+| A4 swap | at most 512 MiB in use, and no 10-second window swapping in more than 4 MiB/s (idle pages may go to swap; a working set may not live there) |
+| A5 response | `/health` p95 under 500 ms; under concurrency each operation's active time (execution minus admission wait) at most 2× its active time alone; admission and queue waits are reported, not judged |
+| A6 database | at most 21 client connections (plus the probe); PostgreSQL's process memory reported against the [database.md](database.md) estimate |
+| A7 tracking | every MLflow run of the run complete, as P7 |
+| A8 admission | no `admission_revoked`, `admission_stop_overdue` or `isolated_step_not_stopped` in the logs (no fault is injected during the measured run) |
+| A9 drills | afterwards, on the same server: the failure tests described above (Redis stopped, restarted, its admission state lost, the API killed during a training) behave as they do locally |
+
+The result is recorded like the local runs: the report, the tested configuration and the
+instance type, next to these criteria, whatever the outcome.
+
+### The A0-A9 harness
+
+`scripts/acceptance.py` turns the criteria above into one verdict from the run's own files, on
+the instance (procedure: [runbook.md](runbook.md#acceptance-run-a0-a9)). Its thresholds are
+constants in the script, copied from the table; the run cannot pass by changing a setting, and
+missing evidence fails its criterion instead of being assumed.
+
+| Step | What it does | Evidence |
+|---|---|---|
+| `run` | the benchmark (the Run H workloads and inputs, through the frontend) plus the **combined maximum**, which Run H never measured: every admission slot held at once (below) | `report.json`, `samples.jsonl` (host `/proc/meminfo` and `/proc/vmstat` every second), `acceptance-run.json` (the run's id, the release: tag, digests and the images running at the start and the end; the SHA-256 of the two files; the kernel log, Docker events, 5xx answers with request ids, admission log events, answer sizes, and whether the logs were read completely) |
+| `browser` | the Playwright smoke against the running release, from a container on its edge network | `acceptance-browser.json` |
+| `drills` | Redis stopped, restarted and its admission state lost, the API killed during a training, each with the times of grants, revocations, stops, kills and the next grant; a backup and a restore on the server | `acceptance-drills.json` |
+| `record` | the operator's drills: a reboot, a rollback (and a deploy back) and a restore from S3 | `acceptance-manual.json` |
+| `evaluate` | A0-A9 from those files | `acceptance.json`, `acceptance.md` (each failure with its reason) |
+
+It is stricter than the table, decided now as well, and it derives every verdict from recorded
+values rather than a stored "passed":
+
+- **Bound evidence** (A0): one run id (32 hex digits) and one whole release identity in every
+  file: the tag (`sha-<40 hex>`), the three images each in its own repository under that tag and
+  pinned by digest, the host bundle's digest, and the images api, worker, frontend and MLflow
+  ran, at the start and the end; and the measured files' checksums. Evidence of another run or
+  release, any part of the identity missing or malformed, or files changed after the run, fail.
+- **The runtime configuration** (A0): the capacity settings (the three slot counts,
+  `ML_MAX_MODEL_LOADS`, `ADMISSION_LEASE_SECONDS`) as the release's settings file sets them and
+  as the running api and worker run them: each container's own effective settings (the
+  application's `get_settings()`, run in it), its id, image reference, image id and that image's
+  registry digest. Every setting must be set, within the application's bounds, the same in the
+  file and both containers, which run the release's backend image by its digest, and the same
+  at both ends of the run; `run` and `drills` refuse to start otherwise. The combined maximum
+  and the drills are judged against this capacity, never against a default.
+- **Complete evidence** (A0, A8): the host samples are one series: every line strict JSON (no
+  NaN or Infinity), every timestamp finite and later than the one before it (none repeated,
+  none going back) and inside the run, every counter a non-negative whole number, the
+  available memory within the total, the swap counters never going backwards. A counter that
+  could not be read or parsed (`/proc/meminfo`, `/proc/vmstat`) is missing, never zero; one
+  invalid sample invalidates the series, none is skipped. The series covers the measured run
+  (the first workload's start to the last one's end, both ends included): no stretch longer than
+  5 s without a sample and at least 0.9 a second; the swap-in rate comes from real pairs of
+  samples 5 to 10 s apart, and none means not measured (A0 and A4 fail), never "no swapping".
+  The logs were read (no error, no malformed record) and show the run's admissions: a count of
+  zero forbidden events in logs that saw nothing proves nothing.
+- **Every workload** (A1): an explicit list of the 17 phases the benchmark runs (idle, the light
+  smokes, the largest inputs, the timed phases, the combined maximum, the checks). Every entry is
+  checked before anything is read from it: a phase object, each exactly once and in that order,
+  in its group, passed (true, not a lookalike), with finite times inside the run, after the one
+  before; a null, a string or a malformed entry is reported, never skipped.
+- **The counters** (A2): out-of-memory kills and restarts as a non-negative count, and Docker's
+  OOMKilled as true or false, for each of the six measured services, in that exact shape; a null,
+  a missing service, an unread counter or another type is unknown, never zero.
+- **5xx** (A1): only a 503 whose request id the benchmark recorded as an intended `SERVER_BUSY`
+  is accepted (no workload provokes one today, so none is).
+- **The combined maximum** (A1): the upload is admitted first; then the 50,000 x 50 training, an
+  ML job, one loop of the largest query per query slot (for as long as the upload runs) and one
+  cold-model prediction per load the release allows (at least four) start. From the logs: each
+  step's slot interval (`admission_granted` to `admission_released`) and each model load's
+  (`ml_model_loaded`). Only a stretch of at least 5 s in which every slot (upload 1, query 2,
+  training 1: the runtime configuration's) was held at once, with exactly as many model loads
+  overlapping in it as `ML_MAX_MODEL_LOADS` allows (never capped at two; more than the limit
+  fails too), counts; its window must lie within the phase, its seconds match it, and the host
+  samples cover it (no 5 s gap, at least 0.8 a second). Concurrent requests whose slots never
+  overlapped do not count, and the phase then fails as an incomplete capacity test.
+- **Every ratio** (A5): all four operations' active-time ratios must be there.
+- **Drills from their own times** (A9): the training holds its slot when Redis stops, restarts or
+  loses its state, or when the API is killed; the step stops before its lease runs out; the
+  waiting job is granted only after the training released its slot, or after the step stopped
+  and the pause that Redis itself recorded (the time admissions reopen, read from Redis after a
+  restart or a lost state). After the API's kill the dead holder's lease is read from Redis
+  0.5 s later (exactly one holder, its expiry after the kill and within a lease of it), and the
+  waiting job must be granted between 0.5 s before that expiry and 5 s after it; the killed
+  API's container, and its child with it, is gone within 10 s. The drills are timed against the
+  lease the release runs with, on the runtime configuration the run measured. Every required
+  drill must be there.
+- A0 also requires a readable kernel log (A2 relies on it); A9 includes the reboot, the rollback
+  and the restore from S3; A6 counts the probe's own connection with the pools' 21 (at most 22).
+
+`infrastructure/aws/tests/test_acceptance.py` starts from a complete, consistent evidence set
+(every workload, a sample a second across the run, every drill with its lease evidence) that
+passes, then omits or corrupts one thing at a time (80 cases: an unprovoked 503, a drill left
+out, an empty admission count, a missing ratio, swap counters missing, a log that could not be
+read, a malformed record, an image of another release, a changed file, a drill whose times are
+out of order) and asserts that the run fails, on the right criterion, for the stated reason.
+The second review's 21 counterexamples, each of which passed before, are reproduced one by one
+(only the timed and combined phases recorded; unreadable `/proc/vmstat` read as zero; the job
+granted before the dead holder's lease ran out; a missing or foreign host-bundle digest, runtime
+image or tag), and the sampler's own parsing is run on unreadable and malformed `/proc` files.
+The third review's 61 counterexamples (`THIRD_REVIEW_COUNTEREXAMPLES`; 16 of them reproduced
+first as false passes of the evaluator as it was) fail the same way: 90 identical samples at one
+timestamp in a 100 s run, duplicated, reversed, NaN, infinite, text or boolean timestamps, no
+sample at either end of the run or across the every-slot window, a swap counter going
+backwards; null, numeric, empty, partial, mistyped or negative OOM and restart counters; null,
+string, numeric and malformed phase entries beside the 17, two workloads at one moment; a
+release allowing four model loads tested with two, an api or worker whose settings differ from
+the file, a setting missing, out of bounds or mistyped, another image, the configuration
+changing during the run, the drills on another lease or configuration.
+`test_combined_maximum.py` checks the overlap measurement: concurrent requests that never held
+their slots together are not an overlap.
+
+`test_acceptance_contract.py` runs the collector itself into the evaluator: `run`, `drills`,
+`browser`, `record` and `evaluate`, end to end, against a stand-in production stack that only
+fakes the boundaries (a `docker` that answers from it; an admission store with leases, pauses,
+restarts and lost state; the API and worker holding, renewing and losing slots in real time and
+the API killed; the logs they write; the benchmark's own sampler on a fake /proc and cgroup
+tree; each container's settings from the real `get_settings()`). Workloads that only make load
+answer at once; the combined maximum's measurement and every drill run as on the instance. The
+complete collection passes A0-A9 (a real 11 s every-slot overlap with both model loads in it),
+holds the 17-phase manifest, the runtime settings and release identity, one ordered series
+covering the run and the overlap, and the exact schema; operator steps not recorded, the dead
+holder's lease unreadable, or the sampler dying mid-run each fail their criterion alone, and a
+worker on other settings or an unsupported model-load limit is refused before anything runs.
+
+### The local production smoke (before any instance)
+
+`infrastructure/aws/smoke/run_smoke.py` runs the exact release on the laptop: the four images
+built as CI builds them, the host bundle unpacked as the instance unpacks it,
+`compose.production.yml` with `APP_ENV=production`, the production database roles and Redis with
+a password, and an S3 emulator in place of AWS (project `ada-smoke`, its own networks, no
+Docker volume; the development stack and other projects untouched). It proves that the release
+works and is hardened as designed, not that 4 GiB is enough: the Docker Desktop VM is not the
+server.
+
+| Run | Settings | Result |
+|---|---|---|
+| smoke 5 | child limits off; calibration on | 44/44 checks: health and hardening, the API smokes and the browser smoke, the largest uploads, query and training, the calibration, backup, drill, upload to S3, a second upload replaced nothing (412), restore |
+| smoke 6 (final bundle) | `UPLOAD_MAX_MEMORY_MB=1024`, `QUERY_MAX_MEMORY_MB=512`; calibration skipped | 45/45 checks: the same, with the limits on, plus the combined maximum, 9/9 steps (the mixed-type spreadsheet upload took 203 s, the training 28 s, the job 31 s, both queries and four cold-model predictions under 1 s). That phase only checked that concurrent requests succeeded, not that their slots overlapped (corrected below) |
+| smoke 7 (after the infrastructure review) | as smoke 6; images by reference with digests, fixed bridge names, the stricter combined maximum | 43 of 48: the combined maximum **not achieved** (the per-user query limit, and continuity measured where it should sum: below), and the backup steps unreadable to the drill and the uploader (`backup.sh` still run as root) |
+| smoke 9 (the fixes) | as smoke 7; one account per query loop, the core-window measure; backups as production does them | **48/48**: the combined maximum achieved (the upload and the training held their slots together for 83.1 s, every slot at once for 66.9 s of it, two model loads overlapping in it); `prepare-backups` (70:70 0750, twice), `backup.sh` as postgres (files 70:70 0640), both drills, the upload as uid 10001, a second upload replacing nothing, `restore.sh` as postgres |
+
+Calibration (smoke 5, the mixed-type spreadsheet at the upload limit and the benchmark's largest
+query): upload limits 1024 and 768 MiB pass, 640 and 512 answer `422 DATASET_LIMIT_EXCEEDED`;
+query limits 512 and 384 MiB pass, 256 and 192 answer `422 QUERY_RESOURCE_LIMIT`. An earlier
+run found two wrong answers below the limits, both fixed before smoke 5: the spreadsheet
+reported as malformed (a `MemoryError` in the parser) and a 500 at 192 MiB (native code
+aborting the child). Every heavy answer was small: 2.7-14 KB for uploads, 5 KB for the query,
+23 KB for the training.
+
+The first runs found more, each fixed before the next: nginx's temporary folders not writable
+on a read-only root, the emulator out of writable volumes, and a fresh Redis pausing every
+admission kind for one lease (30 s), so the first requests after a deployment answered 503 (now
+`admission_status open`, run by `deploy.sh` and the smoke, waits out the pause before traffic).
+
+### The AWS preparation, its review, and what the tests show
+
+An independent review of the preparation above found the first deployment unable to start on
+an empty host, the IMDS guard behind Docker's own restarts, false passes in A0-A9, and more
+(docs/security.md, "Infrastructure review"). The fixes are tested where each can be, and the
+limit of each test is stated: a stand-in shows the scripts' logic, not AWS's or the kernel's.
+
+| What | How it is tested | Where |
+|---|---|---|
+| The first deployment on a host that starts empty | a fake host with nothing but the user data's marker: stateful stand-ins for iptables (the real guard script applies and checks its rules), Docker (which release each container runs; a VIOLATION when a container starts without the guard or `/run/ada`, or when two releases' API and worker run at once) and systemctl; the real `flock`, guard and `ada-install-bundle` | `tests/test_bootstrap.py` |
+| An unresolved first deployment | interrupted (killed mid-step), then: the same release resumes; another is refused and the journal kept; `recover` stops every container and only then allows the other release, and again changes nothing; a stop that fails, or leaves a container running, keeps the journal and blocks; a failed cleanup after a failed step too | `tests/test_bootstrap.py` |
+| The database as the init script leaves it | the stub answers the completion marker never, or with each of `check-setup.sql`'s own messages, or the check fails to run: refused, nothing dropped; the same file on a real cluster, set up right and then wrong 16 ways | `tests/test_bootstrap.py`, `scripts/verify_database_setup.py` |
+| The final PostgreSQL server, not the image's init server | the stub follows the image's start (the init server on its socket only with the marker already there, its shutdown, the final server late or never): nothing is checked or migrated before the final server, a final server that never comes is refused (bounded) and nothing dropped; `wait-final-server.sh` against stand-ins for `pg_isready` and `psql` in real time (through the init server and its shutdown, a late start, each timeout saying what it saw); and on the real image, its init server held open: the marker there before the final server, `check-setup.sql` refusing it, the wait timing out on it and returning only with the final server | `tests/test_bootstrap.py`, `tests/test_wait_final_server.py`, `scripts/verify_database_setup.py` |
+| Dry runs | `deploy.sh` (deploy, rollback, recover), `bootstrap.sh`, `stack.sh up` and `ada-install-bundle` with `--dry-run`: every Docker and iptables call is a read, and the state, journal, events, `/opt/ada/current`, units, rules and containers are as before; the bundle installation calls nothing and writes nothing | `tests/test_scripts.py` |
+| Switches that fail or are cut off | failure injection at every step (a call fails, an `up` starts one service and fails, the whole script is killed there): a partial start, a failed stop, a failed restart, interruptions while draining, starting, migrating, verifying and installing units, a cut after the commit, an interrupted switch followed by an unclean reboot; never a VIOLATION, the committed state always runs, an interrupted switch blocks everything until `recover` | `tests/test_switch.py` |
+| The order of things at boot | the start order the real unit files declare (ada-secrets, Docker with its drop-in, ada-stack); unclean and clean reboots on the fake host in that order; a guard that cannot be applied keeps Docker and the stack down; secrets that cannot be fetched keep them down until they come (a Docker restart with them passes; a host with nothing committed needs none); a missing rule restored and recorded; the IMDS probes failing a release whose metadata service leaks or is blocked, and BROKEN when a probe cannot run (no image, no network, the exec failing); the probe program against a server answering 401 reports a reach | `tests/test_boot_order.py` |
+| The user data, then the first deployment, on real paths | the rendered user data run by bash in a throwaway container (`/etc`, `/usr/local/sbin`, `/opt/ada`, `/run/ada`), then `ada-install-bundle` and `bootstrap.sh`, then an unclean reboot through the units in their declared order; only dnf, swap, the plugin's download, systemctl, Docker, AWS and iptables are stand-ins | `tests/fresh_host.py` (validate.sh) |
+| Backups under real users, modes and capabilities | each step its own container of the production postgres image, as the user and with the capabilities it has on the instance, on a folder of the Docker host's own file system; also the operator's private download | `tests/permissions_check.py` (validate.sh) |
+| Leftovers and the backup bucket's teardown | a scripted AWS CLI: expired or missing credentials, AccessDenied, throttling, a page cut off, a region that is not enabled, a repository that cannot be listed; never "nothing left" or "empty" on an error; the project's alarms left are billable; the policy check's objects go once unlocked, block while locked, and any other key stops it; read-only, never the governance bypass | `tests/test_leftovers.py`, `tests/test_empty_backup_bucket.py` |
+| A0-A9 | complete evidence passes; 80 omissions and corruptions and the reviews' 21 and 61 counterexamples each fail, on their criterion, for their reason | `tests/test_acceptance.py`, `tests/test_combined_maximum.py` |
+| The collector into the evaluator | the real `run`, `drills`, `browser`, `record` and `evaluate` against a stand-in stack: a complete collection passes; each incomplete one fails its criterion; a configuration that cannot be bound is refused before anything runs | `tests/test_acceptance_contract.py` |
+
+What these tests cannot show, and the pre-flight on the instance must: AWS's evaluation of the
+policies, the kernel's and Docker's handling of the guard's rules at a real boot, the probes'
+answers from the real metadata service, systemd's own ordering, and everything about 4 GiB.
+
+**The combined maximum on the production images** (the local smoke, Docker Desktop; it shows
+the harness, not the 4 GiB size). Smoke 7, the first run of the stricter phase, failed it, and
+its measurements showed why: the two query loops reached the per-user limit of 60 queries a
+minute after about 30 s (429), and back-to-back queries left a fraction of a second between one
+release and the next grant, so "every slot held without a break" never lasted more than 1.2 s
+although the upload and the training held their slots together for 46 s with both query slots
+busy most of it. The loops now run under one account each, paced under the limit, and the
+measure is the core window (the upload and the training together, without a break) and, within
+it, the time every slot was held at once, summed across those gaps. Smoke 7 also failed its
+backup steps: the smoke still ran `backup.sh` as root, and with the new `umask 027` its files
+were root's 0640, which the drill (postgres) and the uploader (uid 10001) could not read; before,
+they had been world-readable (umask 022). The smoke now keeps its backups on the Docker host's
+own file system and runs every step as production does, with its users.

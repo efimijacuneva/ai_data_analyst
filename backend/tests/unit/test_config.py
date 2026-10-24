@@ -16,6 +16,13 @@ REQUIRED: dict[str, object] = {
     "database_url": UNREACHABLE_DATABASE_URL,
     "jwt_secret": TEST_JWT_SECRET,
     "aws_s3_bucket": "some-bucket",
+    "admission_store": "memory",  # no broker here; production needs the Redis store
+}
+# What production needs besides: shared admission slots through the broker's Redis.
+PRODUCTION: dict[str, object] = {
+    "app_env": "production",
+    "admission_store": "redis",
+    "celery_broker_url": "redis://redis:6379/0",
 }
 
 
@@ -28,6 +35,7 @@ def required_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     monkeypatch.setenv("DATABASE_URL", UNREACHABLE_DATABASE_URL)
     monkeypatch.setenv("JWT_SECRET", TEST_JWT_SECRET)
     monkeypatch.setenv("AWS_S3_BUCKET", "some-bucket")
+    monkeypatch.setenv("ADMISSION_STORE", "memory")
     return monkeypatch
 
 
@@ -64,6 +72,18 @@ def test_database_url_must_use_psycopg_driver() -> None:
         _validate(database_url="sqlite:///app.db")
 
 
+def test_migrations_connect_as_the_schema_owner_when_configured() -> None:
+    owner = "postgresql+psycopg://ada_migrator:owner-secret@db:5432/ada"
+
+    assert _validate().migrations_database_url == UNREACHABLE_DATABASE_URL  # default: the app's
+    assert _validate(migration_database_url="").migration_database_url is None
+    settings = _validate(migration_database_url=owner)
+    assert settings.migrations_database_url == owner
+    assert "owner-secret" not in repr(settings)
+    with pytest.raises(ValidationError, match="postgresql\\+psycopg://"):
+        _validate(migration_database_url="postgresql://ada_migrator:x@db/ada")
+
+
 def test_database_url_is_hidden_from_repr() -> None:
     settings = _validate(database_url="postgresql+psycopg://user:s3cr3t-value@db:5432/app")
 
@@ -73,7 +93,7 @@ def test_database_url_is_hidden_from_repr() -> None:
 
 def test_wildcard_cors_is_rejected_in_production() -> None:
     with pytest.raises(ValidationError, match="Wildcard CORS"):
-        _validate(app_env="production", api_cors_origins=["*"])
+        _validate(**PRODUCTION, api_cors_origins=["*"])
 
 
 def test_wildcard_cors_is_allowed_locally() -> None:
@@ -128,7 +148,7 @@ def test_static_aws_keys_are_rejected_in_production() -> None:
         Settings.model_validate(
             {
                 **REQUIRED_S3,
-                "app_env": "production",
+                **PRODUCTION,
                 "aws_access_key_id": "AKIAEXAMPLE",
                 "aws_secret_access_key": "example-secret",
             }
@@ -138,6 +158,8 @@ def test_static_aws_keys_are_rejected_in_production() -> None:
 def test_production_without_static_keys_uses_the_role(required_env: pytest.MonkeyPatch) -> None:
     # An env file line like `AWS_ACCESS_KEY_ID=` means "unset", not an empty key.
     required_env.setenv("APP_ENV", "production")
+    required_env.setenv("ADMISSION_STORE", "redis")
+    required_env.setenv("CELERY_BROKER_URL", "redis://redis:6379/0")
     required_env.setenv("AWS_S3_BUCKET", "prod-bucket")
     required_env.setenv("AWS_ACCESS_KEY_ID", "")
     required_env.setenv("AWS_SECRET_ACCESS_KEY", "  ")
@@ -175,6 +197,8 @@ def test_ml_settings_defaults_and_bounds() -> None:
     )  # fmt: skip
     assert (settings.ml_train_timeout_seconds, settings.ml_random_seed) == (120, 42)
     assert settings.ml_isolation == "process"
+    assert settings.ml_model_cache_size == 8  # unchanged default; 0 switches the cache off
+    assert _validate(ml_model_cache_size=0).ml_model_cache_size == 0
     assert _validate(mlflow_tracking_uri="  ").mlflow_tracking_uri is None
     for field, value in (
         ("ml_max_candidates", 4),
@@ -182,6 +206,47 @@ def test_ml_settings_defaults_and_bounds() -> None:
         ("ml_train_timeout_seconds", 0),
         ("ml_isolation", "thread"),
         ("ml_random_seed", -1),
+        ("ml_model_cache_size", -1),
+        ("ml_model_cache_size", 65),
     ):
         with pytest.raises(ValidationError):
             _validate(**{field: value})
+
+
+def test_shared_admission_is_the_default_and_needs_the_brokers_redis() -> None:
+    without_store = {k: v for k, v in REQUIRED.items() if k != "admission_store"}
+
+    with pytest.raises(ValidationError, match="ADMISSION_STORE=redis needs a redis://"):
+        Settings.model_validate(without_store)
+    with pytest.raises(ValidationError, match="ADMISSION_STORE=redis needs a redis://"):
+        Settings.model_validate({**without_store, "celery_broker_url": "amqp://broker//"})
+    shared = Settings.model_validate({**without_store, "celery_broker_url": "rediss://r:6380/0"})
+    assert shared.admission_store == "redis"
+    assert shared.data_isolation == "process"
+
+
+@pytest.mark.parametrize(
+    ("unsafe", "message"),
+    [
+        ({"admission_enabled": False}, "ADMISSION_ENABLED=false is not allowed"),
+        ({"admission_store": "memory"}, "ADMISSION_STORE=memory is not allowed"),
+        ({"ml_isolation": "inline"}, "must be 'process' in production"),
+        ({"data_isolation": "inline"}, "must be 'process' in production"),
+    ],
+)
+def test_production_refuses_unbounded_or_unstoppable_heavy_work(
+    unsafe: dict[str, object], message: str
+) -> None:
+    assert _validate(**PRODUCTION).app_env == "production"
+    with pytest.raises(ValidationError, match=message):
+        _validate(**{**PRODUCTION, **unsafe})
+
+
+def test_development_and_tests_may_choose_the_alternatives_explicitly() -> None:
+    local = _validate(
+        app_env="local", admission_store="memory", ml_isolation="inline", data_isolation="inline"
+    )
+    assert (local.admission_store, local.ml_isolation, local.data_isolation) == (
+        "memory", "inline", "inline",
+    )  # fmt: skip
+    assert not _validate(app_env="test", admission_enabled=False).admission_enabled

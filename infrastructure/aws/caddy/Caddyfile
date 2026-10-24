@@ -1,0 +1,13 @@
+# The public TLS edge (compose profile "public"). NOT used by the private acceptance
+# environment, which has no inbound security-group rule and no public endpoint; starting it
+# needs its own approval, a DNS name (ADA_DOMAIN) and ports 80/443 opened in Terraform.
+# Pin the image digest in compose.production.yml before that.
+{
+	admin off
+}
+
+{$ADA_DOMAIN} {
+	encode gzip
+	header Strict-Transport-Security "max-age=31536000"
+	reverse_proxy frontend:8080
+}

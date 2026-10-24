@@ -1,0 +1,12 @@
+# Out-of-memory kills from the kernel log, as ada-event lines (bin/host-events.sh).
+[Unit]
+Description=ADA: kernel out-of-memory events
+After=systemd-journald.service
+
+[Service]
+ExecStart=/opt/ada/current/bin/host-events.sh kernel
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -5,7 +5,8 @@ extension access, a memory cap, a thread cap and no disk spilling; the dataset i
 exposed as one registered in-memory Arrow table (only the columns the plan needs);
 configuration is locked; the statement is re-parsed by DuckDB and must be exactly
 one SELECT; a watchdog interrupts it at the time limit; at most row_limit + 1 rows
-are fetched.
+are fetched. ``run_query`` (reading the columns, then executing: the steps that hold the
+data) is what the service runs in a separate, killable process (DATA_ISOLATION).
 """
 
 import logging
@@ -58,6 +59,18 @@ def sandbox_config(limits: ExecutionLimits) -> dict[str, Any]:
         "temp_directory": "",
         "preserve_insertion_order": True,
     }
+
+
+@dataclass(frozen=True)
+class QueryTask:
+    parquet_path: Path  # the version's Parquet copy, in the parent's temporary directory
+    query: CompiledQuery
+    limits: ExecutionLimits
+
+
+def run_query(task: QueryTask) -> RawResult:
+    table = load_table(task.parquet_path, task.query.source_columns)
+    return execute(task.query, table, task.limits)
 
 
 def load_table(parquet_path: Path, columns: tuple[str, ...]) -> Any:

@@ -1,0 +1,10 @@
+# Back up, verify and upload both databases (bin/ada-backup.sh).
+[Unit]
+Description=ADA: database backup off the server
+Requires=ada-stack.service
+After=ada-stack.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/ada/current/bin/ada-backup.sh
+TimeoutStartSec=1800
