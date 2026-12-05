@@ -242,9 +242,11 @@ same containers on every push and pull request: lint, types, the full suite on
 PostgreSQL and the S3 emulator, the migration check, the evaluation, the frontend checks,
 the image builds with a vulnerability gate, and the infrastructure checks
 (`infrastructure/aws/validate.sh`: Terraform, Trivy, ShellCheck, compose, the host scripts'
-tests, actionlint). It uses no secrets and deploys nothing. Deployment is a separate, manual
-workflow ([deploy.yml](.github/workflows/deploy.yml)) to a private acceptance environment that
-is implemented and validated locally but not provisioned ([docs/aws.md](docs/aws.md)).
+tests, actionlint). It uses no secrets and deploys nothing. Deployment to the private
+acceptance environment on AWS is the owner's, from the laptop with their own short-lived
+`aws login` session (`scripts/aws/release.ps1`, `deploy.ps1`; the account's Free plan refuses
+the OIDC provider a CI identity would need: ADR-037); it is implemented and validated locally
+([docs/aws.md](docs/aws.md), [docs/runbook.md](docs/runbook.md)).
 
 The suite is offline and deterministic: the LLM is a scripted fake, MLflow a temporary store or
 fake, Celery is replaced by the real job runner executing inline, Langfuse exports into memory.

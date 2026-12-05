@@ -25,7 +25,7 @@ consequences. **Accepted** means the decision is final unless new information ap
 | ECR | Private image registry, IAM-integrated, next to the compute | 015 |
 | AWS | Hosts the deployment; S3/IAM/CloudWatch are industry standard | 015 |
 | Terraform | Reproducible, reviewable infrastructure | 017 |
-| GitHub Actions | CI/CD next to the code, OIDC to AWS without stored keys | 016 |
+| GitHub Actions | CI next to the code; no CI identity in AWS: the owner releases and deploys from the laptop | 016, 037 |
 
 ---
 
@@ -303,10 +303,14 @@ ECS design, with far fewer moving parts and lower cost. The upgrade path to RDS,
 and ECS Fargate is documented. Requires the owner's approval before any resource is created.
 
 ## ADR-016: GitHub Actions with OIDC
-**Status:** Accepted · CI implemented; CD implemented (manual, approved: ADR-036), not yet run
+**Status:** Accepted · CI implemented; CD superseded by ADR-037 (no deployment workflow)
 
 CI on every push and PR (lint, types, tests, image build). CD only on `main` after CI passes,
 authenticating to AWS via OIDC. No AWS keys are stored in GitHub.
+
+*Amendment (2026-11-30):* the CD half is superseded by ADR-037. The account's Free plan refuses
+IAM OIDC providers, so no workflow can reach AWS without a stored key, which this record rules
+out; the owner releases and deploys from the laptop instead. CI is unchanged.
 
 *Implementation (CI):* `.github/workflows/ci.yml` runs the **same Compose containers and
 commands** as `make check` instead of GitHub service containers, so CI and a laptop cannot
@@ -921,7 +925,8 @@ the cost of a repair if a model exceeds one.
 Free-plan account whose credits must not drain, with as few parts as one person can review.
 
 *Decisions:*
-1. **One `c7i-flex.large` in eu-central-1** (both configurable; another instance type only from
+1. **One `c7i-flex.large` in one region**: eu-central-1 at first, the account's project region
+   eu-north-1 since ADR-037 (both configurable; another instance type only from
    an allowlist the owner edits), Amazon Linux 2023, one public subnet with no NAT gateway and no
    interface endpoints (billed by the hour); S3 through the free gateway endpoint.
 2. **No inbound rule, no key pair, no public endpoint**: SSM Session Manager for shells and port
@@ -1034,3 +1039,61 @@ run the deploy document. (c) **Switches are locked first, journalled, always dra
 back stops the partial new release before the old one starts), rollbacks never migrate, an
 interrupted switch blocks everything until `recover` (also at boot), and the state is committed
 last, in one rename.
+
+*Amendment (2026-11-30, ADR-037):* decision 3's workflow, and amendment (b)'s two jobs and two
+roles, are replaced by two scripts the owner runs from the laptop with their own short-lived
+session: `release.ps1` (the release job's steps, unchanged: build if new, push the missing tags,
+then scan and smoke exactly the digests) and `deploy.ps1` (the deploy document with the tag and
+the digests read from ECR). The owner's reading of the scan before deploying is the approval.
+The host side is unchanged.
+
+## ADR-037: Releases and deployments from the owner's laptop (AWS Free plan)
+**Status:** Accepted · implemented locally (scripts, operator container, tests), not yet run
+
+*Context:* the account is a Free plan project in the new AWS sign-in experience, in eu-north-1
+(Stockholm), with credits that expire. Its AWS-managed service control policy denies
+`iam:*Provider*` (and IAM groups, console passwords, account aliases), so the GitHub OIDC provider
+that ADR-016 and ADR-036 rely on cannot be created; AWS Support confirmed that only leaving the
+plan's restrictions behind (irreversible, and without its spending limits) would lift it. The
+CLI signs in with `aws login`: short-lived credentials (15 minutes, refreshed for up to 12 hours)
+for the project's role, `role/managed/AccountFullAccessRole`, which the AWS SDK for Go v2, and so
+Terraform's AWS provider, cannot read yet.
+
+*Decisions:*
+1. **No CI identity in AWS and no stored key.** The `shared` stack has no OIDC provider and no
+   GitHub roles; the deployment workflow is removed. CI (ADR-016) is unchanged.
+2. **The owner runs every AWS step from the laptop**, with their own `aws login` session:
+   `scripts/aws/release.ps1` (build if new, scan, push the missing tags, then pull, scan and smoke
+   exactly the digests), `scripts/aws/deploy.ps1` (the deploy document, then its outcome) and
+   `scripts/aws/host.ps1` (start, stop, port forward, shell). Reading the scan before deploying is
+   the approval the workflow's reviewer gave.
+3. **Terraform and the POSIX scripts run in one pinned operator container**
+   (`infrastructure/aws/ops.Dockerfile`: the AWS CLI 2.42.7 and Terraform 1.17.0, by digest;
+   `scripts/aws/ops.ps1` on Windows). The laptop's `~/.aws` is mounted, so the container uses the
+   same session; Terraform gets a `credential_process` profile that asks the AWS CLI for the
+   session's current credentials whenever they run out, so a long apply never outlives them.
+   Terraform's working data stays in a Docker volume, the state of `bootstrap` and the plans in
+   the root's folder.
+4. **The region is the project's, eu-north-1**, zone eu-north-1a (`c7i-flex.large` is offered
+   and free-plan eligible there).
+5. **The restore operator and the administrators are the sign-in's role**
+   (`restore_operator_identity = "sign_in_role"`): the trust names the role, its path included,
+   as `aws:PrincipalArn` sees it, like Identity Center's permission-set role; MFA is the
+   sign-in's.
+6. **The language model is a deployment setting, off by default**: `scripts/aws/set-llm.sh`
+   stores the provider, model, URL and key in Parameter Store (Groq's `openai/gpt-oss-120b` by
+   default, ADR-033); the host writes the key into a file only the worker reads. The smoke and
+   the acceptance run keep the offline demo model.
+
+*Alternatives:* activating the account's advanced features (lifts the deny, but irreversibly
+and without the plan's spending limits); an IAM user's access keys in GitHub secrets (a
+long-lived key, ruled out by ADR-016); running Terraform natively (an install on the laptop,
+D5, and the same `aws login` limitation); a workflow that only builds (the release must be the
+images that were scanned and smoked, by digest, so the push belongs with them).
+
+*Consequences:* a release needs the owner's laptop, Docker Desktop and a session (up to 12
+hours: `aws login` again); nothing deploys while the owner is away, which suits an
+acceptance environment. The release, deployment and host logic are the same as ADR-036's.
+Whether the container can use the laptop's session (`ops.ps1 check`) and Terraform's
+`credential_process` are shown only with a real session; `ops.ps1 login` signs in inside the
+container if the first cannot.

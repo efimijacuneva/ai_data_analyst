@@ -18,9 +18,9 @@ Legend: ✅ implemented and verified · 🟡 in progress · ⬜ not started · �
 | Background jobs (Redis + Celery) | ✅ | 1413 tests in the suite (unit 1106, API 206, integration 101), 99% branch coverage; ruff + mypy strict clean | Durable `jobs` table (migration 0005) with an explicit state machine, Redis broker, Celery worker (threads pool), job-id-only payloads, single-claim idempotency, bounded retries, cooperative cancellation, soft/hard limits, PostgreSQL-backed reconciliation, owner-scoped `/jobs` API replacing the synchronous workflow endpoint. See [jobs.md](jobs.md) |
 | Frontend | ✅ | 60 unit tests (Vitest, in the image build with lint, typecheck and format check); browser smoke test passed against the running stack | React + TypeScript + Vite, served by nginx with a strict CSP and a same-origin `/api` proxy; authentication, datasets and upload with progress, questions as jobs with polling and cancellation, results with charts from backend specs, a Markdown report download, history, models and predictions (ADR-029). See [frontend/README.md](../frontend/README.md) |
 | Hardening and evaluation | ✅ | 1553 backend tests (unit 1225, API 227, integration 101), 99% branch coverage; ruff + mypy strict clean; frontend 65 tests; evaluation 33/33 | Full security review; login throttle; per-user request budgets and quotas; per-user daily LLM call limit (real providers only); no-store headers; bounded offsets; evaluation framework with deterministic three-layer scoring ([security.md](security.md#6-rate-limits-and-quotas), [testing.md](testing.md#5-llm--agent-evaluation-framework), ADR-030, ADR-031) |
-| AWS deployment | 🟡 | locally only: `infrastructure/aws/validate.sh` (compose config, ShellCheck, a fake host that starts empty with failure injection, the user data and the first deployment run for real in a throwaway container, backup permissions under real Linux users and capabilities, the leftovers and teardown tools against a scripted AWS CLI); the local production smoke on the release images | Private acceptance environment on one EC2 instance: a host-level IMDS guard applied before Docker starts, an explicit first deployment (`bootstrap.sh`), locked, journalled and drained switches with recovery, releases by image digest, backups to S3 with prepared file ownership, cost safeguards, runbook and teardown tools ([aws.md](aws.md), [runbook.md](runbook.md), ADR-034 to ADR-036). Nothing provisioned: G1 and G2 need the owner's approval |
-| CI/CD | 🟡 | CI: each job's commands run locally (backend gate, evaluation, frontend check, image builds, infrastructure checks); actionlint clean; first run on GitHub follows the owner's push. CD: actionlint clean, its steps run locally (build, scan, smoke by digest); never run against AWS | CI (`ci.yml`, ADR-016) with a CRITICAL vulnerability gate and an infrastructure job; CD (`deploy.yml`, ADR-036): a release job without a reviewer (build if new, push missing tags, scan and smoke the digests, findings in its summary) and a deploy job after the owner's approval; rollback, recover and status from the host alone |
-| Terraform | 🟡 | `fmt -check`, `init -backend=false` and `validate` of every root (Terraform 1.17.0, AWS provider 6.70.0), Trivy config clean with listed accepted findings; no plan against AWS | `bootstrap` (state bucket), `shared` (ECR, OIDC deploy role, budget, Session Manager), `environments/acceptance` (VPC, instance, IAM, buckets, SSM, logs, alarms, idle stop); ADR-017 |
+| AWS deployment | 🟡 | locally only: `infrastructure/aws/validate.sh` (compose config, ShellCheck, a fake host that starts empty with failure injection, the user data and the first deployment run for real in a throwaway container, backup permissions under real Linux users and capabilities, the leftovers and teardown tools against a scripted AWS CLI); the local production smoke on the release images | Private acceptance environment on one EC2 instance: a host-level IMDS guard applied before Docker starts, an explicit first deployment (`bootstrap.sh`), locked, journalled and drained switches with recovery, releases by image digest, backups to S3 with prepared file ownership, cost safeguards, runbook and teardown tools ([aws.md](aws.md), [runbook.md](runbook.md), ADR-034 to ADR-037), the language model from Parameter Store (Groq by default, off unless set). Nothing provisioned: G1 and G2 need the owner's approval |
+| CI/CD | 🟡 | CI: each job's commands run locally (backend gate, evaluation, frontend check, image builds, infrastructure checks); actionlint clean; first run on GitHub follows the owner's push. Release and deployment: the scripts parse, the operator container builds and validates every Terraform root; never run against AWS | CI (`ci.yml`, ADR-016) with a CRITICAL vulnerability gate and an infrastructure job; no CI identity in AWS (the Free plan refuses OIDC providers, ADR-037): the owner's `release.ps1` (build if new, push missing tags, scan and smoke the digests) and `deploy.ps1` (the deploy document), Terraform and the scripts in a pinned operator container with the owner's `aws login` session; rollback, recover and status from the host alone |
+| Terraform | 🟡 | `fmt -check`, `init -backend=false` and `validate` of every root (Terraform 1.17.0, AWS provider 6.70.0), Trivy config clean with listed accepted findings; no plan against AWS | `bootstrap` (state bucket), `shared` (ECR, budget, Session Manager), `environments/acceptance` (VPC, instance, IAM, buckets, SSM, logs, alarms, idle stop) in eu-north-1; ADR-017, ADR-037 |
 | End-to-end acceptance | ⬜ | the A0-A9 evaluation tested on complete and on omitted or corrupted evidence (each case fails for its reason); the combined maximum's overlap measurement tested | `scripts/acceptance.py` ready; the run needs the provisioned instance ([testing.md](testing.md#the-a0-a9-harness)) |
 
 ## Acceptance checklist
@@ -782,7 +782,8 @@ real model was called.** No API contract changed.
 - **CI/CD:**
   - a CRITICAL vulnerability gate on the images, and an infrastructure job;
   - a manual, approved deployment workflow (OIDC, ECR, an SSM document) that smokes the exact
-    images before pushing them.
+    images before pushing them; replaced on 2026-11-30 by the owner's own release and deploy
+    scripts (ADR-037: the account's Free plan refuses OIDC providers).
 - **Acceptance:** `scripts/acceptance.py` evaluates A0-A9 from a run's own files, with the
   thresholds fixed in the script; the benchmark gained the combined maximum
   ([testing.md](testing.md#the-a0-a9-harness)).
@@ -953,3 +954,48 @@ round"), [testing.md](testing.md#the-a0-a9-harness), [database.md](database.md).
 **Not yet shown** (needs the instance, after G1 and G2): everything AWS evaluates; the guard and
 the secrets gate at a real boot; the collector on the instance (journalctl, the awslogs driver's
 local logs, the real Redis and containers); the deploy workflow on GitHub; the 4 GiB size (A0-A9).
+
+### AWS Free plan: releases from the owner's laptop, eu-north-1 (2026-11-30)
+
+The account is a Free plan project in the new AWS sign-in experience, in eu-north-1 (Stockholm).
+Its AWS-managed service control policy refuses IAM OIDC providers, so the GitHub deployment
+workflow could never reach AWS (confirmed by AWS Support; ADR-037). **No AWS call, no
+provisioning, no Terraform plan or apply.** No API contract, no switch logic on the host and no
+acceptance threshold changed. Details: [decisions.md](decisions.md) (ADR-037),
+[runbook.md](runbook.md), [aws.md](aws.md).
+
+- **No CI identity in AWS:** the OIDC provider, the release and deploy roles and
+  `github_repository` are gone from `shared`; `.github/workflows/deploy.yml` is removed; CI is
+  unchanged.
+- **The owner's tools (Windows, PowerShell):** `scripts/aws/ops.ps1` runs Terraform and the
+  `*.sh` scripts in a pinned operator container (`infrastructure/aws/ops.Dockerfile`: AWS CLI
+  2.42.7, Terraform 1.17.0) with the laptop's `aws login` session; Terraform gets it through a
+  `credential_process` profile, since the AWS SDK for Go v2 cannot read such a session, and keeps
+  its working data in a Docker volume. `release.ps1` (the former release job's steps),
+  `deploy.ps1` (the deploy document, by digest, and its outcome), `host.ps1` (status, start,
+  stop, port forward, shell).
+- **Region:** eu-north-1 and eu-north-1a by default (`c7i-flex.large` is offered there and
+  free-plan eligible).
+- **Identities (D16):** `restore_operator_identity = "sign_in_role"`: the restore role trusts the
+  sign-in's project role (`role/managed/AccountFullAccessRole`, its path included).
+- **The language model on AWS:** optional settings and key in Parameter Store
+  (`scripts/aws/set-llm.sh`, Groq's `openai/gpt-oss-120b` by default; the key read at a prompt
+  that does not echo it); `fetch-secrets.sh` takes all of them or none, writes the settings into
+  `config.env` and the key into `llm.env`, which only the worker reads; the secrets gate needs
+  `llm.env` too. The smoke and the acceptance run keep the offline demo model.
+
+**Verified:**
+- `infrastructure/aws/validate.sh`: Terraform fmt and validate of three roots, Trivy, compose
+  config, 412 infrastructure tests (22 new: the model's parameters in `fetch-secrets.sh`,
+  `set-llm.sh` against a recording AWS CLI), the fresh-host run, 14 permission checks,
+  actionlint; ShellCheck found one warning in the new entrypoint, fixed and checked again clean;
+- the operator container builds; `ops.ps1` validates all three Terraform roots in it; its
+  `credential_process` profile fails locally with "reauthenticate with 'aws login'" when no
+  session exists (a stand-in configuration, no AWS call);
+- the PowerShell scripts parse in Windows PowerShell 5.1; the deploy parameters serialise as the
+  document expects.
+
+**Not yet shown** (needs the owner's session and the account): the container using the laptop's
+`aws login` session (`ops.ps1 check`; `ops.ps1 login` signs in inside it otherwise), the
+`credential_process` refresh during a long apply, `release.ps1` and `deploy.ps1` against ECR and
+SSM, the model called from the instance; and everything listed before.

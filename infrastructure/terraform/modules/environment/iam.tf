@@ -130,7 +130,9 @@ resource "aws_iam_instance_profile" "instance" {
 # with it (aws:MultiFactorAuthPresent is true in that request). IAM Identity Center enforces MFA
 # at its own sign-in, and its role sessions never carry that key: the trust then names the
 # permission set's role (aws-reserved/sso.amazonaws.com/...) instead, and the MFA requirement
-# is Identity Center's (checked in its settings before G1).
+# is Identity Center's (checked in its settings before G1). The new AWS sign-in (`aws login`,
+# Free plan projects) works the same way: its sessions are of the project's role
+# (role/managed/AccountFullAccessRole), which the trust names, and MFA is the sign-in's.
 
 data "aws_iam_policy_document" "restore_trust" {
   statement {
@@ -148,7 +150,7 @@ data "aws_iam_policy_document" "restore_trust" {
       }
     }
     dynamic "condition" {
-      for_each = var.restore_operator_identity == "identity_center" ? [1] : []
+      for_each = var.restore_operator_identity == "iam_user_with_mfa" ? [] : [1]
       content {
         test     = "ArnLike"
         variable = "aws:PrincipalArn"

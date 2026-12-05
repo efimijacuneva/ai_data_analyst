@@ -69,7 +69,7 @@ shellcheck_all() {
 
 compose_config() {
   mkdir -p "$work/run"
-  for file in config.env app.env migrate.env postgres.env mlflow.env redis.conf; do : > "$work/run/$file"; done
+  for file in config.env app.env migrate.env postgres.env mlflow.env llm.env redis.conf; do : > "$work/run/$file"; done
   tag="sha-0000000000000000000000000000000000000000"
   digest="sha256:0000000000000000000000000000000000000000000000000000000000000000"
   registry="123456789012.dkr.ecr.eu-central-1.amazonaws.com"

@@ -4,7 +4,7 @@
 # "Teardown"). The owner's, with administrator credentials (the bucket policy lets only the
 # administrators delete):
 #
-#   sh scripts/aws/empty-backup-bucket.sh --bucket ada-acceptance-backups-<account> --region eu-central-1
+#   sh scripts/aws/empty-backup-bucket.sh --bucket ada-acceptance-backups-<account> --region eu-north-1
 #   sh scripts/aws/empty-backup-bucket.sh --bucket ... --region ... --delete
 #
 # Without --delete it only lists. Every version and delete marker is listed (the AWS CLI v2

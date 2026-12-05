@@ -1,6 +1,6 @@
 # The private acceptance environment (docs/aws.md, docs/runbook.md): one c7i-flex.large in
-# eu-central-1, no inbound rule, SSM-only access. Plan and apply are run by the owner, by hand,
-# after G1 and G2 (D4); never by CI.
+# the account's region (eu-north-1), no inbound rule, SSM-only access. Plan and apply are run by
+# the owner, by hand, after G1 and G2 (D4); never by CI.
 
 terraform {
   required_version = ">= 1.10"

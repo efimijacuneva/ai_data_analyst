@@ -4,7 +4,7 @@
 # Read-only: describe, list and get calls only. Run by the owner, with their credentials, after
 # `terraform destroy`, and whenever in doubt:
 #
-#   sh scripts/aws/leftovers.sh --region eu-central-1
+#   sh scripts/aws/leftovers.sh --region eu-north-1
 #
 # Every check must answer. A call that fails (expired or missing credentials, AccessDenied, a
 # region that is not enabled, throttling, a listing cut off part-way: the AWS CLI v2 reads

@@ -141,6 +141,7 @@ class Stack:
             "mlflow.env": f"MLFLOW_BACKEND_STORE_URI=postgresql://ada_mlflow:{value['mlflow']}"
                           f"@postgres:5432/mlflow\n",
             "redis.conf": f"requirepass {value['redis']}\n",
+            "llm.env": "# no language-model key: the settings file's offline demo model\n",
             "s3.env": f"AWS_ACCESS_KEY_ID={value['s3_key']}\nAWS_SECRET_ACCESS_KEY={value['s3_secret']}\n",
             "aws/credentials": f"[default]\naws_access_key_id = {value['s3_key']}\n"
                                f"aws_secret_access_key = {value['s3_secret']}\n",

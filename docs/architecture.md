@@ -321,21 +321,20 @@ flowchart LR
         img["images job<br/>backend runtime, MLflow"]
     end
 
-    ci -- "all green, main branch only (planned)" --> cd
+    ci -- "green, then by hand" --> cd
 
-    subgraph cd["CD workflow (planned)"]
+    subgraph cd["Release and deployment: the owner's laptop, aws login session (ADR-037)"]
         direction TB
-        tf[terraform fmt + validate] --> oidc["Assume AWS role via GitHub OIDC<br/>no stored AWS keys"]
-        oidc --> push["Build and push images to ECR<br/>tags: git SHA + semver"]
-        push --> deploy["Deploy: update EC2 via SSM<br/>pull the tagged images, restart"]
-        deploy --> smoke["Smoke test /health and /ready"]
+        push["release.ps1: build if new, scan, push to ECR<br/>tag sha-commit, immutable"] --> smoke["pull by digest, scan again,<br/>smoke the production stack"]
+        smoke --> deploy["deploy.ps1: SSM document on the instance<br/>install by digest, drained switch, verify"]
     end
 ```
 
 CI uses no secrets: the stack gets throwaway credentials per run, the LLM is the offline fake
-provider, permissions are read-only, and nothing is deployed. Once CD exists, deployment will
-run only after CI succeeds on `main`, with images tagged by the immutable git SHA so every
-deploy traces back to an exact commit and can be rolled back.
+provider, permissions are read-only, and nothing is deployed. No CI job holds AWS access (the
+account's Free plan refuses the OIDC provider that would need, and a stored key is ruled out):
+the owner releases and deploys from the laptop, with images tagged by the immutable git SHA so
+every deploy traces back to an exact commit and can be rolled back.
 
 ## 7. Related documents
 

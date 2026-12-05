@@ -2,7 +2,7 @@
 # Create the environment's secrets in SSM Parameter Store (docs/runbook.md, G2). Run once by the
 # owner, with their own MFA credentials, after Terraform has created the environment:
 #
-#   sh scripts/aws/init-secrets.sh --environment acceptance --region eu-central-1 [--dry-run]
+#   sh scripts/aws/init-secrets.sh --environment acceptance --region eu-north-1 [--dry-run]
 #
 # Each secret is random (openssl, 32 bytes as hexadecimal: no quoting needed anywhere), stored as
 # a SecureString with the AWS-managed aws/ssm key, and never replaced: a parameter that exists

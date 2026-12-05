@@ -35,7 +35,7 @@
 | 21 | **LLM output controlling security decisions** | ✅ User, owner, dataset and version ids, storage keys, connections, keys and authorization come from trusted application state only; the model receives no identifiers and none of its output structures can carry one (tested over the model tree). Architecture tests confine provider SDKs to their modules and forbid data, storage, process and filesystem imports in LLM-facing code | implemented |
 | 15 | CORS abuse | Explicit origin allowlist from config. No `*` together with credentials | implemented |
 | 16 | Information disclosure in errors | Central exception handlers return `{error: {code, message}}`. Stack traces only in logs. Swagger UI, ReDoc and `/openapi.json` are off with `APP_ENV=production` unless `API_DOCS_ENABLED=true` | implemented |
-| 17 | Over-privileged cloud access | IAM roles scoped to a single bucket, repositories and parameters. OIDC for CI. No long-lived keys | planned (cloud deployment) |
+| 17 | Over-privileged cloud access | IAM roles scoped to a single bucket, repositories and parameters. No CI identity in AWS: the owner's short-lived `aws login` session (ADR-037). No long-lived keys | planned (cloud deployment) |
 | 18 | Public data exposure | Locally: the emulator requires signed requests (credentials are mandatory in Compose; anonymous access is tested to return 403). API responses never include object keys. AWS: S3 Block Public Access, SSE, IAM role scoped to the bucket, short-lived presigned URLs | local: implemented; AWS: planned |
 | 19 | Vulnerable dependencies / images | Pinned lockfile, slim base images, non-root containers, ECR scan on push, dependency audit in CI | lockfile, slim non-root images: implemented; CI/ECR scans: planned |
 | 20 | Model deserialization | ✅ *ML engine:* models are loaded only from our own MLflow store (never uploaded), in **skops** format (no pickle anywhere in the application, enforced by an architecture test), after checking the file's SHA-256 against the owner-scoped `ml_models` row, with an explicit allowlist of trusted types; a crafted artifact referencing `os.system` is refused even with a matching hash (tested) | implemented |
@@ -66,7 +66,9 @@
   reference to the **worker only** (with the Langfuse keys), the one process that calls the
   model and traces workflows; the API, `migrate` and `storage-init` never receive it. Settings
   validation does not require the key, the provider factory does, at worker startup.
-  `.env.example` leaves it empty.
+  `.env.example` leaves it empty. On the AWS host the same holds: the key is a SecureString
+  parameter (`scripts/aws/set-llm.sh`, typed at a prompt that does not echo it), and
+  `fetch-secrets.sh` writes it into `/run/ada/llm.env`, which only the worker's `env_file` lists.
 - MLflow: the API and the worker need only `MLFLOW_TRACKING_URI`; the S3 emulator keys are given
   to the MLflow server only, and its database password is passed as an environment variable
   (never on the command line). Nothing sent to MLflow contains keys, passwords, tokens,

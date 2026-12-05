@@ -10,14 +10,20 @@
 #   secret/postgres_password secret/migrator_password secret/app_password
 #   secret/mlflow_password secret/jwt_secret secret/redis_password     (SecureString, aws/ssm)
 #   config/app_bucket config/backup_bucket config/log_group config/registry   (String, Terraform)
+# and, optionally, the language model (scripts/aws/set-llm.sh; none of them: the settings
+# file's provider, the offline demo model):
+#   config/llm_provider config/llm_model [config/llm_base_url]   (String)
+#   secret/llm_api_key                                              (SecureString, aws/ssm)
 # Secret values are created by scripts/aws/init-secrets.sh (hexadecimal, so they need no
 # quoting in a URL or a file), never by Terraform. No value is ever printed or logged, and
 # these files are in tmpfs (/run). They do not stay off the disk altogether: Docker copies
 # a container's environment (the env_file values) into its configuration under
 # /var/lib/docker/containers (root only, on the encrypted root volume), and PostgreSQL keeps
 # the roles' password hashes in its data volume (docs/security.md, "Secrets on the host").
-# Files: config.env, app.env, migrate.env, postgres.env, mlflow.env (root only) and redis.conf
-# (readable by the redis container).
+# Files: config.env, app.env, migrate.env, postgres.env, mlflow.env, llm.env (root only) and
+# redis.conf (readable by the redis container). The model's settings go into config.env (the
+# API needs the provider for the daily limit); its key into llm.env, which only the worker
+# reads (the one process that calls the model).
 set -eu
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
@@ -54,6 +60,25 @@ done
 for name in config/app_bucket config/backup_bucket config/log_group config/registry; do
   printf '%s' "$(value "$name")" | grep -Eq '^[A-Za-z0-9./:_-]+$' || missing="$missing $name"
 done
+# The language model: all of its parameters, or none.
+llm_provider="$(value config/llm_provider)"
+llm_model="$(value config/llm_model)"
+llm_base_url="$(value config/llm_base_url)"
+if [ -n "$llm_provider" ]; then
+  case "$llm_provider" in
+    anthropic | openai_compatible) ;;
+    *) missing="$missing config/llm_provider" ;;
+  esac
+  printf '%s' "$llm_model" | grep -Eq '^[A-Za-z0-9._:/-]{1,200}$' || missing="$missing config/llm_model"
+  if [ "$llm_provider" = openai_compatible ] || [ -n "$llm_base_url" ]; then
+    printf '%s' "$llm_base_url" | grep -Eq '^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$' \
+      || missing="$missing config/llm_base_url"
+  fi
+  printf '%s' "$(value secret/llm_api_key)" | grep -Eq '^[A-Za-z0-9_-]{16,512}$' \
+    || missing="$missing secret/llm_api_key"
+elif [ -n "$llm_model$llm_base_url$(value secret/llm_api_key)" ]; then
+  missing="$missing config/llm_provider"
+fi
 [ -z "$missing" ] || die "missing or malformed parameters (names only):$missing"
 
 write() {  # file, mode, group: content from stdin, replaced atomically
@@ -62,7 +87,8 @@ write() {  # file, mode, group: content from stdin, replaced atomically
   mv "$ADA_RUN/$1.tmp" "$ADA_RUN/$1"
 }
 
-write config.env 0400 0 <<EOF
+{
+  cat <<EOF
 ADA_ENVIRONMENT=$ADA_ENVIRONMENT
 ADA_AWS_REGION=$AWS_REGION
 AWS_REGION=$AWS_REGION
@@ -73,6 +99,20 @@ ADA_BACKUP_BUCKET=$(value config/backup_bucket)
 ADA_LOG_GROUP=$(value config/log_group)
 ADA_REGISTRY=$(value config/registry)
 EOF
+  if [ -n "$llm_provider" ]; then
+    printf 'LLM_PROVIDER=%s\nLLM_MODEL=%s\n' "$llm_provider" "$llm_model"
+    [ -z "$llm_base_url" ] || printf 'LLM_BASE_URL=%s\n' "$llm_base_url"
+  fi
+} | write config.env 0400 0
+if [ -n "$llm_provider" ]; then
+  write llm.env 0400 0 <<EOF
+LLM_API_KEY=$(value secret/llm_api_key)
+EOF
+else
+  write llm.env 0400 0 <<EOF
+# No language-model key: the settings file's provider applies (scripts/aws/set-llm.sh).
+EOF
+fi
 write app.env 0400 0 <<EOF
 DATABASE_URL=postgresql+psycopg://ada_app:$(value secret/app_password)@postgres:5432/ada
 JWT_SECRET=$(value secret/jwt_secret)

@@ -2,8 +2,8 @@
 # The private acceptance environment's only way in (docs/runbook.md): SSM Session Manager.
 # Needs the AWS CLI and the Session Manager plugin on the laptop (G2 prerequisite).
 #
-#   sh scripts/aws/session.sh shell   --instance i-... --region eu-central-1
-#   sh scripts/aws/session.sh forward --instance i-... --region eu-central-1   # localhost:8080
+#   sh scripts/aws/session.sh shell   --instance i-... --region eu-north-1
+#   sh scripts/aws/session.sh forward --instance i-... --region eu-north-1   # localhost:8080
 #
 # Shell sessions are logged to CloudWatch (/ada/ssm-sessions); port forwarding is not: only its
 # start and end appear in CloudTrail, never the traffic.

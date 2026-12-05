@@ -342,6 +342,80 @@ def test_a_missing_or_malformed_secret_writes_nothing(host: Host) -> None:
     assert not (host.run_dir / "app.env").exists()
 
 
+# The language model, from Parameter Store (scripts/aws/set-llm.sh): all of it, or none of it.
+GROQ = {"config/llm_provider": "openai_compatible", "config/llm_model": "openai/gpt-oss-120b",
+        "config/llm_base_url": "https://api.groq.com/openai/v1", "secret/llm_api_key": "gsk_" + "k" * 52}  # fmt: skip
+
+
+def _params(host: Host, values: dict[str, str]) -> None:
+    host.params.write_text("".join(f"/ada/acceptance/{k}\t{v}\n" for k, v in values.items()))
+
+
+def test_without_model_parameters_the_settings_file_decides(host: Host) -> None:
+    result = host.run("fetch-secrets.sh")
+
+    assert result.returncode == 0, result.stderr
+    assert "LLM_" not in (host.run_dir / "config.env").read_text()
+    llm = (host.run_dir / "llm.env").read_text()
+    assert llm.startswith("#") and "LLM_API_KEY" not in llm  # not empty: the secrets gate needs every file
+    assert stat.S_IMODE((host.run_dir / "llm.env").stat().st_mode) == 0o400
+
+
+def test_the_model_settings_reach_config_and_the_key_only_llm_env(host: Host) -> None:
+    _params(host, {**PARAMS, **GROQ})
+
+    result = host.run("fetch-secrets.sh")
+
+    assert result.returncode == 0, result.stderr
+    config = (host.run_dir / "config.env").read_text()
+    assert "LLM_PROVIDER=openai_compatible\nLLM_MODEL=openai/gpt-oss-120b\n" in config
+    assert "LLM_BASE_URL=https://api.groq.com/openai/v1\n" in config
+    key = GROQ["secret/llm_api_key"]
+    assert (host.run_dir / "llm.env").read_text() == f"LLM_API_KEY={key}\n"
+    assert stat.S_IMODE((host.run_dir / "llm.env").stat().st_mode) == 0o400
+    for name in ("config.env", "app.env", "migrate.env", "postgres.env", "mlflow.env", "redis.conf"):
+        assert key not in (host.run_dir / name).read_text(), name
+    assert key not in result.stdout + result.stderr
+
+
+def test_anthropic_needs_no_base_url(host: Host) -> None:
+    _params(host, {**PARAMS, "config/llm_provider": "anthropic", "config/llm_model": "claude-opus-5-5",
+                   "secret/llm_api_key": "sk-ant-api03-" + "x" * 40})  # fmt: skip
+
+    result = host.run("fetch-secrets.sh")
+
+    assert result.returncode == 0, result.stderr
+    config = (host.run_dir / "config.env").read_text()
+    assert "LLM_PROVIDER=anthropic\nLLM_MODEL=claude-opus-5-5\n" in config and "LLM_BASE_URL" not in config
+
+
+@pytest.mark.parametrize(
+    ("change", "named"),
+    [
+        ({"secret/llm_api_key": None}, "secret/llm_api_key"),  # a provider without its key
+        ({"config/llm_provider": None}, "config/llm_provider"),  # a key without a provider
+        ({"config/llm_provider": "fake"}, "config/llm_provider"),  # off is no parameters at all
+        ({"config/llm_base_url": "http://api.groq.com/openai/v1"}, "config/llm_base_url"),  # HTTPS only
+        ({"config/llm_base_url": None}, "config/llm_base_url"),
+        ({"config/llm_model": "gpt oss; rm -rf /"}, "config/llm_model"),
+        ({"secret/llm_api_key": "gsk_short"}, "secret/llm_api_key"),
+        ({"secret/llm_api_key": "gsk_" + "k" * 40 + "\"$(reboot)"}, "secret/llm_api_key"),
+    ],
+)
+def test_incomplete_or_malformed_model_parameters_write_nothing(
+    host: Host, change: dict[str, str | None], named: str
+) -> None:
+    values = {**PARAMS, **GROQ, **change}
+    _params(host, {k: v for k, v in values.items() if v is not None})
+
+    result = host.run("fetch-secrets.sh")
+
+    assert result.returncode == 1
+    assert named in result.stderr
+    assert GROQ["secret/llm_api_key"] not in result.stdout + result.stderr
+    assert not (host.run_dir / "config.env").exists() and not (host.run_dir / "llm.env").exists()
+
+
 # --- install-host.sh -----------------------------------------------------------------------------
 
 

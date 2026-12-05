@@ -11,11 +11,11 @@
 
 ```mermaid
 flowchart TB
-    op([Operator laptop]) -->|SSM Session Manager: shell, or port forward to 127.0.0.1:8080| ssm
-    rel[GitHub Actions: release job<br/>no reviewer] -->|OIDC: release role| ecr
-    dep[GitHub Actions: deploy job<br/>owner approves] -->|OIDC: deploy role<br/>ssm:SendCommand ada-acceptance-deploy| ssm
+    op([Operator laptop<br/>the owner's aws login session]) -->|SSM Session Manager: shell, or port forward to 127.0.0.1:8080| ssm
+    op -->|release.ps1: build, scan, push; read the digests| ecr
+    op -->|deploy.ps1: ssm:SendCommand ada-acceptance-deploy| ssm
 
-    subgraph aws["AWS eu-central-1 (configurable), one AZ"]
+    subgraph aws["AWS eu-north-1 (configurable), one AZ"]
         subgraph vpc["VPC 10.42.0.0/24: one public subnet, no NAT"]
             subgraph ec2["EC2 c7i-flex.large, AL2023 x86_64, gp3 30 GiB encrypted<br/>security group: no inbound; outbound 443 only; IMDSv2"]
                 fe[frontend nginx<br/>127.0.0.1:8080]
@@ -62,8 +62,7 @@ trials that start billing). Trivy's findings about them are accepted one by one 
 ```
 infrastructure/terraform/
   bootstrap/                the state bucket (local state, once)
-  shared/                   GitHub OIDC provider, release and deploy roles, ECR, the budget,
-                            session logging
+  shared/                   ECR, the budget, session logging (no CI identity: ADR-037)
   modules/private_bucket/   private, versioned, TLS-only bucket (+ optional Object Lock)
   modules/environment/      network, security group, IAM, instance + user data, buckets and
                             their policies, SSM documents and parameters, logs, alarms, SNS
@@ -77,11 +76,15 @@ infrastructure/aws/
                             stack (POSIX sh; lib.sh holds the lock, the state and the journal)
   systemd/                  a release's units; cloudwatch-agent.json; caddy/Caddyfile (public)
   host-bundle.Dockerfile    the host bundle image (an immutable, scanned release artifact)
+  ops.Dockerfile            the owner's operator container: the AWS CLI and Terraform, pinned
   smoke/                    the local smoke of the production stack (run_smoke.py)
   tests/                    the fake-host tests, the fresh-host run, the permission checks;
                             validate.sh runs every check
-scripts/acceptance.py       the A0-A9 harness (docs/testing.md); scripts/aws/ operator tools
-.github/workflows/          ci.yml (+ infrastructure, image scans); deploy.yml (manual)
+scripts/acceptance.py       the A0-A9 harness (docs/testing.md)
+scripts/aws/                the owner's tools: ops.ps1 (Terraform and the *.sh scripts in the
+                            operator container), release.ps1, deploy.ps1, host.ps1; init-secrets,
+                            set-llm, leftovers, empty-backup-bucket, restore-drill, session
+.github/workflows/          ci.yml (+ infrastructure, image scans); no deployment workflow
 ```
 
 ## 3. Network and access
@@ -126,8 +129,7 @@ scripts/acceptance.py       the A0-A9 harness (docs/testing.md); scripts/aws/ op
 | Principal | May | Never |
 |---|---|---|
 | Instance role (shared by the containers on the app network) | S3 Get/Put/Delete on `app/datasets/*`; Get/Put on `app/mlflow/*`; ListBucket on the app bucket (HeadBucket for `/ready`); **PutObject only** on `backups/postgres/*`; ECR pull of the four repositories; its own log groups; PutMetricData in `ADA/acceptance`; its own parameters `/ada/acceptance/*`; a minimal SSM-agent set (Session Manager, Run Command) | anything else on the backup bucket (explicit `NotAction` deny); `s3:DeleteObjectVersion`, versioning or lifecycle changes anywhere; other parameters (the managed `AmazonSSMManagedInstanceCore` is not used because it reads every parameter) |
-| `ada-github-release` (OIDC, `repo:<owner>/<repo>:environment:acceptance-release` only; no reviewer) | push to and read from the four ECR repositories (tags are immutable) | deploy, SSM, EC2, IAM, S3 |
-| `ada-github-deploy` (OIDC, `repo:<owner>/<repo>:environment:acceptance` only; the owner approves) | `ssm:SendCommand` with `ada-*-deploy` documents on instances tagged `Project=ada, Environment=acceptance`; read the command's outcome | ECR, EC2, IAM, S3, sessions, Terraform. A precondition refuses a release environment that could deploy |
+| The owner (their own `aws login` session, short-lived; the project's role) | Terraform, pushing a release's images, running the deploy and ops documents, starting and stopping the instance, sessions | being held by anything but the owner's laptop: no CI identity, no stored key (ADR-037; the Free plan refuses IAM OIDC providers) |
 | `ada-acceptance-backup-restore` (a person, one hour) | list and read backups | delete, change retention |
 | Administrators (`admin_principal_arns`, D16) | the only ones that may delete backups, bypass the governance lock or change the backup bucket's protection | |
 
@@ -138,8 +140,12 @@ administrator and the restore operator sign in with MFA, and the restore role re
 `aws:MultiFactorAuthPresent`. With IAM Identity Center, MFA is enforced at its own sign-in and
 its role sessions never carry that key: `restore_operator_identity = "identity_center"` then
 trusts the permission set's role (`arn:aws:iam::<account>:role/aws-reserved/sso.amazonaws.com/<region>/AWSReservedSSO_<set>_*`,
-matched with `ArnLike`) instead; the administrators are listed the same way. Which one the
-account uses, and that Identity Center requires MFA, are G1 checks.
+matched with `ArnLike`) instead; the administrators are listed the same way. The new AWS sign-in
+(`aws login`, a Free plan project) works like Identity Center: its sessions are of the project's
+role, `arn:aws:iam::<account>:role/managed/AccountFullAccessRole` (the path is part of
+`aws:PrincipalArn`), which `restore_operator_identity = "sign_in_role"` trusts and
+`admin_principal_arns` lists; MFA is the sign-in's. Which one the account uses, and that its
+sign-in requires MFA, are G1 checks.
 
 Both buckets refuse the instance role unless the request comes through the VPC endpoint
 (`aws:SourceVpce`): stolen instance credentials are useless elsewhere. None of these policies
@@ -155,6 +161,15 @@ settings (`/ada/acceptance/config/*`: bucket names, log group, registry). `bin/f
 writes them into tmpfs (`/run/ada`, root-only files; `redis.conf` readable by the redis
 container): run by `bootstrap.sh` on the first deployment, and by `ada-secrets.service` at every
 boot, before Docker.
+
+**The language model** is optional and stored the same way, by the owner with
+`scripts/aws/set-llm.sh` (`ops.ps1 llm`): `config/llm_provider`, `config/llm_model`,
+`config/llm_base_url` (String) and `secret/llm_api_key` (SecureString, read at a prompt that does
+not echo it, never on a command line). All of them or none: without them the settings file's
+offline demo model answers; a partial or malformed set stops `fetch-secrets.sh`, as a missing
+secret does. The settings go into `config.env` (the API needs the provider for the per-user daily
+limit), the key into `llm.env`, which only the worker reads: it is the one process that calls the
+model, over the instance's outbound HTTPS (Groq by default, `openai/gpt-oss-120b`).
 
 They do **not** stay off the disk altogether. Docker copies each container's environment, the
 `env_file` values included, into its configuration under `/var/lib/docker/containers/<id>/`
@@ -281,24 +296,25 @@ Docker without secrets (the first deployment fetches them itself).
 
 A release is its four images' **digests** (backend, frontend, MLflow and the **host bundle**:
 compose file, settings, scripts, units, agent configuration, the PostgreSQL scripts and the
-acceptance harness), under the immutable tag `sha-<commit>`. `.github/workflows/deploy.yml`, run by
-hand (D15):
+acceptance harness), under the immutable tag `sha-<commit>`. The owner runs both steps by hand
+from the laptop, with their own `aws login` session (D15, ADR-037):
 
-1. **release job** (no reviewer; the release role): if the release's tags are not all in ECR,
-   it builds the images, stops on a fixable CRITICAL vulnerability (D9) and pushes the missing
-   tags only (an existing tag is never pushed again). Then, always, it reads the four digests
-   from ECR, pulls exactly those images by digest, scans them again (the CRITICAL gate, and the
-   HIGH findings listed in the job summary) and **smokes them** (`run_smoke.py --digests`: the
-   production compose stack, an S3 emulator, the API smokes, the browser smoke, backups and a
-   restore). Retrying a published release builds and pushes nothing;
-2. **deploy job** (the `acceptance` environment: the owner approves, after reading the release
-   job's summary; the deploy role): runs `ada-acceptance-deploy` with the tag and the digests.
+1. **`scripts/aws/release.ps1`**, from a clean checkout of the commit: if the release's tags are
+   not all in ECR, it builds the images, stops on a fixable CRITICAL vulnerability (D9) and
+   pushes the missing tags only (an existing tag is never pushed again). Then, always, it reads
+   the four digests from ECR, pulls exactly those images by digest, scans them again (the
+   CRITICAL gate, and the HIGH findings listed for the owner to read) and **smokes them**
+   (`run_smoke.py --digests`: the production compose stack, an S3 emulator, the API smokes, the
+   browser smoke, backups and a restore). Running it again for a published release builds and
+   pushes nothing;
+2. **`scripts/aws/deploy.ps1`** (the owner, after reading the scan): runs
+   `ada-acceptance-deploy` with the tag and the digests read from ECR, and waits for its outcome.
    `ada-install-bundle` pulls the bundle by digest into `/opt/ada/releases/<tag>` and records the
    four digests in its `release.env` (a tag installed with other digests is refused); `initial`
    runs its `bootstrap.sh`, `deploy` its `deploy.sh`. **`rollback`, `recover` and `status` need no
-   release job**: they run the committed release's `deploy.sh` on the host alone, from its
-   recorded digests and local images (pulled only if one went missing), whatever commit the
-   workflow ran on.
+   release**: they run the committed release's `deploy.sh` on the host alone, from its recorded
+   digests and local images (pulled only if one went missing), whatever is checked out on the
+   laptop.
 
 `deploy.sh` (POSIX sh, refuses to run anywhere without `/etc/ada/instance.env`, `--dry-run`):
 
@@ -323,7 +339,7 @@ hand (D15):
 - migrations must keep the previous release working on the new schema (expand, then contract);
   deploying the running, healthy release again changes nothing.
 
-**A dry run** (`--dry-run`; the workflow's `host_dry_run`) lists what would happen. It takes the
+**A dry run** (`--dry-run`; `deploy.ps1 -DryRun`) lists what would happen. It takes the
 deployment lock (`/run/lock/ada-deploy.lock`) and reads the state, Docker's container list and the
 release's files; it pulls, starts, stops, records and commits nothing, and runs no probe
 container (`ada-install-bundle --dry-run` logs in to nothing and writes nothing; a release not yet
@@ -415,7 +431,7 @@ would succeed. `status` is not a dry run: it reads only.
 
 | Item (estimates to confirm with the AWS pricing pages) | Hourly | 24x7 a month |
 |---|---|---|
-| c7i-flex.large | about $0.097 (eu-central-1) | about $71 |
+| c7i-flex.large | about $0.097 (measured for eu-central-1; eu-north-1 is in the same range, confirm) | about $71 |
 | public IPv4 | $0.005 | $3.65 |
 | gp3 30 GiB | | about $2.90 |
 | S3, ECR, CloudWatch, SNS, SSM | | cents to a few dollars |
@@ -428,13 +444,16 @@ of these the Free plan's credits cover must be confirmed in the console (section
 Checked in the AWS console by the owner, not assumed:
 
 - the account plan (Free), its credits, their expiry and what they cover; the plan's 6-month end;
-- that the Free plan allows every service used here: EC2 with `c7i-flex.large` in eu-central-1
-  (`aws ec2 describe-instance-types --filters Name=free-tier-eligible,Values=true`, and its
-  availability zone), S3 with **Object Lock**, ECR, CloudWatch (agent metrics, alarms, logs),
-  SNS email, SSM (Session Manager, Run Command, Parameter Store), Budgets, IAM OIDC providers;
+- that the Free plan allows every service used here: EC2 with `c7i-flex.large` in eu-north-1
+  (`aws ec2 describe-instance-types --region eu-north-1 --instance-types c7i-flex.large --query "InstanceTypes[].FreeTierEligible"`,
+  and its availability zone), S3 with **Object Lock**, ECR, CloudWatch (agent metrics, alarms,
+  logs), SNS email, SSM (Session Manager, Run Command, Parameter Store), Budgets, IAM roles. The
+  Free plan's AWS-managed SCP refuses IAM OIDC providers (`iam:*Provider*`), IAM groups, console
+  passwords and account aliases: nothing here needs them (ADR-037);
 - the AMI id, the Docker Compose release and its checksum (Terraform variables);
-- the identities (D16): IAM users with MFA, or IAM Identity Center with MFA required; their ARNs
-  as `aws:PrincipalArn` sees them (section 4);
+- the identities (D16): the new AWS sign-in's project role, IAM Identity Center with MFA
+  required, or IAM users with MFA; their ARNs as `aws:PrincipalArn` sees them, paths included
+  (section 4);
 - the accepted Trivy findings (`.trivyignore.yaml`): no customer-managed keys, no VPC flow logs,
   no S3 access logging, egress to any address on 443, an unencrypted alert topic.
 
@@ -452,5 +471,6 @@ Object Lock, the minimal SSM-agent permissions, the Session Manager preferences 
 IMDS guard on AL2023's kernel and Docker (that Docker leaves the raw table's rules alone, that
 the api's default route is the app network, the probes' answers), the unit order as systemd
 applies it at a real boot, the CloudWatch agent's metric names and dimensions, the alarms'
-evaluation (the one-day backup alarm in particular), the Compose plugin on AL2023, the deploy
-workflow on GitHub, and the 4 GiB size.
+evaluation (the one-day backup alarm in particular), the Compose plugin on AL2023, the operator
+container with a real `aws login` session (Terraform through `credential_process`), and the
+4 GiB size.

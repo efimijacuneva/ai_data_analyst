@@ -25,7 +25,7 @@ if [ -z "$current" ]; then
   exit 0
 fi
 missing=""
-for file in config.env app.env migrate.env postgres.env mlflow.env redis.conf; do
+for file in config.env app.env migrate.env postgres.env mlflow.env llm.env redis.conf; do
   [ -s "$RUN/$file" ] || missing="$missing $file"
 done
 if [ -n "$missing" ]; then

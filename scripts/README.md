@@ -54,9 +54,14 @@ rather than `localhost` (Python tries IPv6 first; the ports are published on IPv
   `run`, `browser`, `drills`, `record` and `evaluate`, with the thresholds fixed in the script
   ([docs/testing.md](../docs/testing.md#the-a0-a9-harness),
   [docs/runbook.md](../docs/runbook.md#acceptance-run-a0-a9)).
-- `aws/` (the owner's, with their own credentials; none runs in CI or the test suite):
+- `aws/` (the owner's, with their own `aws login` session; none touches AWS in CI or the test
+  suite; [docs/runbook.md](../docs/runbook.md)): on Windows, `ops.ps1` runs Terraform and the
+  `*.sh` scripts in the operator container (`ops-entrypoint.sh`), `release.ps1` builds, scans,
+  pushes and smokes a release, `deploy.ps1` runs the deploy document and waits for it, and
+  `host.ps1` starts, stops and opens the instance (`common.ps1` holds what they share).
   `init-secrets.sh` creates the environment's secrets in Parameter Store (generated, never
-  printed; an existing one is kept; `--dry-run`), `session.sh` opens a Session Manager shell
+  printed; an existing one is kept; `--dry-run`), `set-llm.sh` stores the language model and its
+  key (Groq by default; the key at a prompt that does not echo it; `--off`), `session.sh` opens a Session Manager shell
   or port forward, `restore-drill.sh` downloads the newest backup as the restore operator and
   restores it in a throwaway container on the laptop (writes nothing to AWS; the download stays
   the operator's alone), `leftovers.sh` lists what is still billable after a teardown (read-only; the

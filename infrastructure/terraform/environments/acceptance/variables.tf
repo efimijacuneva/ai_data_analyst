@@ -1,13 +1,13 @@
 variable "region" {
-  description = "D1: eu-central-1 to start; configurable."
+  description = "D1: the account's project region, eu-north-1 (Stockholm); configurable."
   type        = string
-  default     = "eu-central-1"
+  default     = "eu-north-1"
 }
 
 variable "availability_zone" {
   description = "Confirm c7i-flex.large is offered there (aws ec2 describe-instance-type-offerings)."
   type        = string
-  default     = "eu-central-1a"
+  default     = "eu-north-1a"
 }
 
 variable "instance_type" {
@@ -40,17 +40,17 @@ variable "compose_sha256" {
 }
 
 variable "admin_principal_arns" {
-  description = "D16: the MFA-protected administrator identity actually used in the account."
+  description = "D16: the administrator identity actually used in the account, as aws:PrincipalArn sees it (with the new AWS sign-in: the project's role, its path included)."
   type        = list(string)
 }
 
 variable "restore_operator_principal_arns" {
-  description = "Who may assume the restore role: IAM users (with MFA), or the Identity Center permission set's role ARN (wildcards allowed)."
+  description = "Who may assume the restore role: IAM users (with MFA), or the role the operator signs in through (an Identity Center permission set's role, or the new AWS sign-in's project role; wildcards allowed)."
   type        = list(string)
 }
 
 variable "restore_operator_identity" {
-  description = "D16: iam_user_with_mfa or identity_center (what the account actually uses; confirmed at G1)."
+  description = "D16: iam_user_with_mfa, identity_center or sign_in_role (what the account actually uses; confirmed at G1)."
   type        = string
   default     = "iam_user_with_mfa"
 }

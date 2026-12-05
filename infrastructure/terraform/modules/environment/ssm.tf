@@ -1,5 +1,5 @@
 # Settings the host reads at boot (not secret: bucket names, the log group, the registry) and the
-# two Run Command documents the deploy role and the operator may use. Secret values are never
+# two Run Command documents the operator uses (scripts/aws/deploy.ps1, host.ps1). Secret values are never
 # here: scripts/aws/init-secrets.sh writes them as SecureString parameters (docs/runbook.md).
 
 resource "aws_ssm_parameter" "config" {
@@ -16,10 +16,10 @@ resource "aws_ssm_parameter" "config" {
 }
 
 # Deploy a release (docs/runbook.md). initial and deploy install the release's host bundle by
-# its recorded image digests (host, backend, frontend, mlflow; the deploy workflow reads them
+# its recorded image digests (host, backend, frontend, mlflow; scripts/aws/deploy.ps1 reads them
 # from ECR) and run its bootstrap.sh (the first release) or deploy.sh; rollback, recover and
 # status run on the host alone, with the committed release's deploy.sh: no tag, no digests, no
-# registry and nothing of the GitHub commit the workflow ran from.
+# registry and nothing of the operator's checkout.
 resource "aws_ssm_document" "deploy" {
   name            = "${local.prefix}-deploy"
   document_type   = "Command"

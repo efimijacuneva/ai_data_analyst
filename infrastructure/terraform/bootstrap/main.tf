@@ -19,9 +19,9 @@ provider "aws" {
 }
 
 variable "region" {
-  description = "AWS region (D1: eu-central-1 to start; configurable)."
+  description = "AWS region (D1): the account's project region, eu-north-1 (Stockholm); configurable."
   type        = string
-  default     = "eu-central-1"
+  default     = "eu-north-1"
 }
 
 variable "state_bucket_name" {

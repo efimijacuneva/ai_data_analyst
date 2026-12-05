@@ -10,7 +10,7 @@ with MFA credentials, after the G1 and G2 gates; CI never runs Terraform.**
 | Root | State | What it creates |
 |---|---|---|
 | `bootstrap/` | local | the state bucket (versioned, encrypted, TLS only, no public access) |
-| `shared/` | S3 | the ECR repositories (immutable tags, scan on push), the GitHub OIDC provider, the release role (the `acceptance-release` environment: ECR push and read only) and the deploy role (the `acceptance` environment, the owner as reviewer: one SSM document), the budget and its alerts, Session Manager's preferences and log group |
+| `shared/` | S3 | the ECR repositories (immutable tags, scan on push), the budget and its alerts, Session Manager's preferences and log group; no CI identity (the owner releases from the laptop: ADR-037) |
 | `environments/acceptance/` | S3 | the environment module, with acceptance's values |
 | `modules/environment/` | | VPC, one public subnet, the S3 gateway endpoint, a security group with no inbound rule, the instance (IMDSv2, encrypted gp3, no key pair; created after its route out and its role's permissions) and its user data (with `infrastructure/aws/host`'s files), the instance and restore roles, the app and backup buckets, SSM documents and parameter names, log groups, alarms, the idle stop |
 | `modules/private_bucket/` | | an encrypted, versioned bucket with no public access and TLS only |

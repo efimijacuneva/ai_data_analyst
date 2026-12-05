@@ -6,7 +6,7 @@
 # the laptop with verify-backup.sh. The server's own .verified marker is not trusted.
 #
 #   sh scripts/aws/restore-drill.sh --bucket ada-acceptance-backups-<account> --database ada \
-#       --profile ada-restore --region eu-central-1
+#       --profile ada-restore --region eu-north-1
 #
 # Writes nothing to AWS; removes its download folder at the end. The download is a full copy
 # of the database: it stays the operator's alone (a 0700 folder, 0600 files).

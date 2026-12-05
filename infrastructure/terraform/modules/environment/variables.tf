@@ -101,7 +101,7 @@ variable "session_log_group" {
 }
 
 variable "admin_principal_arns" {
-  description = "D16: the MFA-protected administrator identities that may change the backup bucket's protection, as aws:PrincipalArn sees them: an IAM user (arn:aws:iam::<account>:user/<name>), a role (for IAM Identity Center: arn:aws:iam::<account>:role/aws-reserved/sso.amazonaws.com/<region>/AWSReservedSSO_<permission set>_*), or the account root. Never an sts:assumed-role session ARN (it never matches). A wrong value locks everyone but the root user out of those changes."
+  description = "D16: the administrator identities that may change the backup bucket's protection, as aws:PrincipalArn sees them: an IAM user (arn:aws:iam::<account>:user/<name>), a role (for IAM Identity Center: arn:aws:iam::<account>:role/aws-reserved/sso.amazonaws.com/<region>/AWSReservedSSO_<permission set>_*; for the new AWS sign-in: the project's role, its path included, e.g. arn:aws:iam::<account>:role/managed/AccountFullAccessRole), or the account root. Never an sts:assumed-role session ARN (it never matches). A wrong value locks everyone but the root user out of those changes."
   type        = list(string)
   validation {
     condition     = length(var.admin_principal_arns) > 0
@@ -114,17 +114,17 @@ variable "admin_principal_arns" {
 }
 
 variable "restore_operator_identity" {
-  description = "D16: how the restore operator signs in: iam_user_with_mfa (the role requires aws:MultiFactorAuthPresent) or identity_center (the role trusts the permission set's role; Identity Center enforces MFA)."
+  description = "D16: how the restore operator signs in: iam_user_with_mfa (the role requires aws:MultiFactorAuthPresent), identity_center (the role trusts the permission set's role; Identity Center enforces MFA) or sign_in_role (the role trusts the role the new AWS sign-in gives the operator; MFA is the sign-in's)."
   type        = string
   default     = "iam_user_with_mfa"
   validation {
-    condition     = contains(["iam_user_with_mfa", "identity_center"], var.restore_operator_identity)
-    error_message = "restore_operator_identity is iam_user_with_mfa or identity_center."
+    condition     = contains(["iam_user_with_mfa", "identity_center", "sign_in_role"], var.restore_operator_identity)
+    error_message = "restore_operator_identity is iam_user_with_mfa, identity_center or sign_in_role."
   }
 }
 
 variable "restore_operator_principal_arns" {
-  description = "Who may assume the restore role: IAM users (iam_user_with_mfa) or the Identity Center permission set's role ARN, wildcards allowed (identity_center)."
+  description = "Who may assume the restore role: IAM users (iam_user_with_mfa), or the role ARN the operator signs in through, wildcards allowed (identity_center: the permission set's role; sign_in_role: the project's role, its path included)."
   type        = list(string)
   validation {
     condition     = length(var.restore_operator_principal_arns) > 0 && alltrue([for arn in var.restore_operator_principal_arns : can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:(user|role)/.+$", arn))])

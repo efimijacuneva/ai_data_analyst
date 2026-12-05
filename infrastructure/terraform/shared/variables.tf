@@ -1,28 +1,7 @@
 variable "region" {
-  description = "AWS region (D1: eu-central-1 to start; configurable)."
+  description = "AWS region (D1): the account's project region, eu-north-1 (Stockholm); configurable."
   type        = string
-  default     = "eu-central-1"
-}
-
-variable "github_repository" {
-  description = "owner/name of the GitHub repository whose deploy workflow may assume the deploy role."
-  type        = string
-  validation {
-    condition     = can(regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", var.github_repository))
-    error_message = "github_repository is owner/name."
-  }
-}
-
-variable "release_environment" {
-  description = "The GitHub environment of the deploy workflow's release job (no reviewer; branch rules restrict it): the only one the release role trusts."
-  type        = string
-  default     = "acceptance-release"
-}
-
-variable "deploy_environments" {
-  description = "GitHub environments (with required reviewers) allowed to deploy; their instances carry the same Environment tag."
-  type        = list(string)
-  default     = ["acceptance"]
+  default     = "eu-north-1"
 }
 
 variable "ecr_keep_releases" {
