@@ -17,6 +17,9 @@
 # each time they run out (15 minutes), so a long apply never outlives them. The AWS CLI and
 # the scripts use the session's profile directly.
 set -eu
+# No pager: the AWS CLI would hand its output to `less`, which waits for a key and can save its
+# screen into the mounted repository (its `s` command).
+export AWS_PAGER=""
 
 profile="${ADA_AWS_PROFILE:-ada}"
 printf '%s' "$profile" | grep -Eq '^[A-Za-z0-9_.-]{1,64}$' || { echo "ADA_AWS_PROFILE: a profile name" >&2; exit 2; }
