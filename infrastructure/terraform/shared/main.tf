@@ -80,6 +80,12 @@ resource "aws_budgets_budget" "monthly" {
   limit_unit   = "USD"
   time_unit    = "MONTHLY"
 
+  # Usage before credits: AWS subtracts credits by default, so on an account whose credits pay
+  # the bill the budget would read $0 and never alert while the credits run down.
+  cost_types {
+    include_credit = false
+  }
+
   dynamic "notification" {
     for_each = var.alert_email == "" ? [] : var.budget_alert_usd
     content {

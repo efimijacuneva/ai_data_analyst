@@ -408,7 +408,11 @@ would succeed. `status` is not a dry run: it reads only.
 ## 12. Cost controls and teardown
 
 - **AWS Budgets alerts are not a spending cap**: $10 a month, alerts at $2, $5 and $8 actual and
-  at the forecast (D13). Nothing stops spending at a threshold.
+  at the forecast (D13). Nothing stops spending at a threshold. The budget counts usage before
+  credits (`include_credit = false`): with the default, credits that pay the bill would keep it
+  at $0, and it would never alert while they run down. On the Free plan AWS itself also emails
+  when 50, 25 and 10 % of the credits remain, and 15, 7 and 2 days before the plan ends; when
+  either runs out, the account closes (90 days to upgrade before its resources are deleted).
 - **The instance stops itself** 8 hours after every boot unless extended (`ada-extend`, at most 24
   h), and soon after boot once `expires_on` has passed; `terraform plan` warns after that date.
   The idle alarm stops it after two idle hours. These are installed by the user data, before
