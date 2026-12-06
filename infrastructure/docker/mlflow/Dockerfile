@@ -5,9 +5,18 @@
 # S3-compatible artifact store (SeaweedFS locally). Runs as a non-root user.
 # Configuration comes from environment variables (see docker-compose.yml), so no
 # credential appears in the command line.
-FROM ghcr.io/mlflow/mlflow:v3.16.1
+# 3.18.0: 3.16.1 has CRITICAL findings fixed in 3.17.0. A newer MLflow can bring schema
+# migrations: an existing database needs `mlflow db upgrade` once (a new one is created current).
+FROM ghcr.io/mlflow/mlflow:v3.18.0
 
-RUN pip install --no-cache-dir "psycopg2-binary==2.9.13" "boto3==1.43.102" \
+# Debian's security fixes released since the base image was built, a newer setuptools (the
+# image's 79.0.1 bundles copies of jaraco.context and wheel with known findings), then the
+# two drivers.
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir --upgrade "setuptools==84.2.1" \
+    && pip install --no-cache-dir "psycopg2-binary==2.9.13" "boto3==1.43.102" \
     && useradd --uid 10002 --create-home --shell /usr/sbin/nologin mlflow
 
 # No usage telemetry to MLflow's maintainers from the local server.

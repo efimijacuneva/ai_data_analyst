@@ -999,3 +999,41 @@ acceptance threshold changed. Details: [decisions.md](decisions.md) (ADR-037),
 `aws login` session (`ops.ps1 check`; `ops.ps1 login` signs in inside it otherwise), the
 `credential_process` refresh during a long apply, `release.ps1` and `deploy.ps1` against ECR and
 SSM, the model called from the instance; and everything listed before.
+
+### First release from the laptop: the registry login and the CRITICAL gate (2026-12-07)
+
+The first `release.ps1` run stopped twice, before anything was pushed. No API contract, no host
+logic and no acceptance threshold changed.
+
+- **Registry login on Windows:** ECR's password for an `aws login` session is longer than the
+  Windows Credential Manager behind Docker Desktop's `credsStore` accepts ("The stub received
+  bad data"). `release.ps1` now keeps the login in a Docker config of the run's own, used only
+  by login, push and pull, and deleted at the end; it holds a placeholder entry, since a config
+  with no entry falls back to that same store.
+- **The CRITICAL gate (D9) stopped the release:** fixable CRITICAL findings in three images.
+  Cause: the bases are referenced by tag, and old copies cached on the laptop were built on.
+  `release.ps1` now builds with `--pull`.
+  - backend: `certifi` 2026.7.22 → 2026.11.20 (and, for HIGH findings, `GitPython` 3.2.1,
+    `dnspython` 2.9.2, `pyasn1` 0.6.5; `uv lock --upgrade-package`, nothing else moved);
+    Debian's updates applied in the image;
+  - frontend: `nginxinc/nginx-unprivileged:1.31-alpine-slim` instead of `1.28-alpine` (the
+    1.28 branch gets no more images; the stable 1.30 images still had CRITICAL fixes
+    outstanding); Alpine's updates applied in the image;
+  - MLflow server: `v3.18.0` instead of `v3.16.1` (CRITICAL fixed in 3.17.0), Debian's
+    updates, `setuptools` 84.2.1. **3.18.0 adds five schema migrations:** a new database is
+    created current; an existing one (the local development database) needs
+    `mlflow db upgrade` once before the 3.18 server starts on it. The backend keeps the
+    `mlflow-skinny` 3.16.1 client.
+
+**Verified** (locally, no AWS call):
+- the login error reproduced with a 3,600-character password against a local registry; with the
+  run's own config, login, push and pull succeed; the config is removed when the script stops
+  on an error;
+- the three images rebuilt with `--pull` and scanned with the release's own Trivy: no fixable
+  CRITICAL and no fixable HIGH finding in any of them;
+- the frontend image serves the app and `/healthz` as uid 101 with its security headers;
+- the MLflow 3.18.0 image, healthy, with the backend image's 3.16.1 client: a run with
+  parameters, metrics and tags, a 64 KiB artifact uploaded and downloaded identical through the
+  server, the run found again;
+- `GitPython` behaves as before in the backend image (no `git` executable there in either
+  version; the application does not import it).

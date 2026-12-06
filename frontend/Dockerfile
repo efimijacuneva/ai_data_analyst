@@ -7,7 +7,10 @@
 # The build stage starts from "check", so an image is never built from code that fails it.
 
 ARG NODE_IMAGE=node:22-alpine
-ARG NGINX_IMAGE=nginxinc/nginx-unprivileged:1.28-alpine
+# Mainline nginx, slim variant (no njs, image-filter, xslt or brotli modules, none of them used):
+# the 1.28 branch gets no more images, and in November 2026 the stable 1.30 images still had
+# CRITICAL fixes outstanding that the mainline images already carried.
+ARG NGINX_IMAGE=nginxinc/nginx-unprivileged:1.31-alpine-slim
 
 FROM ${NODE_IMAGE} AS deps
 WORKDIR /app
@@ -22,6 +25,10 @@ FROM check AS build
 RUN npm run build
 
 FROM ${NGINX_IMAGE} AS runtime
+# Alpine's security fixes released since the base image was built, then back to its user.
+USER root
+RUN apk upgrade --no-cache
+USER 101
 # Where /api is forwarded (rendered into the server config at start-up).
 ENV API_UPSTREAM=http://api:8000
 COPY nginx/default.conf.template /etc/nginx/templates/default.conf.template

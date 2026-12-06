@@ -56,10 +56,12 @@ try {
             mlflow   = @("infrastructure/docker/mlflow")
             host     = @("-f", "infrastructure/aws/host-bundle.Dockerfile", ".")
         }
+        # --pull: the newest image behind each base tag, never an older copy cached on the laptop
+        # (a cached base is how fixed CRITICAL findings reached the gate).
         foreach ($image in $missing) {
             Write-Host "building ai-data-analyst-$image" -ForegroundColor Cyan
             $context = $build[$image]
-            Invoke-Checked docker build --tag "$registry/ai-data-analyst-${image}:$tag" @context
+            Invoke-Checked docker build --pull --tag "$registry/ai-data-analyst-${image}:$tag" @context
         }
         foreach ($image in $missing) {
             Write-Host "scanning ai-data-analyst-$image (a fixable CRITICAL stops the release, D9)" -ForegroundColor Cyan

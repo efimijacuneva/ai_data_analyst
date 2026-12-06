@@ -29,7 +29,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # training processes (forkserver children) import app.* by name.
 ENV PYTHONPATH=/app
 
-RUN groupadd --system --gid 10001 app \
+# Debian's security fixes released since the base image was built.
+RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd --system --gid 10001 app \
  && useradd --system --uid 10001 --gid app --home-dir /app --shell /usr/sbin/nologin app
 
 WORKDIR /app
