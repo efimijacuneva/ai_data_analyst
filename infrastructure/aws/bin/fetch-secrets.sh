@@ -130,8 +130,10 @@ EOF
 write mlflow.env 0400 0 <<EOF
 MLFLOW_BACKEND_STORE_URI=postgresql://ada_mlflow:$(value secret/mlflow_password)@postgres:5432/mlflow
 EOF
-# The redis image runs the server as uid/gid 999 once it has prepared /data.
-write redis.conf 0440 999 <<EOF
+# The redis image (Alpine) runs the server as uid 999, gid 1000 once it has prepared /data:
+# readable through that group. Group 999 left Redis unable to open it ("Permission denied", exit
+# 1 at once). On the host only root reaches the file ($ADA_RUN is 0700, umask 077 above).
+write redis.conf 0440 1000 <<EOF
 requirepass $(value secret/redis_password)
 EOF
 params=""

@@ -1028,7 +1028,20 @@ logic and no acceptance threshold changed.
     instead of `psycopg2-binary`: the next release's smoke stopped on "No module named
     'psycopg'", MLflow never healthy (its images were pushed, never deployed).
 
+- **The first deployment stopped at step 4/6** (release `sha-399ec17…`): Redis "unhealthy" a
+  second after it started. `fetch-secrets.sh` wrote `redis.conf` 0440 for group 999, but the
+  Alpine redis image runs the server as uid 999 with **gid 1000**: Redis could not open its
+  configuration ("Permission denied", exit 1). It is now written for group 1000 (`/run/ada`
+  is 0700 root, so on the host only root reaches it), and `test_scripts.py` checks the group.
+  The local smoke could not see it: there the file comes from a Windows folder, whose
+  mounts ignore Linux permissions. The failed run stopped what it started and cleared its
+  journal; nothing was committed.
+
 **Verified** (locally, no AWS call):
+- the Redis failure reproduced with the production flags and a configuration file on a Linux
+  file system (a Docker volume): group 999 gives "Fatal error, can't open config file ...
+  Permission denied", exit 1; group 1000 starts and answers PONG; the 412 infrastructure tests
+  (validate.sh's own invocation) and ShellCheck pass;
 - the login error reproduced with a 3,600-character password against a local registry; with the
   run's own config, login, push and pull succeed; the config is removed when the script stops
   on an error;

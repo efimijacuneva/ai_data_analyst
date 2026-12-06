@@ -323,6 +323,8 @@ def test_secrets_reach_tmpfs_files_and_never_the_output(host: Host) -> None:
     for name in ("app.env", "migrate.env", "postgres.env", "mlflow.env"):
         assert stat.S_IMODE((host.run_dir / name).stat().st_mode) == 0o400, name
     assert stat.S_IMODE((host.run_dir / "redis.conf").stat().st_mode) == 0o440
+    # The redis image's server runs as uid 999, gid 1000: readable through that group only.
+    assert (host.run_dir / "redis.conf").stat().st_gid == 1000
     for secret in PARAMS.values():
         if secret.startswith(("a" * 8, "b" * 8, "c" * 8, "d" * 8, "e" * 8, "f" * 8)):
             assert secret not in result.stdout + result.stderr
