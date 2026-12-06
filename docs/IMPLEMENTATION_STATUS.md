@@ -1023,7 +1023,10 @@ logic and no acceptance threshold changed.
     updates, `setuptools` 84.2.1. **3.18.0 adds five schema migrations:** a new database is
     created current; an existing one (the local development database) needs
     `mlflow db upgrade` once before the 3.18 server starts on it. The backend keeps the
-    `mlflow-skinny` 3.16.1 client.
+    `mlflow-skinny` 3.16.1 client. The 3.18.0 image's SQLAlchemy 2.1 opens `postgresql://`
+    with psycopg 3, so the image installs `psycopg[binary]` 3.3.6 (the backend's version)
+    instead of `psycopg2-binary`: the next release's smoke stopped on "No module named
+    'psycopg'", MLflow never healthy (its images were pushed, never deployed).
 
 **Verified** (locally, no AWS call):
 - the login error reproduced with a 3,600-character password against a local registry; with the
@@ -1036,4 +1039,9 @@ logic and no acceptance threshold changed.
   parameters, metrics and tags, a 64 KiB artifact uploaded and downloaded identical through the
   server, the run found again;
 - `GitPython` behaves as before in the backend image (no `git` executable there in either
-  version; the application does not import it).
+  version; the application does not import it);
+- with psycopg 3: the local production smoke (`run_smoke.py --skip-heavy --skip-calibration`,
+  the release's options, images built from the working tree): all checks passed, MLflow healthy
+  on PostgreSQL, the agent, ML and jobs API smokes, the browser smoke, the backups and the
+  restore drill (the MLflow database at 71 tables); the MLflow image still without fixable
+  CRITICAL or HIGH findings.

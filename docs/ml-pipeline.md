@@ -163,7 +163,7 @@ actual (scatter) and residual distribution (histogram).
 
 | What | How |
 |---|---|
-| Server | `mlflow` Compose service (official image + psycopg2 + boto3, non-root), UI on `http://localhost:${MLFLOW_PORT}` (5000) |
+| Server | `mlflow` Compose service (official image + psycopg 3 + boto3, non-root), UI on `http://localhost:${MLFLOW_PORT}` (5000) |
 | Backend store | the `mlflow` database in the Compose PostgreSQL (separate from the app schema) |
 | Artifacts | `s3://$AWS_S3_BUCKET/mlflow/` in the S3 emulator, **proxied by the server** (the API needs no S3 credentials for MLflow) |
 | Experiment | `MLFLOW_EXPERIMENT_NAME` (`ai-data-analyst`) |

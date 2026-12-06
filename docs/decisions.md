@@ -234,7 +234,8 @@ instance, separate from the app schema, and stores artifacts in the S3 emulator 
 `s3://$AWS_S3_BUCKET/mlflow/`, **proxied by the server** (`--serve-artifacts`): API
 processes need only the tracking URL, no S3 credentials. The official image lacks the
 PostgreSQL and S3 drivers, so `infrastructure/docker/mlflow/Dockerfile` adds pinned
-`psycopg2-binary` and `boto3` and runs as a non-root user; configuration comes from
+`psycopg[binary]` (psycopg 3, which the image's SQLAlchemy 2.1 uses for `postgresql://`;
+`psycopg2-binary` until MLflow 3.16.1) and `boto3` and runs as a non-root user; configuration comes from
 environment variables (no password on the command line). Locally the server is bound to
 127.0.0.1 with a host-header allowlist and no authentication (authentication is planned for a cloud deployment).
 
