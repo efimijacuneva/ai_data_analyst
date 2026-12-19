@@ -22,7 +22,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     # MLflow 3 sends anonymous usage telemetry to its maintainers by default; the
     # application never phones home, so it is switched off in every image.
     MLFLOW_DISABLE_TELEMETRY=true \
-    DO_NOT_TRACK=true
+    DO_NOT_TRACK=true \
+    # pyarrow's allocator (mimalloc) reserves memory 1 GiB at a time and, where the kernel
+    # overcommits, commits each reservation at once. A child's memory limit (RLIMIT_DATA,
+    # app/core/isolation.py) counts committed memory: a limit of about 1 GiB was then all
+    # taken by the first reservation, and on the AWS host (UPLOAD_MAX_MEMORY_MB=1024) every
+    # upload's child aborted, even for a 15-row file. Committed on use, the limit counts the data.
+    MIMALLOC_ARENA_EAGER_COMMIT=0
 
 # The application package is importable from every process, whatever its entrypoint: the
 # Celery CLI only puts the working directory on sys.path while loading -A, and the ML

@@ -1036,8 +1036,16 @@ logic and no acceptance threshold changed.
   The local smoke could not see it: there the file comes from a Windows folder, whose
   mounts ignore Linux permissions. The failed run stopped what it started and cleared its
   journal; nothing was committed.
+- **The first deployment succeeded** (release `sha-105428c…`, the host's command `Success`),
+  but `deploy.ps1` could not show its output: into a pipe, the AWS CLI writes text in the
+  Windows code page and stopped at a `→` ("'charmap' codec can't encode character", exit
+  255). `common.ps1` now sets `PYTHONUTF8=1` and reads native output as UTF-8, for every
+  operator script.
 
 **Verified** (locally, no AWS call):
+- the output failure reproduced with the same call (`ssm get-command-invocation`, text output,
+  captured by PowerShell) against a local stand-in endpoint with dummy credentials: exit 255
+  before, the output intact with `common.ps1`'s settings;
 - the Redis failure reproduced with the production flags and a configuration file on a Linux
   file system (a Docker volume): group 999 gives "Fatal error, can't open config file ...
   Permission denied", exit 1; group 1000 starts and answers PONG; the 412 infrastructure tests
@@ -1058,3 +1066,34 @@ logic and no acceptance threshold changed.
   on PostgreSQL, the agent, ML and jobs API smokes, the browser smoke, the backups and the
   restore drill (the MLflow database at 71 tables); the MLflow image still without fixable
   CRITICAL or HIGH findings.
+
+### The first upload on the AWS host: the upload memory limit (2026-12-07)
+
+The first upload on the deployed host, a 15-row CSV, was refused: "Processing the file needed
+more memory than UPLOAD_MAX_MEMORY_MB allows." No API contract, no host logic and no
+acceptance threshold changed.
+
+- **Cause:** the upload's child process runs under `RLIMIT_DATA` (1024 MiB on the host), which
+  counts committed memory. pyarrow's allocator (mimalloc) reserves memory 1 GiB at a time and,
+  where the kernel overcommits, commits each reservation at once. When that first reservation
+  fits under the limit, it takes all of it: the next allocation fails, native code aborts the
+  child (exit -6), and the API reports that as the limit. On the laptop the reservation came
+  back unaligned at 1024 MiB, mimalloc fell back to a smaller one, and the smoke's uploads
+  passed; at 1025 MiB it fails there too. The training (768 MiB) and query (512 MiB) limits
+  are below 1 GiB, so their first reservation always fell back; the local default for
+  training (2048 MiB) lost half of its budget to it.
+- **Fix:** the backend image sets `MIMALLOC_ARENA_EAGER_COMMIT=0`: mimalloc reserves without
+  committing and commits pages as they are used, so a limit counts the step's data.
+- `test_child_memory_limits.py`: an upload under a 1025 MiB limit succeeds.
+
+**Verified** (locally, no AWS call):
+- the released backend image (`sha-105428c…`, the acceptance settings): the 15-row file and
+  `sales.csv` fail under a 1025 MiB limit (exit -6, mimalloc's 1 GiB arena committed) and
+  pass with `MIMALLOC_ARENA_EAGER_COMMIT=0` at 512, 1024 and 1025 MiB (and with Arrow's system
+  allocator, the alternative not taken: it would change the allocator the limits were
+  calibrated with);
+- the new test fails with the old setting (`MIMALLOC_ARENA_EAGER_COMMIT=2`) and passes with the
+  image's; the backend suite in the rebuilt development image: 1,910 passed; ruff and mypy clean;
+- the local production smoke (`run_smoke.py --skip-heavy --skip-calibration`, images built from
+  the working tree, `UPLOAD_MAX_MEMORY_MB=1024`): 43 checks passed, every upload 201; that
+  runtime image uploads the 15-row file and `sales.csv` under 1024 and 1025 MiB.

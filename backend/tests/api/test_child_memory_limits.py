@@ -64,6 +64,22 @@ def test_without_a_limit_the_same_upload_succeeds(
     assert response.status_code == 201, response.text
 
 
+def test_an_upload_fits_a_limit_the_size_of_the_allocators_first_reservation(
+    db_settings: Settings, database: Database, storage: S3ObjectStorage
+) -> None:
+    # pyarrow's mimalloc reserves 1 GiB at a time. Committed at once (its default where the
+    # kernel overcommits), that reservation fills a limit of 1025 MiB (on the AWS host already
+    # 1024): the child aborted and a 15-row file was "over the limit". The image has it commit
+    # on use (MIMALLOC_ARENA_EAGER_COMMIT=0, backend/Dockerfile).
+    limited = db_settings.model_copy(update={"upload_max_memory_mb": 1025})
+
+    with _client(limited, database, storage) as client:
+        owner = register_and_login(client, "upload-arena@example.com")
+        response = upload(client, owner, _csv(15))
+
+    assert response.status_code == 201, response.text
+
+
 def test_a_query_over_its_memory_limit_fails_cleanly(
     db_settings: Settings, database: Database, storage: S3ObjectStorage
 ) -> None:

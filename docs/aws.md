@@ -232,7 +232,11 @@ its thresholds are fixed ([testing.md](testing.md)). What is known:
   mixed-type spreadsheet at the upload limit passed at `UPLOAD_MAX_MEMORY_MB=768` and failed at
   640; the largest benchmark query passed at `QUERY_MAX_MEMORY_MB=384` in the stack (an isolated
   probe failed at 384) and failed at 256. Acceptance starts with **1024 and 512** and measures
-  again. Over a limit a step answers 422, also when native code aborts the child instead of
+  again. A limit counts committed memory (`RLIMIT_DATA`), so the backend image has pyarrow's
+  allocator (mimalloc) commit memory on use (`MIMALLOC_ARENA_EAGER_COMMIT=0`): by default it
+  commits each 1 GiB reservation at once, which on the host took all of the 1024 MiB upload
+  limit, and every upload failed as "over the limit", a 15-row file included. Committed on
+  use, a step counts no more than in the calibration above. Over a limit a step answers 422, also when native code aborts the child instead of
   raising (`StepDiedError` under a limit is reported as the limit): with the fixes, every
   calibration step over its limit answered 422 (`DATASET_LIMIT_EXCEEDED` at 640 and 512,
   `QUERY_RESOURCE_LIMIT` at 256 and 192), where before one was reported as a malformed file and
