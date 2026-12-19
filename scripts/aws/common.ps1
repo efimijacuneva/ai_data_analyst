@@ -2,6 +2,12 @@
 # dot-sourced, never run alone. Every AWS call uses the owner's own `aws login` session.
 
 $ErrorActionPreference = "Continue"  # native commands' stderr is not an error; exit codes are checked
+# UTF-8 between PowerShell and the programs it runs. Into a pipe, the AWS CLI writes text in the
+# Windows code page and stops at a character it has no code for: a deployment's output stopped
+# at "'charmap' codec can't encode character '→'" (exit 255) after the host had succeeded.
+# PYTHONUTF8 makes the CLI (Python) write UTF-8; PowerShell then reads it as UTF-8.
+$env:PYTHONUTF8 = "1"
+try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch { }
 $AdaRepo = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $AdaProfile = if ($env:ADA_AWS_PROFILE) { $env:ADA_AWS_PROFILE } else { "ada" }
 $AdaRegion = if ($env:ADA_REGION) { $env:ADA_REGION } else { "eu-north-1" }
