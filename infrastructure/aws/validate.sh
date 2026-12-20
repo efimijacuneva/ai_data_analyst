@@ -54,9 +54,12 @@ terraform_checks() {
   done
 }
 
+# The code, not the plans ops.ps1 saves (git-ignored): a plan holds the same resources, under
+# paths the accepted findings do not name.
 trivy_config() {
   docker run --rm -v "$repo/infrastructure:/infra:ro" "$TRIVY_IMAGE" config --quiet \
-    --skip-dirs '**/.terraform' --ignorefile /infra/terraform/.trivyignore.yaml --exit-code 1 /infra/terraform
+    --skip-dirs '**/.terraform' --skip-files '**/*.tfplan' \
+    --ignorefile /infra/terraform/.trivyignore.yaml --exit-code 1 /infra/terraform
 }
 
 shellcheck_all() {
