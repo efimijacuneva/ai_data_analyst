@@ -7,8 +7,9 @@
 #   which APP_ENV=production refuses;
 # - Docker's default logging instead of CloudWatch;
 # - data in tmpfs and binds under the run's folder, and the backups in a folder of the Docker
-#   host's own file system (ADA_SMOKE_BACKUPS, so Linux file modes apply as on the instance): no
-#   Docker volume is created;
+#   host's own file system (ADA_SMOKE_BACKUPS, so Linux file modes apply as on the instance);
+#   one Docker volume, Redis's, as in production, so that a restart finds its data (removed
+#   with the run);
 # - other ports (18000, 18080), so it runs next to the development stack;
 # - PostgreSQL's limit is raised by its tmpfs data (it counts as the container's memory).
 # There is no IMDS, no IAM and no SSM here: those are checked on the instance (pre-flight).
@@ -62,8 +63,10 @@ services:
 
   redis:
     logging: !reset {}
-    tmpfs: [/data]
+    # The production volume, not tmpfs: a restart must find what Redis's first start wrote
+    # (run_smoke.py, reboot()). The run removes it.
     volumes: !override
+      - redis-data:/data
       - ${ADA_RUN_DIR:?}/redis.conf:/usr/local/etc/redis/redis.conf:ro
 
   mlflow:

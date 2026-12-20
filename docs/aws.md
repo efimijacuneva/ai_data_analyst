@@ -196,7 +196,8 @@ release whose images are not pinned that way.
 | frontend | 32 MiB (none) | 0.5 | 64 | read-only, tmpfs for nginx | 127.0.0.1:8080 |
 
 Every service: `restart: unless-stopped`, `no-new-privileges`, all capabilities dropped (the
-database images get back only what their entrypoints need), a health check, CloudWatch
+PostgreSQL image gets back only what its entrypoint needs; Redis runs as the image's redis user,
+999:1000, from the start and needs none), a health check, CloudWatch
 logging in non-blocking mode (a logging outage never stalls a container). Redis's password file
 is mounted with `create_host_path: false`: missing, Docker refuses to start Redis instead of
 creating a directory in its place. One-off tools (`migrate`, `backup`, `verify`,

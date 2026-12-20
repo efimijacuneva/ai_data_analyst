@@ -104,8 +104,14 @@ services:
         read_only: true
         bind: {create_host_path: false}
     networks: [data]
+    # The image's redis user (uid 999, gid 1000) from the start, with no capability. Started as
+    # root, the image's entrypoint first runs `find` over /data to chown it; without
+    # CAP_DAC_READ_SEARCH it cannot enter the 0700 appendonlydir Redis creates on its first
+    # start, so every start after that one failed ("find: ./appendonlydir: Permission denied"),
+    # the first boot after a deployment included. A new volume takes /data's owner (999:1000)
+    # from the image; redis.conf is readable through gid 1000.
+    user: "999:1000"
     cap_drop: [ALL]
-    cap_add: [CHOWN, SETGID, SETUID]
     healthcheck:
       test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$(sed -n 's/^requirepass //p' /usr/local/etc/redis/redis.conf)\" redis-cli ping | grep -q PONG"]
       interval: 10s

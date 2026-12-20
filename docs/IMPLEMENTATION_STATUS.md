@@ -1097,3 +1097,41 @@ acceptance threshold changed.
 - the local production smoke (`run_smoke.py --skip-heavy --skip-calibration`, images built from
   the working tree, `UPLOAD_MAX_MEMORY_MB=1024`): 43 checks passed, every upload 201; that
   runtime image uploads the 15-row file and `sales.csv` under 1024 and 1025 MiB.
+
+### The first boot after the first deployment: Redis did not start again (2026-12-19)
+
+The first start of the instance after the first deployment left Redis down, and the next
+deployment (`sha-5b40d5b…`, the upload fix) stopped while draining: the admission check could
+not reach Redis, and starting the running release again failed on Redis's health. The backup
+before the switch had been taken, verified and uploaded; nothing was switched.
+
+- **Cause:** Redis ran with only `CHOWN`, `SETGID` and `SETUID`. The image's entrypoint, started
+  as root, first runs `find . \! -user redis -exec chown redis` over `/data`, then drops to the
+  redis user. On its first start `/data` is empty; Redis then creates `appendonlydir`, 0700, its
+  own. At every later start root, without `CAP_DAC_READ_SEARCH`, cannot enter it: "find:
+  ./appendonlydir: Permission denied", and the entrypoint exits. The first deployment and the
+  smoke only ever started Redis on an empty volume (the smoke's Redis data was in tmpfs).
+- **Fix:** Redis runs as the image's redis user, `999:1000`, from the start, with no capability:
+  the entrypoint skips its root step. A new volume takes `/data`'s owner from the image; the
+  host's existing volume is already the redis user's; `redis.conf` is readable through gid 1000.
+- **The smoke:** Redis's data is in the production volume (removed with the run), and a new last
+  step stops Redis, the API and the worker and starts them again on it, then checks health,
+  admissions, readiness and the proxy.
+- **On the host,** once: the running release still starts Redis as root, so before
+  `deploy.ps1 -Mode recover` its folder is made enterable (`chmod 0755` on the volume's
+  `appendonlydir`, in a session), then the release with the fix is deployed.
+- `validate.sh` scans the Terraform code, not the plans `ops.ps1` saves (git-ignored
+  `*.tfplan`): in a plan the accepted findings appear under paths the ignore file does not
+  name, so a laptop that had run a plan failed the check.
+
+**Verified** (locally, no AWS call):
+- the failure reproduced with the pinned Redis image and the production flags on a Docker
+  volume: the first start healthy, the second "find: ./appendonlydir: Permission denied", exited;
+  as `999:1000` with no capability: healthy on a new volume, on the volume the old setup left
+  (its data kept) and after restarts; on that old volume with `appendonlydir` at 0755, the old
+  setup starts again (the host's repair);
+- the smoke's new reboot step on the release's images: with the bundle as released, its four
+  reboot checks fail on that same error; with the fix, all 48 checks pass and Redis reloads its
+  append-only file;
+- `validate.sh` (with `PYTHON=python` on Windows): every step passes, the 412 infrastructure
+  tests, the fresh host's first deployment and the 14 backup permission checks included.

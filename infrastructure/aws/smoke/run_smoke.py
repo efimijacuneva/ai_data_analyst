@@ -353,6 +353,26 @@ def backups(stack: Stack) -> None:
               (restored.stdout + restored.stderr).strip().splitlines()[-1:])
 
 
+def reboot(stack: Stack) -> None:
+    """Redis started again on what its first start wrote, as at every boot after the first
+    (stack.sh stop, then stack.sh up), with the API and the worker, which need it. Its
+    entrypoint, started as root without CAP_DAC_READ_SEARCH, could not enter that start's
+    appendonlydir, and every later start failed: the first boot after the first deployment
+    found Redis down. PostgreSQL is not stopped: here its data is in tmpfs."""
+    say("a reboot: Redis, the API and the worker stopped, then started on Redis's own volume")
+    stopped = stack.compose("stop", "api", "worker", "redis", check_ok=False)
+    check("reboot: Redis, the API and the worker stop", stopped.returncode == 0, stopped.stderr.strip()[-200:])
+    started = stack.compose("up", "-d", "--wait", check_ok=False)
+    check("reboot: they start again on Redis's data, every health check passing", started.returncode == 0,
+          started.stderr.strip()[-300:])  # fmt: skip
+    opened = stack.compose("run", "--rm", "--no-deps", "api", "python", "-m", "app.core.admission_status",
+                           "open", "--timeout", "90", check_ok=False)  # fmt: skip
+    check("reboot: admissions open again (stack.sh up does the same)", opened.returncode == 0,
+          opened.stdout.strip()[-200:])  # fmt: skip
+    check("reboot: API ready", wait_http(f"{API}/ready", 200, 60))
+    check("reboot: frontend proxies the API", http(f"{BASE}/api/v1/auth/me") == 401)
+
+
 def database_as_bootstrap_sees_it(stack: Stack) -> None:
     """What bin/bootstrap.sh asks of a new database on the instance, of the bundle's own files,
     right after the stack's PostgreSQL turned healthy: healthy is the final server (the health
@@ -437,6 +457,7 @@ def main() -> int:
         if not args.skip_calibration:
             report["calibration"] = calibrate(stack, Path(args.inputs))
         backups(stack)
+        reboot(stack)
     except Exception as exc:  # a crashed step is a failed run, not a crashed smoke
         check("smoke ran to the end", False, f"{type(exc).__name__}: {str(exc)[:400]}")
     finally:
@@ -444,6 +465,7 @@ def main() -> int:
         (out / "stack.log").write_text(logs, encoding="utf-8")
         if not args.keep and stack.release.exists():
             stack.compose("--profile", "tools", "down", "--remove-orphans", check_ok=False)
+            docker("volume", "rm", f"{PROJECT}_redis-data", check_ok=False)  # the run's only volume
             # The run's backups folder on the Docker host: its contents go with the run.
             docker("run", "--rm", "--network", "none", "-v", f"{stack.backups}:/backups", "--entrypoint", "sh",
                    "postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24",
