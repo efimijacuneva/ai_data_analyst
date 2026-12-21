@@ -57,7 +57,15 @@ already loaded: no request is made, nothing is recomputed, and there is no backe
 ## Security
 
 - **Token:** in memory plus `sessionStorage` (ADR-013), never `localStorage`, a URL or a log.
-  A 401 or the token's expiry ends the session; there are no refresh tokens.
+  A 401 or the token's expiry ends the session; there are no refresh tokens. Each request
+  remembers the session it was sent with (a generation that changes at every login and
+  logout), so a late 401 for a request sent before the user logged out and in again does not
+  end the newer session; neither does a late answer to a restored session's `/auth/me` check.
+  A login goes on after each answer only while it is the latest attempt and the user has not
+  logged out meanwhile: an earlier attempt that answers last, or a login the user logged out
+  of, changes nothing. A session whose `/auth/me` fails right after the login is ended, not
+  kept without a user. The login page follows its latest submission and navigates only when
+  the login took effect (tested with answers held back and released in every order).
 - **No executable content from the backend or an LLM:** chart specs are data mapped to a fixed
   set of Recharts components (`src/components/charts/`); unsupported specs degrade to a
   message; all text is rendered as text (no `dangerouslySetInnerHTML`, no `eval`, enforced by

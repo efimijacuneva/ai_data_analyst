@@ -12,6 +12,10 @@ PRODUCTION: dict[str, Any] = {
     "app_env": "production",
     "aws_access_key_id": None,
     "aws_secret_access_key": None,
+    # Production shares admission slots through the broker's Redis (nothing listens here;
+    # no connection is made unless a heavy operation runs).
+    "admission_store": "redis",
+    "celery_broker_url": "redis://127.0.0.1:1/0",
 }
 
 

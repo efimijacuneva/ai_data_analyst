@@ -1,6 +1,7 @@
 """Parsing and normalisation of CSV/XLSX into Arrow tables and Parquet."""
 
 import datetime as dt
+from decimal import Decimal
 from pathlib import Path
 
 import pyarrow as pa
@@ -188,6 +189,75 @@ def test_mixed_date_and_datetime_values_keep_the_time() -> None:
     ]
 
 
+D1, D2 = dt.date(2024, 1, 1), dt.date(2024, 3, 5)
+T1 = dt.datetime(2024, 1, 2, 15, 45)
+
+
+@pytest.mark.parametrize(
+    ("cells", "expected_type", "expected"),
+    [
+        # One kind of cell: its type.
+        ([1, 2, None], pa.int64(), [1, 2, None]),
+        ([1.5, 2.25], pa.float64(), [1.5, 2.25]),
+        ([True, False, None], pa.bool_(), [True, False, None]),
+        (["a", " b ", None], pa.string(), ["a", " b ", None]),
+        ([D1, D2], pa.date32(), [D1, D2]),
+        ([T1, None], pa.timestamp("us"), [T1, None]),
+        ([dt.time(9, 30), dt.time(17)], pa.time64("us"), [dt.time(9, 30), dt.time(17)]),
+        ([dt.timedelta(hours=1)], pa.duration("us"), [dt.timedelta(hours=1)]),
+        ([None, "", "  "], pa.null(), [None, None, None]),
+        # Combinations that lose nothing.
+        ([1, 2.5, None], pa.float64(), [1.0, 2.5, None]),
+        ([D1, T1], pa.timestamp("us"), [dt.datetime(2024, 1, 1), T1]),
+        # Anything else is exact text: never a number read as a date, a flag as a number.
+        ([D1, 0], pa.string(), ["2024-01-01", "0"]),
+        ([D1, 45000.5], pa.string(), ["2024-01-01", "45000.5"]),
+        ([T1, 0], pa.string(), ["2024-01-02 15:45:00", "0"]),
+        ([dt.time(9, 30), T1], pa.string(), ["09:30:00", "2024-01-02 15:45:00"]),
+        ([dt.timedelta(hours=1), 3], pa.string(), ["1:00:00", "3"]),
+        ([True, 1, 0.5], pa.string(), ["True", "1", "0.5"]),
+        ([D1, T1, "n/a"], pa.string(), ["2024-01-01", "2024-01-02 15:45:00", "n/a"]),
+        ([0, "#DIV/0!", None], pa.string(), ["0", "#DIV/0!", None]),
+        ([2**70, 1], pa.string(), [str(2**70), "1"]),
+        ([2**60, 1.5], pa.string(), [str(2**60), "1.5"]),
+        ([Decimal("1.50")], pa.string(), ["1.50"]),
+    ],
+)  # fmt: skip
+def test_column_types_lose_no_value(
+    cells: list[object], expected_type: pa.DataType, expected: list[object]
+) -> None:
+    array = _to_arrow_array(cells)
+
+    assert array.type == expected_type
+    assert array.to_pylist() == expected
+
+
+def test_xlsx_numbers_in_a_date_column_are_kept_as_written(tmp_path: Path) -> None:
+    rows: list[list[object]] = [
+        ["when", "amount", "flag", "note", "formula", "id"],
+        [T1, 10, True, "first", "=1+1", 1],
+        [0, 10.5, False, None, "=A2*2", 2],
+        [None, None, None, "third", None, 3],
+        [dt.datetime(2024, 2, 1), 7, True, "fourth", None, 4],
+    ]
+
+    result = ingest(_xlsx(tmp_path, rows), FileFormat.XLSX, LIMITS)
+
+    assert _types(result) == {
+        "when": "string",  # a 0 among dates: the column is text, the 0 is not 1970-01-01
+        "amount": "double",
+        "flag": "bool",
+        "note": "string",
+        "formula": "string",  # formulas without a cached value are missing, never evaluated
+        "id": "int64",
+    }
+    assert result.table.column("when").to_pylist() == [
+        "2024-01-02 15:45:00", "0", None, "2024-02-01 00:00:00",
+    ]  # fmt: skip
+    assert result.table.column("amount").to_pylist() == [10.0, 10.5, None, 7.0]
+    assert result.table.column("formula").to_pylist() == [None, None, None, None]
+
+
 def test_xlsx_mixed_type_column_becomes_text(tmp_path: Path) -> None:
     rows: list[list[object]] = [["value", "n"], [1, 1], ["two", 2], [3.5, 3], [None, 4]]
 
@@ -291,3 +361,22 @@ def test_parquet_roundtrip_preserves_schema_and_rows(tmp_path: Path) -> None:
     assert back.equals(result.table)
     assert back.column("revenue").to_pylist() == [21.0, 59.99, 31.5, 20.0, 119.98]
     assert isinstance(back, pa.Table)
+
+
+def test_running_out_of_memory_while_parsing_a_workbook_is_not_called_malformed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Under the upload child's memory limit, a MemoryError must reach the isolation layer (the
+    # limit error), not become "the file could not be parsed".
+    from app.services.data import ingestion
+
+    def no_memory(*_: object, **__: object) -> None:
+        raise MemoryError
+
+    path = _xlsx(tmp_path, [["a"], [1]])
+    monkeypatch.setattr(ingestion, "collect_columns", no_memory)
+    with pytest.raises(MemoryError):
+        ingest(path, FileFormat.XLSX, LIMITS)
+    monkeypatch.setattr(ingestion, "load_workbook", no_memory)
+    with pytest.raises(MemoryError):
+        ingest(path, FileFormat.XLSX, LIMITS)

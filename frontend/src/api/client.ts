@@ -2,7 +2,7 @@
 // {"error": {code, message, request_id, details}} and becomes an ApiError; nothing else
 // (stack traces, raw bodies) is ever surfaced.
 
-import { clearSession, getToken } from "../auth/tokenStore";
+import { endSession, getToken, sessionGeneration } from "../auth/tokenStore";
 import type { ErrorBody } from "./types";
 
 export const API_BASE = "/api/v1";
@@ -33,11 +33,13 @@ function errorBody(parsed: unknown): Partial<ErrorBody> {
   return {};
 }
 
-export function toApiError(status: number, parsed: unknown): ApiError {
+/** `sentWith`: the session the request was sent with (sessionGeneration), null without one. */
+export function toApiError(status: number, parsed: unknown, sentWith: number | null): ApiError {
   const body = errorBody(parsed);
-  if (status === 401 && !body.code?.startsWith("INVALID_CREDENTIALS")) {
-    // Expired, revoked or forged token: the session is over.
-    clearSession();
+  if (status === 401 && sentWith !== null && !body.code?.startsWith("INVALID_CREDENTIALS")) {
+    // Expired, revoked or forged token: the session it was sent with is over (a newer one,
+    // after logging in again meanwhile, stays).
+    endSession(sentWith);
   }
   return new ApiError(status, body);
 }
@@ -61,6 +63,7 @@ export async function request<T>(
   const headers: Record<string, string> = { Accept: "application/json" };
   if (options.body !== undefined) headers["Content-Type"] = "application/json";
   const token = options.auth === false ? null : getToken();
+  const sentWith = token ? sessionGeneration() : null;
   if (token) headers.Authorization = `Bearer ${token}`;
 
   let response: Response;
@@ -86,6 +89,6 @@ export async function request<T>(
       parsed = null; // e.g. an HTML error page from a proxy: never shown to the user
     }
   }
-  if (!response.ok) throw toApiError(response.status, parsed);
+  if (!response.ok) throw toApiError(response.status, parsed, sentWith);
   return { status: response.status, data: parsed as T };
 }

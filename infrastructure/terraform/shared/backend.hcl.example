@@ -1,0 +1,3 @@
+# terraform init -backend-config=backend.hcl   (copy to backend.hcl; it holds no secret)
+bucket = "ada-terraform-state-<account id>"
+region = "eu-north-1"

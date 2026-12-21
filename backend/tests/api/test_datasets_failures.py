@@ -117,15 +117,18 @@ def test_database_failure_after_upload_removes_stored_objects(
 
 
 def test_profiling_failure_still_stores_the_dataset(
-    api_client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
+    db_settings: Settings, database: Database, storage: S3ObjectStorage,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:  # fmt: skip
     def broken_profiler(*args: object, **kwargs: object) -> None:
         raise RuntimeError("secret-cell-value broke the profiler")
 
-    monkeypatch.setattr("app.services.datasets.profile_table", broken_profiler)
-    headers = register_and_login(api_client, "a@example.com")
-
-    response = upload(api_client, headers, SALES_CSV.encode())
+    # Profiling runs in the upload's child process; inline here, so the broken one is used.
+    monkeypatch.setattr("app.services.data.processing.profile_table", broken_profiler)
+    inline = db_settings.model_copy(update={"data_isolation": "inline"})
+    with TestClient(create_app(inline, database, storage)) as api_client:
+        headers = register_and_login(api_client, "a@example.com")
+        response = upload(api_client, headers, SALES_CSV.encode())
 
     assert response.status_code == 201
     version = response.json()["version"]

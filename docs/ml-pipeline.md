@@ -32,10 +32,10 @@ flowchart TD
     p -->|"unusable answer,<br/>attempts left"| p
     p --> v["ml_validator<br/>structure + schema/profile rules"]
     v -->|"invalid, attempts left<br/>(plan + issues)"| p
-    v -->|valid| t["ml_trainer → MLService.train<br/>(owner-bound tool)"]
-    t --> prep["prepare: invalid targets removed,<br/>hard rules, warnings"]
-    prep --> iso["isolated process<br/>time + memory limits"]
-    iso --> split["seeded split 70/15/15<br/>stratified for classification"]
+    v -->|valid| t["ml_trainer → MLService.train<br/>(owner-bound tool, training slot)"]
+    t --> iso["isolated process<br/>time + memory limits, killed if the slot is lost"]
+    iso --> prep["read target + features,<br/>prepare: invalid targets removed,<br/>hard rules, warnings"]
+    prep --> split["seeded split 70/15/15<br/>stratified for classification"]
     split --> cand["baseline + candidates<br/>Pipeline(preprocess → model) fitted on train"]
     cand --> sel["select by validation metric"]
     sel --> test["selected model on test split (once)"]
@@ -102,7 +102,8 @@ family is kept and a warning says so.
 
 1. Data is read through the same owner-scoped path as the analytical engine: the version is
    resolved by owner, its Parquet copy (key checked against the version prefix) is
-   downloaded, and only the target and feature columns are read.
+   downloaded, and only the target and feature columns are read, in the training process
+   (below), not in the API or worker process.
 2. **Invalid target rule:** rows whose target is missing (and for regression NaN or ±∞) are
    removed and counted (`rows_dropped`, warning `ml_dropped_target_rows`). No other row is
    removed; missing *feature* values are imputed inside the pipeline.
@@ -162,7 +163,7 @@ actual (scatter) and residual distribution (histogram).
 
 | What | How |
 |---|---|
-| Server | `mlflow` Compose service (official image + psycopg2 + boto3, non-root), UI on `http://localhost:${MLFLOW_PORT}` (5000) |
+| Server | `mlflow` Compose service (official image + psycopg 3 + boto3, non-root), UI on `http://localhost:${MLFLOW_PORT}` (5000) |
 | Backend store | the `mlflow` database in the Compose PostgreSQL (separate from the app schema) |
 | Artifacts | `s3://$AWS_S3_BUCKET/mlflow/` in the S3 emulator, **proxied by the server** (the API needs no S3 credentials for MLflow) |
 | Experiment | `MLFLOW_EXPERIMENT_NAME` (`ai-data-analyst`) |
@@ -199,8 +200,18 @@ the other.
   MLflow is never queried to decide access.
 * **Inference** (`POST /api/v1/models/{id}/predictions`): owner-scoped lookup → rows must
   contain exactly the model's features with values of the right kind (null allowed) →
-  the verified pipeline (cached in-process, 8 models) predicts → class plus per-class
+  the verified pipeline (kept in memory per process, least recently used evicted first:
+  `ML_MODEL_CACHE_SIZE` models, 8 by default, 0 = load on every request; concurrent requests for a
+  model not in memory share one download and integrity check) predicts → class plus per-class
   probabilities, or a number. At most `ML_MAX_PREDICTION_ROWS` (1,000) rows per request.
+  A download cannot take longer than the MLflow timeout times its attempts plus a minute; a
+  request waiting for a download past that answers `503 ML_TRACKING_UNAVAILABLE` instead of
+  downloading the model again, and the next request may start one new download in place of
+  the stuck one. A hanging download's thread cannot be killed, so it keeps its place: at most
+  `ML_MAX_MODEL_LOADS` (2) downloads and checks run at once per process, hanging ones
+  included, and a request that finds no free place waits for one within the same bound, then
+  answers 503. A load that ends late is still verified before it is cached (tested with
+  downloads held open by the test).
 
 ## 9. Resource limits
 
@@ -216,11 +227,20 @@ the other.
 | model size | `ML_MAX_MODEL_MB` | 50 | after serialisation |
 | threads | `ML_THREADS` | 2 | `n_jobs`, BLAS/OpenMP pools capped with threadpoolctl |
 | prediction rows | `ML_MAX_PREDICTION_ROWS` | 1,000 | per request |
+| models in memory | `ML_MODEL_CACHE_SIZE` | 8 | per API process; more are loaded and verified again |
+| model loads at once | `ML_MAX_MODEL_LOADS` | 2 | per process, hanging downloads included |
+| training answer | four times `ML_MAX_MODEL_MB` plus 64 MiB | 264 MiB | read in pieces between the slot, cancellation and time checks; larger is refused unread (`ML_MODEL_TOO_LARGE`) |
 
 Training runs in a separate process forked from a `forkserver` that preloads the training
 module (no inherited threads or connections; native libraries are loaded before the memory
-limit applies). The child has no network, database or storage access and reports failures
-as codes, never tracebacks. Questions that train (`ml` jobs) run in a Celery worker with the
+limit applies). Everything that holds the training data runs there: the parent downloads the
+version's Parquet copy into its temporary directory; the child reads the target and feature
+columns, prepares them and fits; the parent gets back the fitted pipeline, the outcome and 20
+prepared rows for the model's signature, then saves the model and logs to MLflow. The child
+has no network, database or storage access and reports failures as codes, never tracebacks.
+It runs only while the request or job holds the training slot: a lost slot, a cancelled job
+or a job past its deadline kills it at once
+([security.md](security.md#7-admission-control-what-it-guarantees-and-where-that-ends)). Questions that train (`ml` jobs) run in a Celery worker with the
 same runner and limits ([jobs.md](jobs.md)); the worker image puts `/app` on `PYTHONPATH` so
 the training process can import the application. `POST /datasets/{id}/models` (an explicit
 MLPlan) still trains synchronously in the request, bounded by the same limits.
@@ -236,3 +256,8 @@ MLPlan) still trains synchronously in the request, bounded by the same limits.
 - MLflow runs are not deleted when a dataset is deleted (the app row cascades; MLflow
   cleanup is a later hardening task). The local MLflow server has no authentication and is
   bound to localhost (a cloud deployment must add authentication).
+- The MLflow server's job system is switched off (`MLFLOW_SERVER_ENABLE_JOB_EXECUTION` and
+  `MLFLOW_SERVER_JOB_ENABLE_PERIODIC_TASKS` are `false` in its image). MLflow 3 starts it by
+  default for its GenAI features (LLM evaluation, scorers, prompt optimisation): a job runner
+  and seven queue consumers, each a Python process, about 1.3 GiB in all (1,734 MiB idle
+  before, 360 MiB after). Tracking, artifacts, model downloads and the UI do not use it.

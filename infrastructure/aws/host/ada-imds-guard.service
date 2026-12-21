@@ -1,0 +1,8 @@
+# Re-applies the IMDS guard if anything removed a rule, and records it (ada-imds-guard watch).
+# The guard itself runs before every start of Docker (docker.service.d/10-ada.conf).
+[Unit]
+Description=ADA: check the IMDS guard and restore it if a rule went missing
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ada-imds-guard watch

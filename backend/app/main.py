@@ -16,8 +16,14 @@ from app.api.router import api_v1_router
 from app.api.routes import health
 from app.api.routes.datasets import UPLOAD_PATH
 from app.core.config import Settings, get_settings
-from app.core.counters import CounterStore, build_counter_store
+from app.core.counters import (
+    CounterStore,
+    build_counter_store,
+    for_rate_limits,
+    for_usage_limits,
+)
 from app.core.errors import register_exception_handlers
+from app.core.isolation import start_fork_server
 from app.core.logging import configure_logging
 from app.core.middleware import (
     REQUEST_ID_HEADER,
@@ -77,10 +83,12 @@ def create_app(
     if job_queue is None and settings.celery_broker_url is not None:
         job_queue = CeleryJobQueue(build_celery_app(settings))
     # Rate limits and the LLM usage limit share the broker's Redis (no network call here).
-    counter_store = counters or build_counter_store(settings)
+    counter_store = counters if counters is not None else build_counter_store(settings)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        if "process" in (settings.ml_isolation, settings.data_isolation):
+            start_fork_server()  # before any request: heavy steps never wait for it
         logger.info(
             "application_startup",
             extra={
@@ -110,8 +118,12 @@ def create_app(
     app.state.storage = object_storage
     app.state.ml_tracker = ml_tracker
     app.state.job_queue = job_queue
-    app.state.rate_limiter = RateLimiter(counter_store, enabled=settings.rate_limit_enabled)
-    app.state.llm_usage = LLMUsageLimiter(counter_store, settings.llm_daily_call_limit_per_user)
+    app.state.rate_limiter = RateLimiter(
+        for_rate_limits(counter_store), enabled=settings.rate_limit_enabled
+    )
+    app.state.llm_usage = LLMUsageLimiter(
+        for_usage_limits(counter_store), settings.llm_daily_call_limit_per_user
+    )
 
     register_exception_handlers(app)
 

@@ -1,0 +1,21 @@
+# Copy to terraform.tfvars (git-ignored) and fill in at G1. Nothing here is secret, but the
+# values are specific to the owner's account: confirm each against the console first.
+state_bucket                    = "ada-terraform-state-<account id>"
+availability_zone               = "eu-north-1a"
+ami_id                          = "ami-<AL2023 x86_64 in eu-north-1, from the SSM public parameter>"
+expires_on                      = "<YYYY-MM-DD, a few days after the planned acceptance run>"
+compose_version                 = "v<X.Y.Z>"
+compose_sha256                  = "<sha256 of docker-compose-linux-x86_64 from that release's checksum file>"
+# D16: the identities the account actually has, as IAM sees them (aws:PrincipalArn), never an
+# sts session ARN:
+#   the new AWS sign-in (`aws login`, Free plan projects): the project's role, its path included
+#     (aws iam get-role --role-name AccountFullAccessRole --query Role.Arn --output text)
+#     arn:aws:iam::<account id>:role/managed/AccountFullAccessRole       -> "sign_in_role"
+#   IAM Identity Center: the permission set's role
+#     arn:aws:iam::<account id>:role/aws-reserved/sso.amazonaws.com/<region>/AWSReservedSSO_<set>_*
+#                                                                        -> "identity_center"
+#   an IAM user with MFA: arn:aws:iam::<account id>:user/<name>          -> "iam_user_with_mfa"
+admin_principal_arns            = ["arn:aws:iam::<account id>:role/managed/AccountFullAccessRole"]
+restore_operator_identity       = "sign_in_role" # or "identity_center", "iam_user_with_mfa"
+restore_operator_principal_arns = ["arn:aws:iam::<account id>:role/managed/AccountFullAccessRole"]
+alert_email                     = ""

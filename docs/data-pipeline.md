@@ -28,6 +28,7 @@ sequenceDiagram
     API->>API: sanitise filename (display only), extension and declared-MIME allowlists
     API->>FS: spool to upload.csv / upload.xlsx in 1 MiB chunks, with sha256 and size limit
     API->>FS: sniff content (CSV UTF-8 with no NUL bytes, XLSX zip-bomb/macro/encryption checks)
+    Note over API,FS: upload slot held; a child process does the next three steps
     API->>API: parse to Arrow (pyarrow.csv / openpyxl read-only), normalise columns, enforce row/column limits
     API->>FS: write data.parquet (zstd)
     API->>API: profile the Arrow table (pyarrow.compute)
@@ -39,6 +40,22 @@ sequenceDiagram
     end
     API-->>U: 201 {dataset, version incl. schema + profile}
 ```
+
+Parsing, the Parquet copy and profiling hold the whole table in memory, so they hold an upload
+slot and run in a child process forked from the fork server (`app/services/data/processing.py`,
+`DATA_ISOLATION=process`, required in production). The child reads the spooled file and writes
+`data.parquet` in the request's temporary directory and returns only a small report (row and
+column counts, the column schema, the profile); errors come back as the same error codes and
+messages. The API process never holds a parsed table, and the child is killed at once if the
+slot is lost ([security.md](security.md#7-admission-control-what-it-guarantees-and-where-that-ends)).
+Analytical queries read their columns and execute in such a child too.
+
+The size, row and column limits bound the input, not the memory parsing and profiling take:
+that grows with the data (types, wide string columns, XLSX shared strings, the profiling
+sample). `UPLOAD_MAX_MEMORY_MB` (0 = off, the default) caps the upload child's memory,
+counted from its size when it starts; above it the upload answers `422 DATASET_LIMIT_EXCEEDED`
+and nothing is stored (tested). Set it from measurements on the target server
+([security.md](security.md#8-memory-what-is-limited-and-what-is-not)).
 
 Deletion runs the other way round: the rows are deleted and committed first, then the
 objects under `datasets/{dataset_id}/` are removed. In both directions the worst case after a
@@ -66,8 +83,8 @@ type only.
 
 | Step | CSV | XLSX |
 |---|---|---|
-| Reader | `pyarrow.csv.read_csv`, delimiter sniffed from the first 64 KiB (`, ; \t \|`), quoted newlines supported | openpyxl streaming rows, first worksheet, first non-blank row is the header |
-| Types | inferred by Arrow over the whole file (a late non-numeric value correctly turns a column into text) | cell types kept (numbers, booleans, datetimes); a column with mixed types becomes text; `date`+`datetime` mixes are promoted to datetime (Arrow would otherwise silently drop the time) |
+| Reader | `pyarrow.csv.read_csv`, delimiter sniffed from the first 64 KiB (`, ; \t \|`), quoted newlines supported | openpyxl streaming rows, first worksheet, first non-blank row is the header; every 100,000 cells become Arrow arrays (the columns are exactly those of one pass over all rows), so memory follows the compact Arrow data rather than one Python object per cell: 362 MiB instead of 668 MiB for the largest file the limits allow (9.4 million cells) |
+| Types | inferred by Arrow over the whole file (a late non-numeric value correctly turns a column into text) | cell types kept (numbers, booleans, dates, datetimes, times, durations, text). A column keeps a type only when combining its cells loses nothing: whole numbers with decimals become decimals, dates with datetimes become datetimes at midnight. **Any other mix becomes text, every cell written exactly as it was** (a `0` among dates stays `"0"`, `True` among numbers stays `"True"`); left to itself Arrow would read the 0 as 1970-01-01 or drop a datetime's time. Formulas are never evaluated: a cell without a cached value is missing |
 | Missing values | `""`, `NA`, `N/A`, `n/a`, `NULL`, `null`, `NaN`, `nan`, `None`, `#N/A` become null | empty or blank cells become null; blank rows are skipped |
 | Columns | names trimmed, whitespace collapsed, control characters removed, max 128 chars; blank names become `column_N`; duplicates (case-insensitive) become `name_2`, `name_3`. The original header is kept as `source_name` | same |
 | All-empty column | stored as `string` (not Arrow `null`) for downstream tools | same |

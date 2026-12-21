@@ -1,7 +1,7 @@
 // Typed wrappers for the backend endpoints the UI uses (see docs/api.md). No endpoint or
 // field here is invented: each mirrors an implemented route.
 
-import { getToken } from "../auth/tokenStore";
+import { getToken, sessionGeneration } from "../auth/tokenStore";
 import { API_BASE, ApiError, NETWORK_ERROR, request, toApiError } from "./client";
 import type {
   Dataset,
@@ -104,6 +104,7 @@ export function uploadDataset(
     xhr.open("POST", `${API_BASE}/datasets/upload`);
     xhr.setRequestHeader("Accept", "application/json");
     const token = getToken();
+    const sentWith = token ? sessionGeneration() : null;
     if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable) options.onProgress?.(event.loaded / event.total);
@@ -111,7 +112,7 @@ export function uploadDataset(
     xhr.onload = () => {
       const parsed = parseJson(xhr.responseText);
       if (xhr.status >= 200 && xhr.status < 300) resolve(parsed as DatasetUploadResponse);
-      else reject(toApiError(xhr.status, parsed));
+      else reject(toApiError(xhr.status, parsed, sentWith));
     };
     xhr.onerror = () =>
       reject(new ApiError(0, { code: NETWORK_ERROR, message: "The server could not be reached." }));

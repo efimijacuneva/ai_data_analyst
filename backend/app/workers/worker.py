@@ -12,7 +12,7 @@ from celery import Celery
 
 from app.agents.demo import demo_responder
 from app.core.config import Settings
-from app.core.counters import build_counter_store
+from app.core.counters import build_counter_store, for_usage_limits
 from app.db.database import Database
 from app.llm.base import LLMProvider
 from app.llm.factory import build_llm_provider
@@ -98,7 +98,7 @@ def create_worker(
         ml_tracker=ml_tracker,
         tracer=workflow_tracer,
         llm_usage=LLMUsageLimiter(
-            build_counter_store(settings), settings.llm_daily_call_limit_per_user
+            for_usage_limits(build_counter_store(settings)), settings.llm_daily_call_limit_per_user
         ),
     )
     runtime = WorkerRuntime(

@@ -1,0 +1,3 @@
+# Copy to terraform.tfvars (git-ignored). Nothing here is secret.
+region      = "eu-north-1"
+alert_email = "" # where the budget alerts go (D18); empty: no notification

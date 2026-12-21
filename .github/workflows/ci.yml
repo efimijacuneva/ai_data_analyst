@@ -100,9 +100,11 @@ jobs:
         run: docker build --tag ai-data-analyst-frontend:ci frontend
 
   images:
-    name: Runtime images build
+    name: Runtime images build and scan
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
+    env:
+      TRIVY_IMAGE: aquasec/trivy@sha256:790fd66d1697395d8693d1acaa1ea702406a20f109b6fc7bac8db623eca6c06c # 0.76.1
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -112,3 +114,41 @@ jobs:
 
       - name: MLflow server image
         run: docker build --tag ai-data-analyst-mlflow:ci infrastructure/docker/mlflow
+
+      - name: Frontend image
+        run: docker build --tag ai-data-analyst-frontend:ci frontend
+
+      - name: Host bundle image
+        run: docker build -f infrastructure/aws/host-bundle.Dockerfile --tag ai-data-analyst-host:ci .
+
+      - name: Vulnerability scan (fails on fixable CRITICAL; HIGH reported, assessed by hand)
+        # D9: a fixable CRITICAL fails the build. HIGH findings are listed for review in the job
+        # log and must be assessed before a release is deployed (docs/aws.md, "Image scanning").
+        run: |
+          status=0
+          for image in backend mlflow frontend host; do
+            echo "== ai-data-analyst-$image:ci"
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" image --quiet \
+              --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code 1 \
+              "ai-data-analyst-$image:ci" || status=1
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" image --quiet \
+              --scanners vuln --severity HIGH --ignore-unfixed --exit-code 0 --format table \
+              "ai-data-analyst-$image:ci"
+          done
+          exit "$status"
+
+  infrastructure:
+    name: Infrastructure (Terraform, scripts, compose, workflows)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Backend dev image (runs the infrastructure tests)
+        run: docker build --target dev --tag ai-data-analyst-backend:dev backend
+
+      - name: Every infrastructure check (no AWS credentials, no plan)
+        # terraform fmt/validate, trivy config, ShellCheck, the production compose config,
+        # the host scripts' and acceptance harness's tests, actionlint.
+        run: sh infrastructure/aws/validate.sh

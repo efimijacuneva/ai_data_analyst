@@ -159,11 +159,11 @@ Module map (modules exist only once implemented; no empty placeholders):
 
 | Package | Key modules | Status |
 |---|---|---|
-| `core/` | `config.py`, `logging.py`, `middleware.py`, `errors.py`, `security.py` | implemented |
+| `core/` | `config.py`, `logging.py`, `middleware.py`, `errors.py`, `security.py`, `admission.py` (slots shared through Redis, leases, revocation), `isolation.py` (heavy steps in killable child processes) | implemented |
 | `db/` | `base.py`, `database.py`, `models/*.py`, `repositories/*.py`; migrations in `backend/migrations/` | implemented |
 | `api/` | `routes/health.py`, `auth.py`, `datasets.py`, `analysis.py` (engine), `jobs.py`, `models.py`, `dependencies.py` | implemented |
 | `services/storage` | `base.py` (ObjectStorage protocol, key validation), `keys.py`, `s3.py`, `init_bucket.py` | implemented |
-| `services/data` | `formats.py`, `errors.py`, `uploads.py` (receive and sniff), `ingestion.py`, `profiling.py`; use cases in `services/datasets.py` | implemented |
+| `services/data` | `formats.py`, `errors.py`, `uploads.py` (receive and sniff), `ingestion.py`, `profiling.py`, `processing.py` (parse, Parquet copy and profile, in a child process); use cases in `services/datasets.py` | implemented |
 | `services/analysis` | `plan.py` (DSL), `types.py`, `compiler.py`, `executor.py` (DuckDB sandbox), `results.py`, `service.py` (`AnalysisEngine`), `errors.py` | implemented |
 | `agents/` | `state.py`, `models.py`, `planner.py` (Planner protocol, LLM and deterministic planners), `routing.py` (intent routing), `outputs.py` (the only model-produced structures), `prompts.py` (versioned prompts), `narrative.py` + `grounding.py` (grounded report), `demo.py` (offline demo model), `tools.py` (owner-bound tools), `nodes.py`, `graph.py` (topology + routing), `visualization.py`, `report.py`, `workflow.py` (wiring), `outcome.py` (the published job outcome); the ML route | implemented |
 | `llm/` | `base.py` (LLMProvider protocol), `factory.py` (the only provider switch), `providers/anthropic.py`, `providers/openai_compatible.py`, `providers/fake.py`, `structured.py` (parsing, call records), `schema.py` (constrained-decoding schema derivation), `prompting.py` (data blocks), `errors.py` | implemented |
@@ -321,21 +321,20 @@ flowchart LR
         img["images job<br/>backend runtime, MLflow"]
     end
 
-    ci -- "all green, main branch only (planned)" --> cd
+    ci -- "green, then by hand" --> cd
 
-    subgraph cd["CD workflow (planned)"]
+    subgraph cd["Release and deployment: the owner's laptop, aws login session (ADR-037)"]
         direction TB
-        tf[terraform fmt + validate] --> oidc["Assume AWS role via GitHub OIDC<br/>no stored AWS keys"]
-        oidc --> push["Build and push images to ECR<br/>tags: git SHA + semver"]
-        push --> deploy["Deploy: update EC2 via SSM<br/>pull the tagged images, restart"]
-        deploy --> smoke["Smoke test /health and /ready"]
+        push["release.ps1: build if new, scan, push to ECR<br/>tag sha-commit, immutable"] --> smoke["pull by digest, scan again,<br/>smoke the production stack"]
+        smoke --> deploy["deploy.ps1: SSM document on the instance<br/>install by digest, drained switch, verify"]
     end
 ```
 
 CI uses no secrets: the stack gets throwaway credentials per run, the LLM is the offline fake
-provider, permissions are read-only, and nothing is deployed. Once CD exists, deployment will
-run only after CI succeeds on `main`, with images tagged by the immutable git SHA so every
-deploy traces back to an exact commit and can be rolled back.
+provider, permissions are read-only, and nothing is deployed. No CI job holds AWS access (the
+account's Free plan refuses the OIDC provider that would need, and a stored key is ruled out):
+the owner releases and deploys from the laptop, with images tagged by the immutable git SHA so
+every deploy traces back to an exact commit and can be rolled back.
 
 ## 7. Related documents
 

@@ -2,6 +2,8 @@
 and the per-user daily LLM limit (no Redis, no network, no real LLM)."""
 
 import datetime as dt
+import threading
+import time
 import uuid
 from ipaddress import ip_network
 from typing import Any
@@ -11,10 +13,15 @@ import redis
 
 from app.core.counters import (
     KEY_PREFIX,
+    MAX_STORE_CALLS,
+    SWEEP_EVERY,
     CounterStoreError,
+    GuardedCounterStore,
     MemoryCounterStore,
     RedisCounterStore,
     build_counter_store,
+    for_rate_limits,
+    for_usage_limits,
 )
 from app.core.rate_limit import (
     Limit,
@@ -33,6 +40,7 @@ from app.services.llm_usage import (
     LLMUsageUnavailableError,
 )
 from tests.conftest import make_settings
+from tests.process_helpers import wait_until
 
 
 class Clock:
@@ -71,6 +79,34 @@ def test_memory_windows_count_expire_and_reset() -> None:
     assert store.increment("k", 60) == 1  # a new window
     store.reset("k")
     assert store.get("k") == (0, 0)
+
+
+def test_memory_windows_stay_bounded_however_many_subjects_arrive(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    clock = Clock()
+    store = MemoryCounterStore(clock, max_keys=1_000)
+
+    for n in range(100_000):  # an address or account spray during a Redis outage
+        store.increment(f"rl:login-ip:{n}", 900)
+        assert store.window_count() <= 1_000
+
+    assert store.increment("rl:login-ip:99999", 900) == 2  # the newest windows are kept
+    assert [r.getMessage() for r in caplog.records].count("counter_windows_evicted") == 1
+
+
+def test_expired_memory_windows_are_swept_without_being_read_again() -> None:
+    clock = Clock()
+    store = MemoryCounterStore(clock)
+    for n in range(SWEEP_EVERY):
+        store.increment(f"old-{n}", 60)
+    clock.now += 61  # all of them expired; none is read again
+
+    for n in range(SWEEP_EVERY):
+        store.increment(f"new-{n}", 60)
+
+    assert store.window_count() == SWEEP_EVERY  # only the live windows are left
+    assert store.get("new-0") == (1, 60)
 
 
 def test_the_counter_store_follows_the_broker() -> None:
@@ -425,3 +461,156 @@ def test_a_disabled_limit_counts_nothing() -> None:
     limiter.consume(USER)
 
     assert store.get(f"llm-calls:{USER}:{dt.datetime.now(dt.UTC).date().isoformat()}") == (0, 0)
+
+
+# --- the shared store unreachable or hanging --------------------------------------------------
+
+
+class HangingStore:
+    """A shared store whose host is unreachable: each call blocks until the test lets it go."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.down = True
+        self.release = threading.Event()
+        self.inner = MemoryCounterStore()
+
+    def _reach(self) -> None:
+        self.calls += 1
+        if self.down:
+            self.release.wait(30)
+            raise CounterStoreError("TimeoutError")
+
+    def increment(self, key: str, window_seconds: int) -> int:
+        self._reach()
+        return self.inner.increment(key, window_seconds)
+
+    def get(self, key: str) -> tuple[int, int]:
+        self._reach()
+        return self.inner.get(key)
+
+    def reset(self, key: str) -> None:
+        self._reach()
+        self.inner.reset(key)
+
+
+def _store_threads() -> int:
+    return sum(thread.name == "counter-store" for thread in threading.enumerate())
+
+
+def test_only_a_shared_store_is_guarded() -> None:
+    memory = MemoryCounterStore()
+    shared = RedisCounterStore(redis.Redis(host="127.0.0.1", port=1))
+
+    assert for_rate_limits(memory) is memory
+    assert for_usage_limits(memory) is memory
+    assert isinstance(for_rate_limits(shared), GuardedCounterStore)
+    assert isinstance(for_usage_limits(shared), GuardedCounterStore)
+
+
+def test_while_the_store_hangs_limits_hold_in_the_process_and_cost_one_short_wait(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    clock, store = Clock(), HangingStore()
+    guarded = GuardedCounterStore(
+        store, wait_seconds=0.25, breaker_seconds=10, fallback=MemoryCounterStore(), clock=clock
+    )
+    limiter, limit = RateLimiter(guarded), Limit("login-account", 3, 900)
+    try:
+        started = time.monotonic()
+        limiter.hit(limit, "a@x.io")  # waits 0.25 s, then counts in the process
+        first = time.monotonic() - started
+        started = time.monotonic()
+        limiter.hit(limit, "a@x.io")
+        limiter.hit(limit, "a@x.io")
+        with pytest.raises(RateLimitedError):  # the limit still holds
+            limiter.hit(limit, "a@x.io")
+        rest = time.monotonic() - started
+    finally:
+        store.release.set()
+
+    assert 0.25 <= first < 0.4
+    assert rest < 0.05  # the breaker keeps every other call away from the store
+    assert store.calls == 1
+    [record] = [r for r in caplog.records if r.getMessage() == "counter_store_unavailable"]
+    assert record.fallback == "process"  # type: ignore[attr-defined]
+    assert "rate_limit_unavailable" not in caplog.text  # never failed open
+
+
+def test_after_the_breaker_one_call_checks_and_the_store_takes_over_again(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    clock, store = Clock(), HangingStore()
+    store.release.set()  # failing at once: a refused connection
+    guarded = GuardedCounterStore(
+        store, wait_seconds=0.25, breaker_seconds=10, fallback=MemoryCounterStore(), clock=clock
+    )
+
+    assert guarded.increment("k", 60) == 1  # counted in the process
+    clock.now += 9.9
+    assert guarded.increment("k", 60) == 2
+    assert store.calls == 1
+    clock.now += 0.2
+    assert guarded.increment("k", 60) == 3  # checked again: still down
+    assert store.calls == 2
+    store.down = False
+    clock.now += 10.1
+    with caplog.at_level("INFO"):
+        assert guarded.increment("k", 60) == 1  # back: the shared count, from where it was
+
+    assert store.calls == 3
+    assert guarded.get("k") == (1, 60)
+    assert store.calls == 4
+    assert "counter_store_recovered" in caplog.text
+
+
+def test_calls_in_flight_are_bounded() -> None:
+    store = HangingStore()
+    guarded = GuardedCounterStore(store, wait_seconds=0.25)  # no breaker, no fallback
+    errors: list[BaseException] = []
+    lock = threading.Lock()
+
+    def call() -> None:
+        try:
+            guarded.increment("k", 60)
+        except CounterStoreError as exc:
+            with lock:
+                errors.append(exc)
+
+    callers = [threading.Thread(target=call) for _ in range(3 * MAX_STORE_CALLS)]
+    try:
+        started = time.monotonic()
+        for thread in callers:
+            thread.start()
+        for thread in callers:
+            thread.join(5)
+        elapsed = time.monotonic() - started
+        blocked = _store_threads()
+    finally:
+        store.release.set()
+
+    assert len(errors) == 3 * MAX_STORE_CALLS  # every caller answered, none admitted on it
+    assert blocked <= MAX_STORE_CALLS
+    assert store.calls <= MAX_STORE_CALLS  # the rest were never started
+    assert elapsed < 1.0
+    assert wait_until(lambda: _store_threads() == 0, 5)
+    assert sum(str(e) == "too many store calls outstanding" for e in errors) >= 2 * MAX_STORE_CALLS
+
+
+def test_the_usage_limit_refuses_within_a_second_and_asks_again_next_time() -> None:
+    store = HangingStore()
+    limiter = LLMUsageLimiter(for_usage_limits(store), 5)
+    inner = _paid()
+    try:
+        started = time.monotonic()
+        with pytest.raises(LLMUsageUnavailableError):
+            limit_usage(inner, limiter, USER).complete(REQUEST)
+        elapsed = time.monotonic() - started
+    finally:
+        store.release.set()
+
+    assert 1.0 <= elapsed < 1.2
+    assert inner.requests == []  # fail closed
+    store.down = False
+    limit_usage(inner, limiter, USER).complete(REQUEST)  # no breaker: the next call is counted
+    assert limiter.used(USER) == 1

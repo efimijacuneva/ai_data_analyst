@@ -12,15 +12,16 @@ in either direction is an orphaned object, never a dangling reference.
 import logging
 import tempfile
 import uuid
-from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
-from typing import Any, BinaryIO
+from typing import BinaryIO
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.core.admission import Admission, get_admission
 from app.core.config import Settings
 from app.core.errors import BadRequestError, ConflictError, NotFoundError
+from app.core.isolation import StepDiedError, StepMemoryError, run_isolated
 from app.core.logging import bind_context
 from app.db.models.dataset import Dataset, DatasetVersion
 from app.db.repositories.datasets import DatasetRepository
@@ -32,8 +33,9 @@ from app.schemas.datasets import (
     DatasetVersionDetail,
     DatasetVersionSummary,
 )
-from app.services.data.ingestion import IngestedDataset, IngestionLimits, ingest, write_parquet
-from app.services.data.profiling import profile_table
+from app.services.data.errors import DatasetLimitExceededError
+from app.services.data.ingestion import IngestionLimits
+from app.services.data.processing import UploadReport, UploadTask, process_upload
 from app.services.data.uploads import receive_upload
 from app.services.storage import keys
 from app.services.storage.base import ObjectStorage, StorageUnavailableError
@@ -42,7 +44,6 @@ logger = logging.getLogger(__name__)
 
 PARQUET_CONTENT_TYPE = "application/vnd.apache.parquet"
 DEFAULT_DATASET_NAME = "Untitled dataset"
-PROFILING_FAILED_MESSAGE = "Profiling failed. The dataset was stored and can be profiled again."
 
 
 class DatasetNotFoundError(NotFoundError):
@@ -66,11 +67,19 @@ class DatasetVersionQuotaReachedError(ConflictError):
 
 
 class DatasetService:
-    def __init__(self, session: Session, storage: ObjectStorage, settings: Settings) -> None:
+    def __init__(
+        self,
+        session: Session,
+        storage: ObjectStorage,
+        settings: Settings,
+        *,
+        admission: Admission | None = None,
+    ) -> None:
         self._session = session
         self._storage = storage
         self._settings = settings
         self._datasets = DatasetRepository(session)
+        self._admission = admission or get_admission(settings)
 
     # --- upload ---------------------------------------------------------------
 
@@ -117,17 +126,23 @@ class DatasetService:
                 workdir=Path(workdir),
                 max_bytes=self._settings.max_upload_bytes,
             )
-            ingested = ingest(
-                received.path,
-                received.file_format,
-                IngestionLimits(
-                    max_rows=self._settings.dataset_max_rows,
-                    max_columns=self._settings.dataset_max_columns,
-                ),
-            )
             parquet_path = Path(workdir) / "data.parquet"
-            parquet_size = write_parquet(ingested.table, parquet_path)
-            profiling = self._profile(ingested)
+            # The file is on disk; parsing, the Parquet copy and profiling hold the data in
+            # memory, so they hold an upload slot and run in a child process that is killed
+            # if the slot is lost (DATA_ISOLATION). Only the small report comes back.
+            with self._admission.hold("upload"):
+                report = self._process(
+                    UploadTask(
+                        path=received.path,
+                        file_format=received.file_format,
+                        limits=IngestionLimits(
+                            max_rows=self._settings.dataset_max_rows,
+                            max_columns=self._settings.dataset_max_columns,
+                        ),
+                        parquet_path=parquet_path,
+                        profile_sample_rows=self._settings.profile_sample_rows,
+                    )
+                )
 
             original_key = keys.original_upload_key(
                 target_dataset_id, version_id, received.file_format
@@ -151,14 +166,11 @@ class DatasetService:
                         sha256=received.sha256,
                         original_object_key=original_key,
                         parquet_object_key=parquet_key,
-                        parquet_size_bytes=parquet_size,
-                        row_count=ingested.row_count,
-                        column_count=ingested.column_count,
-                        column_schema=[
-                            {"name": c.name, "source_name": c.source_name, "dtype": c.dtype}
-                            for c in ingested.columns
-                        ],
-                        **profiling,
+                        parquet_size_bytes=report.parquet_size,
+                        row_count=report.row_count,
+                        column_count=report.column_count,
+                        column_schema=report.column_schema,
+                        **report.profiling,
                     ),
                     name=name or _default_name(received.display_name),
                     description=description,
@@ -215,24 +227,20 @@ class DatasetService:
         self._session.refresh(dataset)
         return dataset, version
 
-    def _profile(self, ingested: IngestedDataset) -> dict[str, Any]:
+    def _process(self, task: UploadTask) -> UploadReport:
+        if self._settings.data_isolation == "inline":
+            return process_upload(task)
+        limit = self._settings.upload_max_memory_mb
         try:
-            profile = profile_table(ingested.table, sample_rows=self._settings.profile_sample_rows)
-        except Exception as exc:
-            # Type only: exception messages may quote cell values.
-            logger.error("profiling_failed", extra={"error_type": type(exc).__name__})
-            return {
-                "profiling_status": "failed",
-                "profile": None,
-                "profiling_error": PROFILING_FAILED_MESSAGE,
-                "profiled_at": None,
-            }
-        return {
-            "profiling_status": "completed",
-            "profile": profile.model_dump(mode="json"),
-            "profiling_error": None,
-            "profiled_at": datetime.now(UTC),
-        }
+            return run_isolated(process_upload, task, memory_mb=limit or None)
+        except (StepMemoryError, StepDiedError) as exc:
+            # A child that dies under a memory limit ran out of it in native code; without a
+            # limit a death is an internal error.
+            if isinstance(exc, StepDiedError) and not limit:
+                raise
+            raise DatasetLimitExceededError(
+                "Processing the file needed more memory than UPLOAD_MAX_MEMORY_MB allows."
+            ) from None
 
     def _remove_objects(self, prefix: str) -> None:
         try:

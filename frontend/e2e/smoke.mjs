@@ -26,6 +26,16 @@ function check(label, ok, detail = "") {
   if (!ok) failures.push(label);
 }
 
+/** Visible within the timeout (waits, unlike isVisible, which answers at once). */
+async function shows(locator, timeout = 15_000) {
+  try {
+    await locator.waitFor({ state: "visible", timeout });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // In the container the UI is reached as http://frontend:8080; browsers only honour some
 // headers (e.g. Cross-Origin-Opener-Policy) on trustworthy origins (HTTPS or localhost),
 // which is how users reach it. Treat this origin the same way.
@@ -75,7 +85,7 @@ try {
   await page.goto(`${BASE}/datasets`);
   check(
     "anonymous visitor lands on the login page",
-    await page.getByRole("heading", { name: "Log in", exact: true }).isVisible(),
+    await shows(page.getByRole("heading", { name: "Log in", exact: true })),
   );
   await page.getByRole("link", { name: "Create one" }).click();
   await page.getByRole("heading", { name: "Create an account", exact: true }).waitFor();
@@ -89,7 +99,7 @@ try {
   await page.getByLabel("Password", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Log in" }).click();
   await page.getByRole("heading", { name: "Datasets", exact: true }).waitFor();
-  check("logged in", await page.getByText(email).isVisible());
+  check("logged in", await shows(page.getByText(email)));
   check("token never in the URL", !page.url().includes("ey"));
 
   console.log("2. Upload sales.csv");

@@ -1,0 +1,11 @@
+# Daily at 03:00 UTC; a run missed while the instance was stopped happens at the next start.
+[Unit]
+Description=ADA: daily database backup
+
+[Timer]
+OnCalendar=*-*-* 03:00:00 UTC
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target

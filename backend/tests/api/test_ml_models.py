@@ -5,6 +5,8 @@ MLflow client is tested against a temporary SQLite store in the unit tests). Tra
 runs inline so the whole path is measured.
 """
 
+import threading
+import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -24,6 +26,7 @@ from app.workers.runner import JobRunner
 from tests.factories import DATASETS, register_and_login, upload
 from tests.job_fakes import InlineJobQueue, ask, succeeded
 from tests.ml_fakes import FakeTracker, synthetic_csv, synthetic_frame
+from tests.process_helpers import wait_until
 
 pytestmark = pytest.mark.integration
 
@@ -467,27 +470,299 @@ def test_unreadable_parquet_is_a_safe_error(
     assert "secret" not in response.text
 
 
-def test_model_cache_evicts_and_clears(
+def test_model_cache_capacity_comes_from_settings(
+    ml_settings: Settings,
+    database: Database,
+    storage: S3ObjectStorage,
     client: TestClient,
     owner: dict[str, str],
     dataset: str,
     tracker: FakeTracker,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from app.services.ml import service as ml_service
 
-    monkeypatch.setattr(ml_service, "_CACHE_SIZE", 1)
-    ml_service.clear_model_cache()
     first = train(client, owner, dataset, REGRESSION).json()["model_id"]
     second = train(client, owner, dataset, REGRESSION).json()["model_id"]
-
-    for model_id in (first, second, first):
-        assert predict(client, owner, model_id, [ROW]).status_code == 200
-
-    assert tracker.downloads == 3  # the first model was evicted by the second
     ml_service.clear_model_cache()
-    assert predict(client, owner, second, [ROW]).status_code == 200
-    assert tracker.downloads == 4
+    one_slot = ml_settings.model_copy(update={"ml_model_cache_size": 1})
+
+    with _client(one_slot, database, storage, ml_tracker=tracker) as small:
+        for model_id in (first, second, first):
+            assert predict(small, owner, model_id, [ROW]).status_code == 200
+        assert tracker.downloads == 3  # the first model was evicted by the second
+        ml_service.clear_model_cache()
+        assert predict(small, owner, second, [ROW]).status_code == 200
+        assert tracker.downloads == 4
+
+
+def test_a_load_is_logged_with_its_duration_and_a_cached_model_is_not_loaded(
+    ml_settings: Settings,
+    database: Database,
+    storage: S3ObjectStorage,
+    client: TestClient,
+    owner: dict[str, str],
+    model: dict[str, Any],
+    tracker: FakeTracker,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from app.services.ml import service as ml_service
+
+    ml_service.clear_model_cache()
+    with _client(ml_settings, database, storage, ml_tracker=tracker) as fresh:
+        caplog.clear()
+        assert predict(fresh, owner, model["model_id"], [ROW]).status_code == 200
+        assert predict(fresh, owner, model["model_id"], [ROW]).status_code == 200  # from the cache
+
+    loads = [r for r in caplog.records if r.getMessage() == "ml_model_loaded"]
+    assert len(loads) == 1
+    assert loads[0].model_id == model["model_id"]  # type: ignore[attr-defined]
+    assert loads[0].load_seconds >= 0  # type: ignore[attr-defined]
+
+
+def test_model_cache_can_be_switched_off(
+    ml_settings: Settings,
+    database: Database,
+    storage: S3ObjectStorage,
+    client: TestClient,
+    owner: dict[str, str],
+    model: dict[str, Any],
+    tracker: FakeTracker,
+) -> None:
+    from app.services.ml import service as ml_service
+
+    ml_service.clear_model_cache()
+    no_cache = ml_settings.model_copy(update={"ml_model_cache_size": 0})
+
+    with _client(no_cache, database, storage, ml_tracker=tracker) as uncached:
+        responses = [predict(uncached, owner, model["model_id"], [ROW]) for _ in range(3)]
+
+    assert [response.status_code for response in responses] == [200, 200, 200]
+    assert len({str(response.json()["predictions"]) for response in responses}) == 1
+    assert tracker.downloads == 3  # loaded and hash-verified on every request
+    assert not ml_service._model_cache  # nothing was kept
+
+
+class _GatedTracker:
+    """Holds every model download until released, and counts the downloads started."""
+
+    def __init__(self, inner: FakeTracker) -> None:
+        self.inner = inner
+        self.release = threading.Event()
+        self.started = 0
+        self.running = self.most_at_once = 0
+        self._lock = threading.Lock()
+
+    def download_model(self, run_id: str, destination: Path) -> Path:
+        with self._lock:
+            self.started += 1
+            self.running += 1
+            self.most_at_once = max(self.most_at_once, self.running)
+        try:
+            assert self.release.wait(10), "the test never released the download"
+            return self.inner.download_model(run_id, destination)
+        finally:
+            with self._lock:
+                self.running -= 1
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.inner, name)
+
+
+class _CountingEvent(threading.Event):
+    """An event that counts the requests waiting on it (a model load's waiters)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.waiting = 0
+        self._count_lock = threading.Lock()
+
+    def wait(self, timeout: float | None = None) -> bool:
+        with self._count_lock:
+            self.waiting += 1
+        return super().wait(timeout)
+
+
+def _counted_loads(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """Every model load from now on, with a count of the requests waiting for it."""
+    from app.services.ml import service as ml_service
+
+    loads: list[Any] = []
+
+    class CountedLoad(ml_service._Load):
+        def __init__(self) -> None:
+            super().__init__()
+            self.done = _CountingEvent()
+            loads.append(self)
+
+    monkeypatch.setattr(ml_service, "_Load", CountedLoad)
+    return loads
+
+
+def _start_predictions(
+    database: Database, storage: S3ObjectStorage, settings: Settings, tracker: _GatedTracker,
+    owner_id: uuid.UUID, model_ids: list[str], results: list[Any], offset: int = 0,
+) -> list[threading.Thread]:  # fmt: skip
+    from app.services.ml.service import MLService
+
+    def run(index: int) -> None:
+        try:
+            with database.session() as session:
+                service = MLService(session, storage, settings, tracker=tracker)
+                result = service.predict(owner_id, uuid.UUID(model_ids[index]), [ROW])
+                results[offset + index] = [p.model_dump() for p in result.predictions]
+        except Exception as exc:  # collected: the assertions decide
+            results[offset + index] = exc
+
+    threads = [threading.Thread(target=run, args=(i,)) for i in range(len(model_ids))]
+    for thread in threads:
+        thread.start()
+    return threads
+
+
+def _predict_concurrently(
+    database: Database, storage: S3ObjectStorage, settings: Settings, tracker: _GatedTracker,
+    owner_id: uuid.UUID, model_ids: list[str], monkeypatch: pytest.MonkeyPatch,
+) -> list[Any]:  # fmt: skip
+    """All requests at once. The downloads are released only once every other request for a
+    model being downloaded waits for it: counted, not slept for."""
+    loads = _counted_loads(monkeypatch)
+    results: list[Any] = [None] * len(model_ids)
+    threads = _start_predictions(database, storage, settings, tracker, owner_id, model_ids, results)
+    models = len(set(model_ids))
+
+    def all_waiting() -> bool:
+        waiting = sum(load.done.waiting for load in loads)
+        return tracker.started == models and waiting == len(model_ids) - models
+
+    assert wait_until(all_waiting, 20), (tracker.started, [load.done.waiting for load in loads])
+    tracker.release.set()
+    for thread in threads:
+        thread.join(30)
+    return results
+
+
+def _owner_id(client: TestClient, owner: dict[str, str]) -> uuid.UUID:
+    return uuid.UUID(client.get("/api/v1/auth/me", headers=owner).json()["id"])
+
+
+@pytest.mark.parametrize("cache_size", [2, 0])
+def test_concurrent_misses_share_one_download_and_check(
+    ml_settings: Settings, database: Database, storage: S3ObjectStorage, client: TestClient,
+    owner: dict[str, str], model: dict[str, Any], tracker: FakeTracker, cache_size: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    from app.services.ml import service as ml_service
+
+    ml_service.clear_model_cache()
+    settings = ml_settings.model_copy(update={"ml_model_cache_size": cache_size})
+    gated = _GatedTracker(tracker)
+
+    results = _predict_concurrently(
+        database, storage, settings, gated, _owner_id(client, owner), [model["model_id"]] * 6,
+        monkeypatch,
+    )  # fmt: skip
+
+    assert not [r for r in results if isinstance(r, Exception)], results
+    assert all(r == results[0] for r in results)
+    assert tracker.downloads == 1  # one download and one integrity check for six requests
+    assert not ml_service._loading  # nothing left in flight
+    assert len(ml_service._model_cache) == (1 if cache_size else 0)
+
+
+def test_a_failed_load_reaches_every_waiter_and_is_not_kept(
+    ml_settings: Settings, database: Database, storage: S3ObjectStorage, client: TestClient,
+    owner: dict[str, str], model: dict[str, Any], tracker: FakeTracker,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    from app.services.ml import service as ml_service
+    from app.services.ml.errors import MLTrackingUnavailableError
+
+    ml_service.clear_model_cache()
+    tracker.fail_download = True
+    owner_id = _owner_id(client, owner)
+
+    failed = _predict_concurrently(
+        database, storage, ml_settings, _GatedTracker(tracker), owner_id, [model["model_id"]] * 4,
+        monkeypatch,
+    )  # fmt: skip
+
+    assert all(isinstance(r, MLTrackingUnavailableError) for r in failed), failed
+    assert tracker.downloads == 1
+    tracker.fail_download = False  # the store is back: the next request loads normally
+    recovered = _predict_concurrently(
+        database, storage, ml_settings, _GatedTracker(tracker), owner_id, [model["model_id"]],
+        monkeypatch,
+    )  # fmt: skip
+    assert not isinstance(recovered[0], Exception)
+    assert tracker.downloads == 2
+
+
+def test_concurrent_loads_of_different_models_respect_the_capacity(
+    ml_settings: Settings, database: Database, storage: S3ObjectStorage, client: TestClient,
+    owner: dict[str, str], dataset: str, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    from app.services.ml import service as ml_service
+
+    ids = [train(client, owner, dataset, REGRESSION).json()["model_id"] for _ in range(3)]
+    ml_service.clear_model_cache()
+    # Three loads at once need three load places (the limit has its own test).
+    one_slot = ml_settings.model_copy(update={"ml_model_cache_size": 1, "ml_max_model_loads": 3})
+
+    results = _predict_concurrently(
+        database, storage, one_slot, _GatedTracker(tracker), _owner_id(client, owner), ids * 2,
+        monkeypatch,
+    )  # fmt: skip
+
+    assert not [r for r in results if isinstance(r, Exception)], results
+    assert tracker.downloads == 3  # one per model, shared by its two requests
+    assert len(ml_service._model_cache) == 1
+
+
+def test_a_stuck_download_is_never_repeated_by_its_waiters(
+    ml_settings: Settings, database: Database, storage: S3ObjectStorage, client: TestClient,
+    owner: dict[str, str], model: dict[str, Any], tracker: FakeTracker,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    from app.services.ml import service as ml_service
+    from app.services.ml.errors import MLTrackingUnavailableError
+
+    ml_service.clear_model_cache()
+    monkeypatch.setattr(ml_service.MLService, "_load_wait_seconds", lambda self: 0.5)
+    loads = _counted_loads(monkeypatch)
+    gated = _GatedTracker(tracker)  # the download hangs until the test releases it
+    owner_id, model_id = _owner_id(client, owner), model["model_id"]
+    results: list[Any] = [None] * 5
+
+    stuck = _start_predictions(database, storage, ml_settings, gated, owner_id, [model_id], results)
+    assert wait_until(lambda: gated.started == 1, 20)
+    waiters = _start_predictions(
+        database, storage, ml_settings, gated, owner_id, [model_id] * 2, results, offset=1
+    )
+    for thread in waiters:
+        thread.join(10)
+
+    # Past the download's own time bound its waiters answer 503 and download nothing.
+    assert all(isinstance(r, MLTrackingUnavailableError) for r in results[1:3]), results
+    assert results[1].status_code == 503
+    assert gated.started == 1
+    # The next request starts one new download in place of the stuck one; a request that
+    # comes while it runs waits for it instead of starting a third.
+    replacement = _start_predictions(
+        database, storage, ml_settings, gated, owner_id, [model_id], results, offset=3
+    )
+    assert wait_until(lambda: gated.started == 2, 20)
+    late = _start_predictions(
+        database, storage, ml_settings, gated, owner_id, [model_id], results, offset=4
+    )
+    assert wait_until(lambda: loads[-1].done.waiting == 1, 20)
+    gated.release.set()
+    for thread in (*stuck, *replacement, *late):
+        thread.join(30)
+
+    assert gated.started == 2  # never more than one download at a time for this model
+    assert all(isinstance(r, list) for r in (results[0], results[3], results[4])), results
+    assert results[3] == results[4] == results[0]
+    assert not ml_service._loading
 
 
 def test_prediction_issue_list_is_bounded(
@@ -499,3 +774,76 @@ def test_prediction_issue_list_is_bounded(
 
     assert response.status_code == 422
     assert len(response.json()["error"]["details"]) == 20
+
+
+def test_model_loads_beyond_the_limit_wait_for_a_free_place(
+    ml_settings: Settings, database: Database, storage: S3ObjectStorage, client: TestClient,
+    owner: dict[str, str], dataset: str, tracker: FakeTracker,
+) -> None:  # fmt: skip
+    from app.services.ml import service as ml_service
+
+    ids = [train(client, owner, dataset, REGRESSION).json()["model_id"] for _ in range(3)]
+    ml_service.clear_model_cache()
+    settings = ml_settings.model_copy(update={"ml_max_model_loads": 2})
+    assert ml_settings.ml_max_model_loads == 2  # the default
+    gated = _GatedTracker(tracker)
+    results: list[Any] = [None] * 3
+
+    threads = _start_predictions(
+        database, storage, settings, gated, _owner_id(client, owner), ids, results
+    )
+    assert wait_until(lambda: gated.started == 2, 20)  # the third waits for a place
+    gated.release.set()
+    for thread in threads:
+        thread.join(30)
+
+    assert all(isinstance(r, list) for r in results), results
+    assert gated.started == 3
+    assert gated.most_at_once == 2  # never more loads at once than the limit
+    assert ml_service._active_loads == 0
+
+
+def test_stuck_loads_keep_their_places_and_no_further_replacement_starts(
+    ml_settings: Settings, database: Database, storage: S3ObjectStorage, client: TestClient,
+    owner: dict[str, str], model: dict[str, Any], tracker: FakeTracker,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    from app.services.ml import service as ml_service
+    from app.services.ml.errors import MLTrackingUnavailableError
+
+    ml_service.clear_model_cache()
+    monkeypatch.setattr(ml_service.MLService, "_load_wait_seconds", lambda self: 0.5)
+    loads = _counted_loads(monkeypatch)
+    gated = _GatedTracker(tracker)  # every download hangs until the test releases them
+    owner_id, model_id = _owner_id(client, owner), model["model_id"]
+    results: list[Any] = [None] * 3
+
+    first = _start_predictions(database, storage, ml_settings, gated, owner_id, [model_id], results)
+    assert wait_until(lambda: gated.started == 1, 20)
+    assert wait_until(lambda: time.monotonic() - loads[0].started > 0.5, 5)  # stuck
+    second = _start_predictions(
+        database, storage, ml_settings, gated, owner_id, [model_id], results, offset=1
+    )  # a replacement, in the second place
+    assert wait_until(lambda: gated.started == 2, 20)
+    assert wait_until(lambda: time.monotonic() - loads[1].started > 0.5, 5)  # stuck too
+    started = time.monotonic()
+    third = _start_predictions(
+        database, storage, ml_settings, gated, owner_id, [model_id], results, offset=2
+    )
+    for thread in third:
+        thread.join(10)
+
+    # Both places are held by stuck loads: no third download, a 503 within the bound.
+    assert isinstance(results[2], MLTrackingUnavailableError), results
+    assert time.monotonic() - started < 2
+    assert gated.started == 2
+    assert ml_service._active_loads == 2
+    gated.release.set()
+    for thread in (*first, *second):
+        thread.join(30)
+
+    # The stuck loads ended: each verified like any load, their places free, the model kept.
+    assert all(isinstance(r, list) for r in results[:2]), results
+    assert ml_service._active_loads == 0
+    assert not ml_service._loading
+    assert len(ml_service._model_cache) == 1

@@ -1,0 +1,129 @@
+# Local smoke of the production stack (infrastructure/aws/smoke/run_smoke.py), layered on the
+# release bundle's compose.production.yml: the same images, settings (APP_ENV=production),
+# roles, networks, limits and health checks. Only what a laptop cannot have differs:
+#
+# - an S3 emulator (SeaweedFS) stands in for S3; the services reach it with a throwaway
+#   credentials file (AWS_SHARED_CREDENTIALS_FILE), never with the settings' static keys,
+#   which APP_ENV=production refuses;
+# - Docker's default logging instead of CloudWatch;
+# - data in tmpfs and binds under the run's folder, and the backups in a folder of the Docker
+#   host's own file system (ADA_SMOKE_BACKUPS, so Linux file modes apply as on the instance);
+#   one Docker volume, Redis's, as in production, so that a restart finds its data (removed
+#   with the run);
+# - other ports (18000, 18080), so it runs next to the development stack;
+# - PostgreSQL's limit is raised by its tmpfs data (it counts as the container's memory).
+# There is no IMDS, no IAM and no SSM here: those are checked on the instance (pre-flight).
+
+x-s3-client: &s3-client
+  S3_ENDPOINT_URL: http://s3:8333  # the application's setting
+  AWS_ENDPOINT_URL_S3: http://s3:8333  # plain boto3 (backup_to_s3.py)
+  AWS_SHARED_CREDENTIALS_FILE: /run/aws/credentials
+  AWS_CONFIG_FILE: /run/aws/config  # path-style addressing for the emulator
+
+services:
+  s3:
+    image: chrislusf/seaweedfs:4.47
+    # Small volumes, and enough of them, in its tmpfs (it counts free space in volume sizes).
+    command: ["server", "-s3", "-dir=/data", "-s3.port=8333", "-master.volumeSizeLimitMB=128",
+              "-volume.max=24"]
+    env_file: ["${ADA_RUN_DIR:?}/s3.env"]
+    tmpfs: [/data]
+    networks: [app]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8333/healthz"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  bucket-init:
+    image: ${ADA_BACKEND_IMAGE:?}
+    profiles: [tools]
+    command: ["python", "-m", "app.services.storage.init_bucket"]
+    env_file:
+      - ${ADA_SETTINGS_FILE:?}
+      - ${ADA_RUN_DIR:?}/config.env
+      - ${ADA_RUN_DIR:?}/app.env
+    environment: *s3-client
+    volumes: ["${ADA_RUN_DIR:?}/aws:/run/aws:ro"]
+    networks: [app]
+    depends_on:
+      s3:
+        condition: service_healthy
+
+  postgres:
+    logging: !reset {}
+    tmpfs: [/var/lib/postgresql/data]
+    volumes: !override
+      - ./postgres/production:/docker-entrypoint-initdb.d:ro
+      - ./postgres/production.conf:/etc/postgresql/production.conf:ro
+      - ./postgres:/scripts:ro
+      - ${ADA_SMOKE_BACKUPS:?}:/backups
+    mem_limit: 1g
+    memswap_limit: 1g
+
+  redis:
+    logging: !reset {}
+    # The production volume, not tmpfs: a restart must find what Redis's first start wrote
+    # (run_smoke.py, reboot()). The run removes it.
+    volumes: !override
+      - redis-data:/data
+      - ${ADA_RUN_DIR:?}/redis.conf:/usr/local/etc/redis/redis.conf:ro
+
+  mlflow:
+    logging: !reset {}
+    environment:
+      MLFLOW_S3_ENDPOINT_URL: http://s3:8333
+      MLFLOW_BOTO_CLIENT_ADDRESSING_STYLE: path
+      AWS_SHARED_CREDENTIALS_FILE: /run/aws/credentials
+      AWS_CONFIG_FILE: /run/aws/config
+    volumes: ["${ADA_RUN_DIR:?}/aws:/run/aws:ro"]
+    depends_on:
+      s3:
+        condition: service_healthy
+
+  api:
+    logging: !reset {}
+    environment: *s3-client
+    tmpfs: [/tmp]
+    volumes: !override
+      - ${ADA_RUN_DIR:?}/aws:/run/aws:ro
+    ports: !override
+      - "127.0.0.1:18000:8000"
+
+  worker:
+    logging: !reset {}
+    environment: *s3-client
+    tmpfs: [/tmp]
+    volumes: !override
+      - ${ADA_RUN_DIR:?}/aws:/run/aws:ro
+
+  frontend:
+    logging: !reset {}
+    ports: !override
+      - "127.0.0.1:18080:8080"
+
+  migrate:
+    logging: !reset {}
+
+  backup:
+    logging: !reset {}
+    environment: *s3-client
+    volumes: !override
+      - ${ADA_SMOKE_BACKUPS:?}:/backups:ro
+      - ./bin:/opt/ada/bin:ro
+      - ${ADA_RUN_DIR:?}/aws:/run/aws:ro
+
+  verify:
+    logging: !reset {}
+    volumes: !override
+      - ${ADA_SMOKE_BACKUPS:?}:/backups
+      - ./postgres:/scripts:ro
+
+  prepare-backups:
+    logging: !reset {}
+    volumes: !override
+      - ${ADA_SMOKE_BACKUPS:?}:/backups
+      - ./postgres:/scripts:ro
+
+  edge:
+    logging: !reset {}

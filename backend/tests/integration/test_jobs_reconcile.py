@@ -170,6 +170,7 @@ def test_the_celery_entrypoint_wires_the_worker(
         "JWT_SECRET": TEST_JWT_SECRET,
         "AWS_S3_BUCKET": "unit-test-bucket",
         "CELERY_BROKER_URL": "memory://",
+        "ADMISSION_STORE": "memory",  # no Redis behind this broker
         "LOG_FORMAT": "console",
     }.items():
         monkeypatch.setenv(name, value)

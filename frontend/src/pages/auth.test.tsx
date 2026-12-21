@@ -35,8 +35,11 @@ describe("authentication", () => {
     expect(screen.getByText(USER.email)).toBeInTheDocument();
     expect(getToken()).toBe("jwt-abc");
     expect(window.location.href).not.toContain("jwt-abc");
-    expect(calls.find((call) => call.path.startsWith("/datasets"))?.authorization).toBe(
-      "Bearer jwt-abc",
+    // The heading renders before the page asks for its list: wait for that request.
+    await waitFor(() =>
+      expect(calls.find((call) => call.path.startsWith("/datasets"))?.authorization).toBe(
+        "Bearer jwt-abc",
+      ),
     );
   });
 

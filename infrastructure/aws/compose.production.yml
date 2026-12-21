@@ -1,0 +1,354 @@
+# The production stack on one EC2 host (docs/aws.md). ada-stack.service starts it at boot and
+# bin/deploy.sh switches releases; nothing else runs `docker compose` on the host.
+#
+#   docker compose -p ada -f compose.production.yml \
+#     --env-file /run/ada/config.env --env-file /opt/ada/releases/<tag>/release.env up -d --wait
+#
+# Images come from ECR by digest: release.env (ada-install-bundle) names each one as
+# <repository>:<tag>@sha256:<digest>, the digests recorded when the release was pushed, so a
+# release always runs the same images. Settings: env/<environment>.env (not secret, in this
+# bundle). Secrets: /run/ada/*.env and /run/ada/redis.conf, written by fetch-secrets.sh from SSM
+# Parameter Store into tmpfs. Docker keeps a container's environment in its configuration under
+# /var/lib/docker (root only, on the encrypted disk): the env_file values reach the disk there
+# (docs/security.md).
+#
+# Nothing listens outside the host: the frontend and the API's probe are bound to 127.0.0.1
+# (reached through SSM port forwarding); the TLS edge is in the "public" profile, which the
+# private acceptance environment never starts. Networks:
+#   edge  frontend and api (and the edge proxy, public only)
+#   app   api, worker, mlflow and the backup job: the only network allowed to reach the
+#         instance metadata service (ada-imds-guard, by its bridge's name and subnet), for S3,
+#         ECR and CloudWatch. It sorts first by name, so the multi-homed api routes through it
+#   data  postgres and redis: internal, no route out at all
+#
+# Memory: per-container ceilings sized to each one's own measured peak with a margin. They
+# add up to more than the host has: admission control decides how many heavy steps run at
+# once, and the acceptance run (A3, A4) measures whether their peaks fit together. See
+# docs/aws.md, "Memory budget".
+
+name: ada
+
+x-logging: &logging
+  # CloudWatch Logs; non-blocking, so a logging outage can never stall a container's output.
+  driver: awslogs
+  options:
+    awslogs-region: ${ADA_AWS_REGION:?}
+    awslogs-group: ${ADA_LOG_GROUP:?}
+    tag: "{{.Name}}"
+    mode: non-blocking
+    max-buffer-size: 4m
+
+x-hardening: &hardening
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  logging: *logging
+
+x-backend: &backend
+  <<: *hardening
+  image: ${ADA_BACKEND_IMAGE:?}
+  env_file:
+    - ${ADA_SETTINGS_FILE:?}
+    - ${ADA_RUN_DIR:-/run/ada}/config.env
+    - ${ADA_RUN_DIR:-/run/ada}/app.env
+  cap_drop: [ALL]
+
+services:
+  postgres:
+    <<: *hardening
+    image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+    environment:
+      POSTGRES_USER: ada_admin
+      POSTGRES_DB: postgres
+      POSTGRES_INITDB_ARGS: --data-checksums
+    env_file: ["${ADA_RUN_DIR:-/run/ada}/postgres.env"]  # POSTGRES_PASSWORD and the three roles' passwords
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./postgres/production:/docker-entrypoint-initdb.d:ro
+      - ./postgres/production.conf:/etc/postgresql/production.conf:ro
+      - ./postgres:/scripts:ro
+      - backups:/backups
+    networks: [data]
+    # The entrypoint prepares the data directory as root, then runs as postgres.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    healthcheck:
+      # Over TCP: on an empty volume the image's init server answers on its socket only, then
+      # stops; healthy means the final server (and what depends on it starts after that one).
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U ada_admin -d postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    stop_grace_period: 60s
+    mem_limit: 640m
+    memswap_limit: 640m
+    cpus: 1.5
+    pids_limit: 200
+    oom_score_adj: -500
+
+  redis:
+    <<: *hardening
+    image: redis:7.4-alpine@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499
+    # noeviction: a full Redis refuses writes (admission fails closed) instead of silently
+    # dropping keys. The password comes from the tmpfs config file.
+    command: ["redis-server", "/usr/local/etc/redis/redis.conf", "--appendonly", "yes",
+              "--appendfsync", "everysec", "--save", "", "--maxmemory", "64mb",
+              "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis-data:/data
+      # Never created by Docker when missing (it would make a directory there): a Redis started
+      # before the secrets exist fails, and starts once they do.
+      - type: bind
+        source: ${ADA_RUN_DIR:-/run/ada}/redis.conf
+        target: /usr/local/etc/redis/redis.conf
+        read_only: true
+        bind: {create_host_path: false}
+    networks: [data]
+    # The image's redis user (uid 999, gid 1000) from the start, with no capability. Started as
+    # root, the image's entrypoint first runs `find` over /data to chown it; without
+    # CAP_DAC_READ_SEARCH it cannot enter the 0700 appendonlydir Redis creates on its first
+    # start, so every start after that one failed ("find: ./appendonlydir: Permission denied"),
+    # the first boot after a deployment included. A new volume takes /data's owner (999:1000)
+    # from the image; redis.conf is readable through gid 1000.
+    user: "999:1000"
+    cap_drop: [ALL]
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$(sed -n 's/^requirepass //p' /usr/local/etc/redis/redis.conf)\" redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    mem_limit: 96m
+    memswap_limit: 96m
+    cpus: 0.5
+    pids_limit: 64
+    oom_score_adj: -500
+
+  mlflow:
+    <<: *hardening
+    image: ${ADA_MLFLOW_IMAGE:?}
+    env_file: ["${ADA_RUN_DIR:-/run/ada}/mlflow.env"]  # MLFLOW_BACKEND_STORE_URI (ada_mlflow)
+    environment:
+      MLFLOW_SERVE_ARTIFACTS: "true"
+      MLFLOW_ARTIFACTS_DESTINATION: s3://${ADA_APP_BUCKET:?}/mlflow
+      MLFLOW_HOST: 0.0.0.0
+      MLFLOW_PORT: "5000"
+      MLFLOW_WORKERS: "1"
+      MLFLOW_SQLALCHEMYSTORE_POOL_SIZE: "3"
+      MLFLOW_SQLALCHEMYSTORE_MAX_OVERFLOW: "2"
+      MLFLOW_SERVER_ALLOWED_HOSTS: mlflow,mlflow:5000,localhost,localhost:*,127.0.0.1,127.0.0.1:*
+      AWS_DEFAULT_REGION: ${ADA_AWS_REGION:?}
+      OMP_NUM_THREADS: "2"
+      OPENBLAS_NUM_THREADS: "2"
+      MALLOC_ARENA_MAX: "2"
+    networks: [app, data]
+    cap_drop: [ALL]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    mem_limit: 448m
+    memswap_limit: 576m
+    cpus: 1.0
+    pids_limit: 128
+
+  api:
+    <<: *backend
+    environment:
+      # Connections: API 5 + 5, worker 3 + 2, MLflow 3 + 2, migrate 1 = at most 21 of the
+      # database's 40 (docs/database.md).
+      DB_POOL_SIZE: "5"
+      DB_MAX_OVERFLOW: "5"
+    read_only: true
+    volumes:
+      - api-tmp:/tmp  # spooled uploads and Parquet copies: on disk, never in memory (tmpfs)
+    networks: [edge, app, data]
+    ports:
+      - "127.0.0.1:8000:8000"  # the acceptance harness's latency probe; loopback only
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mlflow:
+        condition: service_healthy
+    stop_grace_period: 30s
+    mem_limit: 1408m
+    memswap_limit: 1792m
+    cpus: 2.0
+    pids_limit: 256
+    oom_score_adj: 200
+
+  worker:
+    <<: *backend
+    command: ["celery", "-A", "app.workers.main", "worker", "--queues", "analysis,ml"]
+    env_file:
+      - ${ADA_SETTINGS_FILE:?}
+      - ${ADA_RUN_DIR:-/run/ada}/config.env
+      - ${ADA_RUN_DIR:-/run/ada}/app.env
+      - ${ADA_RUN_DIR:-/run/ada}/llm.env  # LLM_API_KEY, for this service only: the one process that calls the model
+    # A stable name: after a restart the worker recognises and fails the jobs it was running.
+    hostname: worker
+    environment:
+      DB_POOL_SIZE: "3"
+      DB_MAX_OVERFLOW: "2"
+    read_only: true
+    volumes:
+      - worker-tmp:/tmp
+    networks: [app, data]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mlflow:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "celery --broker \"$$CELERY_BROKER_URL\" inspect ping --destination \"celery@$$HOSTNAME\" --timeout 10 > /dev/null"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+      start_period: 40s
+    stop_grace_period: 60s
+    mem_limit: 1408m
+    memswap_limit: 1664m
+    cpus: 2.0
+    pids_limit: 256
+    oom_score_adj: 200
+
+  frontend:
+    <<: *hardening
+    image: ${ADA_FRONTEND_IMAGE:?}
+    environment:
+      API_UPSTREAM: http://api:8000
+    read_only: true
+    tmpfs:  # owned by nginx (uid 101), which renders its configuration into conf.d at start
+      - /tmp:size=16m,uid=101,gid=101
+      - /var/cache/nginx:size=16m,uid=101,gid=101
+      - /etc/nginx/conf.d:size=1m,uid=101,gid=101
+    networks: [edge]
+    ports:
+      - "127.0.0.1:8080:8080"  # SSM port forwarding only; the security group has no inbound rule
+    cap_drop: [ALL]
+    depends_on:
+      api:
+        condition: service_healthy
+    mem_limit: 32m
+    memswap_limit: 32m
+    cpus: 0.5
+    pids_limit: 64
+
+  # --- one-off tools (never started by `up`) --------------------------------------------------
+
+  migrate:
+    <<: *backend
+    profiles: [tools]
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+    env_file:
+      - ${ADA_SETTINGS_FILE:?}
+      - ${ADA_RUN_DIR:-/run/ada}/config.env
+      - ${ADA_RUN_DIR:-/run/ada}/app.env
+      - ${ADA_RUN_DIR:-/run/ada}/migrate.env  # MIGRATION_DATABASE_URL (ada_migrator), for this service only
+    networks: [data]
+    mem_limit: 512m
+
+  backup:
+    <<: *backend
+    profiles: [tools]
+    restart: "no"
+    # Uploads complete backups with conditional writes (bin/backup_to_s3.py). Settings only:
+    # it needs no database or application secret.
+    entrypoint: ["python", "/opt/ada/bin/backup_to_s3.py"]
+    env_file: ["${ADA_RUN_DIR:-/run/ada}/config.env"]
+    # The backups belong to postgres (uid/gid 70, mode 0640 in a 0750 folder): the uploader
+    # (uid 10001) reads them through that group, and may not write there.
+    group_add: ["70"]
+    volumes:
+      - backups:/backups:ro
+      - ./bin:/opt/ada/bin:ro
+    networks: [app]
+    mem_limit: 256m
+
+  prepare-backups:
+    <<: *hardening
+    profiles: [tools]
+    restart: "no"
+    image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+    # The backups volume as backup.sh, the restore drill and the uploader need it: owned by
+    # postgres (70:70), 0750 (postgres/prepare-backups.sh). A new volume is root's (0755).
+    user: "0:0"
+    entrypoint: ["sh", "/scripts/prepare-backups.sh", "/backups"]
+    volumes:
+      - backups:/backups
+      - ./postgres:/scripts:ro
+    network_mode: none
+    cap_drop: [ALL]
+    # CHOWN and FOWNER to set owner and modes; DAC_READ_SEARCH to list the folder once it is
+    # postgres's 0750 (tests/permissions_check.py: without it the second run fails).
+    cap_add: [CHOWN, FOWNER, DAC_READ_SEARCH]
+    mem_limit: 32m
+
+  verify:
+    <<: *hardening
+    profiles: [tools]
+    restart: "no"
+    image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+    # The restore drill in a throwaway server of its own (infrastructure/docker/postgres).
+    user: postgres
+    entrypoint: ["sh", "/scripts/verify-backup.sh"]
+    volumes:
+      - backups:/backups
+      - ./postgres:/scripts:ro
+    network_mode: none
+    cap_drop: [ALL]
+    mem_limit: 384m
+
+  # --- public edge (later, with its own approval; never started in acceptance) ---------------
+
+  edge:
+    <<: *hardening
+    profiles: [public]
+    image: caddy:2.10-alpine
+    environment:
+      ADA_DOMAIN: ${ADA_DOMAIN:-}
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [edge]
+    ports:
+      - "80:80"
+      - "443:443"
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    depends_on:
+      frontend:
+        condition: service_healthy
+    mem_limit: 64m
+    memswap_limit: 64m
+    cpus: 0.5
+    pids_limit: 64
+
+# Fixed bridge names: the IMDS guard matches the app network's bridge by name.
+networks:
+  edge:
+    driver_opts: {com.docker.network.bridge.name: ada-edge}
+    ipam:
+      config: [{subnet: 10.90.1.0/24}]
+  app:
+    driver_opts: {com.docker.network.bridge.name: ada-app}
+    ipam:
+      config: [{subnet: 10.90.2.0/24}]
+  data:
+    internal: true
+    driver_opts: {com.docker.network.bridge.name: ada-data}
+    ipam:
+      config: [{subnet: 10.90.3.0/24}]
+
+volumes:
+  postgres-data:
+  redis-data:
+  backups:
+  api-tmp:
+  worker-tmp:
+  caddy-data:
+  caddy-config:

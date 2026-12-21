@@ -34,6 +34,7 @@ from app.agents.nodes import StopCheck, WorkflowInterruption
 from app.agents.outcome import workflow_outcome
 from app.agents.state import Route, WorkflowState
 from app.agents.workflow import AnalysisWorkflow, create_workflow_context
+from app.core.admission import waiting_as_job
 from app.core.config import Settings
 from app.core.logging import bind_context
 from app.db.database import Database
@@ -238,7 +239,13 @@ class JobRunner:
     def _execute(
         self, job: Job, job_type: JobType, question: str, deadline: float
     ) -> WorkflowState:
-        with self._database.session() as session:
+        stop_check = self._stop_check(job.id, deadline)
+        with (
+            self._database.session() as session,
+            # A job waits longer than a request for a training or query slot, and stops
+            # waiting when it is cancelled or reaches its deadline.
+            waiting_as_job(self._settings.admission_job_wait_seconds, stop_check),
+        ):
             context = create_workflow_context(
                 session=session,
                 storage=self._storage,
@@ -253,7 +260,7 @@ class JobRunner:
                 ml_tracker=self._ml_tracker,
                 tracer=self._tracer,
                 allowed_routes=ROUTES_BY_TYPE[job_type],
-                stop_check=self._stop_check(job.id, deadline),
+                stop_check=stop_check,
             )
             return AnalysisWorkflow(context).run(
                 owner_id=job.owner_id,

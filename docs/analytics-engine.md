@@ -206,7 +206,9 @@ Messages name columns and fields, **never filter values**.
 3. **Fetch the Parquet copy** through `ObjectStorage` into a temporary directory. The key must
    lie under `datasets/{dataset_id}/versions/{version_id}/` (defence in depth), and a missing
    object is `500 DATASET_DATA_UNAVAILABLE`.
-4. **Load only the referenced columns** with `pyarrow.parquet.read_table(columns=...)`.
+4. **Load only the referenced columns** with `pyarrow.parquet.read_table(columns=...)`. This
+   memory is Arrow's, outside DuckDB's `memory_limit`: only `QUERY_MAX_MEMORY_MB` (below)
+   bounds it.
 5. **Sandboxed DuckDB**, one fresh connection per query:
    - `:memory:` database; the table is **registered as an in-memory Arrow table** named
      `dataset`, so DuckDB never needs file access to see the data.
@@ -281,7 +283,8 @@ All are settings with safe defaults (`app/core/config.py`, overridable via envir
 | `ANALYSIS_MAX_RESULT_COLUMNS` | 50 | Keeps rows readable, and later keeps LLM context small. The dataset may have up to 500 columns: select what you need |
 | `ANALYSIS_MAX_PLAN_OPERATIONS` | 50 | Sum of selects, expression nodes, filters, `in` values, group keys, aggregations, having and order terms. Realistic plans use fewer than 15; this bounds compile time and SQL size for machine-generated plans |
 | `ANALYSIS_QUERY_TIMEOUT_SECONDS` | 10 | Datasets are ≤ 1M rows / ≤ 50 MB. Every sample-data query takes < 50 ms, so 10 s leaves a 200× margin while bounding a request thread |
-| `ANALYSIS_MEMORY_LIMIT_MB` | 512 | ≥ 4× the largest in-memory table an upload can produce, and still safe for several concurrent queries on a small host |
+| `ANALYSIS_MEMORY_LIMIT_MB` | 512 | ≥ 4× the largest in-memory table an upload can produce. It bounds DuckDB's own buffers only, not the Arrow table read in step 4 or the result's conversion; queries running at once are bounded by the query slots (admission) |
+| `QUERY_MAX_MEMORY_MB` | 0 (off) | Optional limit on the whole query child (`RLIMIT_DATA` above its starting size): above it the query answers `422 QUERY_RESOURCE_LIMIT` and the child is gone (tested). Off by default; set from measurements on the target server ([security.md](security.md#8-memory-what-is-limited-and-what-is-not)) |
 | `ANALYSIS_THREADS` | 2 | Per-query parallelism; bounds CPU use per request |
 
 The structural limits in section 2 (list sizes, expression depth, string length) are part of

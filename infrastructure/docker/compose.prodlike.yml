@@ -1,0 +1,245 @@
+# Production-like local stack: a memory and capacity rehearsal for a small server.
+#
+# Separate from the development stack (its own project name, network, volumes and ports),
+# so both can run side by side. Started and measured by scripts/memory_benchmark.py:
+#
+#   python scripts/memory_benchmark.py up          # throwaway credentials, images, stack
+#   python scripts/memory_benchmark.py run --out .benchmark-out/<name>
+#   python scripts/memory_benchmark.py stop        # containers stop; volumes are kept
+#
+# Like production: runtime images (no dev dependencies, no code mounts, no autoreload), no
+# API documentation, the small-server settings below, a fixed network whose proxies the API
+# trusts for client addresses, and every application container on the same two CPUs
+# (PRODLIKE_CPUSET, default "0,1"), like a 2-vCPU server.
+# Unlike production: the S3 emulator stands in for AWS S3 (outside the memory budget, on
+# other CPUs) and needs static keys, which APP_ENV=production refuses, so APP_ENV is
+# "local"; there is no TLS proxy; the API is also published on 127.0.0.1 for the latency
+# probe; and sign-ups per address are raised, as every smoke run registers new accounts.
+#
+# Memory limits per container default to a ceiling that measures without interfering;
+# `memory_benchmark.py up --enforce` sets limits that add up to the budget instead.
+
+name: ai-data-analyst-prodlike
+
+x-app-container: &app-container
+  cpuset: ${PRODLIKE_CPUSET:-0,1}
+  restart: unless-stopped
+
+x-backend-environment: &backend-environment
+  APP_ENV: local
+  API_DOCS_ENABLED: "false"
+  LOG_LEVEL: INFO
+  LOG_FORMAT: json
+  DATABASE_URL: postgresql+psycopg://ada:${PRODLIKE_POSTGRES_PASSWORD:?run scripts/memory_benchmark.py up}@postgres:5432/ada
+  JWT_SECRET: ${PRODLIKE_JWT_SECRET:?run scripts/memory_benchmark.py up}
+  AWS_REGION: us-east-1
+  AWS_S3_BUCKET: ada-prodlike
+  S3_ENDPOINT_URL: http://s3:8333
+  AWS_ACCESS_KEY_ID: ${PRODLIKE_S3_ACCESS_KEY:?run scripts/memory_benchmark.py up}
+  AWS_SECRET_ACCESS_KEY: ${PRODLIKE_S3_SECRET_KEY:?run scripts/memory_benchmark.py up}
+  # Fixed, not read from any .env: the rehearsal never calls a real language model.
+  LLM_PROVIDER: fake
+  MLFLOW_TRACKING_URI: http://mlflow:5000
+  CELERY_BROKER_URL: redis://redis:6379/0
+  LANGFUSE_ENABLED: "false"
+  LANGSMITH_TRACING: "false"
+  MLFLOW_DISABLE_TELEMETRY: "true"
+  API_TRUSTED_PROXIES: 10.89.0.0/24
+  REGISTER_MAX_PER_IP_PER_HOUR: ${PRODLIKE_REGISTER_PER_HOUR:-200}
+  # --- Small-server settings (2 vCPU, 2 GiB). Features and data limits are the defaults;
+  # these bound concurrency, per-task memory and thread pools instead. -------------------
+  # One job at a time: a second one waits in the queue instead of doubling the peak.
+  CELERY_WORKER_CONCURRENCY: ${PRODLIKE_CELERY_CONCURRENCY:-1}
+  # Hard memory limit of one isolated training process (the default is 2048).
+  ML_MAX_MEMORY_MB: ${PRODLIKE_ML_MAX_MEMORY_MB:-768}
+  ML_THREADS: "2"
+  # DuckDB's memory limit per query (the default is 512) and its threads.
+  ANALYSIS_MEMORY_LIMIT_MB: ${PRODLIKE_ANALYSIS_MEMORY_LIMIT_MB:-256}
+  ANALYSIS_THREADS: "2"
+  # Verified models kept in memory for predictions (the default is 8).
+  ML_MODEL_CACHE_SIZE: ${PRODLIKE_MODEL_CACHE_SIZE:-2}
+  # Native thread pools (OpenBLAS, OpenMP, Arrow) sized to the two CPUs instead of the
+  # machine's; at most two glibc malloc arenas per process.
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "2"
+  MALLOC_ARENA_MAX: "2"
+
+services:
+  postgres:
+    <<: *app-container
+    image: postgres:17-alpine
+    # The default 128 MB of shared buffers would be most of a small server's database share;
+    # the data a single small server holds fits in a quarter of it.
+    command: ["postgres", "-c", "shared_buffers=${PRODLIKE_PG_SHARED_BUFFERS:-32MB}"]
+    environment:
+      POSTGRES_USER: ada
+      POSTGRES_PASSWORD: ${PRODLIKE_POSTGRES_PASSWORD:?run scripts/memory_benchmark.py up}
+      POSTGRES_DB: ada
+      CREATE_TEST_DATABASE: "false"  # applies to a new data volume
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ada -d ada"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    mem_limit: ${PRODLIKE_POSTGRES_MEM:-1536m}
+    memswap_limit: ${PRODLIKE_POSTGRES_MEMSWAP:-1536m}
+
+  redis:
+    <<: *app-container
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes", "--save", ""]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    mem_limit: ${PRODLIKE_REDIS_MEM:-1536m}
+    memswap_limit: ${PRODLIKE_REDIS_MEMSWAP:-1536m}
+
+  # Stands in for AWS S3: not part of the server's memory budget, and on other CPUs.
+  s3:
+    image: chrislusf/seaweedfs:4.47
+    command: ["server", "-s3", "-dir=/data", "-s3.port=8333", "-master.volumeSizeLimitMB=1024"]
+    cpuset: ${PRODLIKE_S3_CPUSET:-2,3}
+    environment:
+      AWS_ACCESS_KEY_ID: ${PRODLIKE_S3_ACCESS_KEY:?run scripts/memory_benchmark.py up}
+      AWS_SECRET_ACCESS_KEY: ${PRODLIKE_S3_SECRET_KEY:?run scripts/memory_benchmark.py up}
+    volumes:
+      - s3-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8333/healthz"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  storage-init:
+    image: ai-data-analyst-backend:prodlike
+    build:
+      context: ../../backend
+      target: runtime
+    command: ["python", "-m", "app.services.storage.init_bucket"]
+    environment: *backend-environment
+    cpuset: ${PRODLIKE_CPUSET:-0,1}
+    depends_on:
+      s3:
+        condition: service_healthy
+    restart: "no"
+
+  migrate:
+    image: ai-data-analyst-backend:prodlike
+    command: ["alembic", "upgrade", "head"]
+    environment: *backend-environment
+    cpuset: ${PRODLIKE_CPUSET:-0,1}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      storage-init:
+        condition: service_completed_successfully
+    restart: "no"
+
+  mlflow:
+    <<: *app-container
+    image: ai-data-analyst-mlflow:prodlike
+    build: ./mlflow
+    environment:
+      MLFLOW_BACKEND_STORE_URI: postgresql://ada:${PRODLIKE_POSTGRES_PASSWORD:?run scripts/memory_benchmark.py up}@postgres:5432/mlflow
+      MLFLOW_SERVE_ARTIFACTS: "true"
+      MLFLOW_ARTIFACTS_DESTINATION: s3://ada-prodlike/mlflow
+      MLFLOW_HOST: 0.0.0.0
+      MLFLOW_PORT: "5000"
+      MLFLOW_WORKERS: "1"
+      MLFLOW_SQLALCHEMYSTORE_POOL_SIZE: "3"
+      MLFLOW_SQLALCHEMYSTORE_MAX_OVERFLOW: "2"
+      MLFLOW_SERVER_ALLOWED_HOSTS: mlflow,mlflow:5000,localhost,localhost:*,127.0.0.1,127.0.0.1:*
+      MLFLOW_S3_ENDPOINT_URL: http://s3:8333
+      MLFLOW_BOTO_CLIENT_ADDRESSING_STYLE: path
+      AWS_ACCESS_KEY_ID: ${PRODLIKE_S3_ACCESS_KEY:?run scripts/memory_benchmark.py up}
+      AWS_SECRET_ACCESS_KEY: ${PRODLIKE_S3_SECRET_KEY:?run scripts/memory_benchmark.py up}
+      AWS_DEFAULT_REGION: us-east-1
+      OMP_NUM_THREADS: "2"
+      OPENBLAS_NUM_THREADS: "2"
+      MALLOC_ARENA_MAX: "2"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      storage-init:
+        condition: service_completed_successfully
+    mem_limit: ${PRODLIKE_MLFLOW_MEM:-1536m}
+    memswap_limit: ${PRODLIKE_MLFLOW_MEMSWAP:-1536m}
+
+  api:
+    <<: *app-container
+    image: ai-data-analyst-backend:prodlike
+    environment:
+      <<: *backend-environment
+      # Connections: API 5 + 5, worker 3 + 2, MLflow 3 + 2, migrate 1 = at most 21 of the
+      # database's 40 (docs/database.md).
+      DB_POOL_SIZE: "5"
+      DB_MAX_OVERFLOW: "5"
+    ports:
+      - "127.0.0.1:${PRODLIKE_API_PORT:-8091}:8000"  # the latency probe only
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      mlflow:
+        condition: service_healthy
+    mem_limit: ${PRODLIKE_API_MEM:-1536m}
+    memswap_limit: ${PRODLIKE_API_MEMSWAP:-1536m}
+
+  worker:
+    <<: *app-container
+    image: ai-data-analyst-backend:prodlike
+    command: ["celery", "-A", "app.workers.main", "worker", "--queues", "analysis,ml"]
+    # A stable name: after a restart the worker recognises and fails the jobs it was running.
+    hostname: worker
+    environment:
+      <<: *backend-environment
+      DB_POOL_SIZE: "3"
+      DB_MAX_OVERFLOW: "2"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      mlflow:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "celery --broker \"$$CELERY_BROKER_URL\" inspect ping --destination \"celery@$$HOSTNAME\" --timeout 10 > /dev/null"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+      start_period: 30s
+    stop_grace_period: 60s
+    mem_limit: ${PRODLIKE_WORKER_MEM:-1536m}
+    memswap_limit: ${PRODLIKE_WORKER_MEMSWAP:-1536m}
+
+  frontend:
+    <<: *app-container
+    image: ai-data-analyst-frontend:prodlike
+    build: ../../frontend
+    ports:
+      - "127.0.0.1:${PRODLIKE_PORT:-8090}:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+    mem_limit: ${PRODLIKE_FRONTEND_MEM:-1536m}
+    memswap_limit: ${PRODLIKE_FRONTEND_MEMSWAP:-1536m}
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 10.89.0.0/24
+
+volumes:
+  postgres-data:
+  redis-data:
+  s3-data:

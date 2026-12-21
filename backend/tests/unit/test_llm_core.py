@@ -40,6 +40,7 @@ REQUIRED: dict[str, object] = {
     "database_url": UNREACHABLE_DATABASE_URL,
     "jwt_secret": TEST_JWT_SECRET,
     "aws_s3_bucket": "some-bucket",
+    "admission_store": "memory",
 }
 VALID_PLAN = DEMO_CATALOG["total revenue by category"]
 

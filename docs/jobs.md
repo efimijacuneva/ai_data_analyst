@@ -187,6 +187,20 @@ published. A side effect the attempt completes in the meantime is not undone: an
 that finishes training late leaves its MLflow run and model row (owned by the same user), which
 the failed job does not reference.
 
+A job's query or training step first takes an **admission slot** (shared with the API's
+uploads, queries and trainings: [security.md](security.md#7-admission-control-what-it-guarantees-and-where-that-ends)).
+A job waits for one at most `ADMISSION_JOB_WAIT_SECONDS` (600 s; with the training timeout it
+must stay below the soft limit, which settings validation enforces), also while Redis cannot
+be reached, checking before its first attempt, every 2 s and right after it got a slot whether
+it was cancelled or reached its deadline: a cancelled job stops waiting (any slot it got is
+returned) and ends `cancelled`; one that gets no slot in time fails as `SERVER_BUSY` (not
+retried: it already waited). The time spent waiting counts towards the job's limits.
+
+The step itself runs in a child process. While it runs, the job's cancellation and deadline
+are checked every 2 s, and the child is killed at once when either applies (the job ends
+`cancelled` or `JOB_TIMED_OUT`), or when the slot is lost; a lost slot fails the job as
+`SERVER_BUSY`, and a training step is never retried (its side effects may already exist).
+
 Every step inside a job is bounded on its own as before: DuckDB query timeout, result/row
 limits, ML training timeout (the training process is killed) and memory limit, model size, LLM
 timeout and retries. The job limits are an extra layer, not a replacement.

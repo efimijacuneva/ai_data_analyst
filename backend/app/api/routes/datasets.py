@@ -47,7 +47,10 @@ _NOT_FOUND: OpenAPIResponses = {404: _error("Dataset not found (or owned by anot
         415: _error("Not a supported CSV/XLSX file."),
         422: _error("Empty, malformed, or over the row/column limits."),
         429: _error("Upload rate limit reached (RATE_LIMITED); see Retry-After."),
-        503: _error("File storage unavailable."),
+        503: _error(
+            "File storage unavailable, or every upload slot stayed busy (SERVER_BUSY, "
+            "see Retry-After)."
+        ),
     },
     dependencies=[UploadRateLimit],
 )
