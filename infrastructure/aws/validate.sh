@@ -31,7 +31,13 @@ work_host="$(cd "$work" && (pwd -W 2> /dev/null || pwd))"  # for Docker and nati
 cache="${TF_PLUGIN_CACHE:-$work/plugins}"
 mkdir -p "$cache"
 cache_host="$(cd "$cache" && (pwd -W 2> /dev/null || pwd))"
-trap 'rm -rf "$work"' EXIT
+# Terraform runs as root in its container: on Linux (CI) the providers it caches in $work are
+# root's, and only a container can remove them (Docker Desktop's mounts hide this on Windows).
+cleanup() {
+  docker run --rm -v "$work_host:/w" --entrypoint rm "$TERRAFORM_IMAGE" -rf /w/plugins 2> /dev/null || :
+  rm -rf "$work"
+}
+trap cleanup EXIT
 failed=""
 step() {
   name="$1"

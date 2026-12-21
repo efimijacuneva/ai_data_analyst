@@ -24,6 +24,9 @@ dist/
 .venv/
 venv/
 env/
+# ...but not the AWS host's settings, which hold no secret: the host bundle and the
+# infrastructure checks are built from them (infrastructure/aws/env/acceptance.env).
+!infrastructure/aws/env/
 .python-version
 
 # Tooling caches / reports

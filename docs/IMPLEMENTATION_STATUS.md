@@ -1135,3 +1135,27 @@ before the switch had been taken, verified and uploaded; nothing was switched.
   append-only file;
 - `validate.sh` (with `PYTHON=python` on Windows): every step passes, the 412 infrastructure
   tests, the fresh host's first deployment and the 14 backup permission checks included.
+
+### The first CI run of the AWS files: a settings file git never had (2026-12-21)
+
+The pull request to `main` ran the AWS checks in CI for the first time (CI runs on pull requests
+to `main` and on `main`). Two jobs failed.
+
+- **Cause:** `.gitignore`'s `env/` (for Python virtual environments) also matched
+  `infrastructure/aws/env/`, so `acceptance.env`, the host's settings (no secret), was never
+  committed. Everything built from the laptop's working tree had it: the releases, the
+  deployments and every local check. A clean checkout did not: the host bundle image could not
+  be built ("/infrastructure/aws/env": not found), and the production compose config, the
+  infrastructure tests (100 errors) and the fresh host failed.
+- **Fix:** `.gitignore` lets `infrastructure/aws/env/` through; `acceptance.env` is committed as
+  the released bundles hold it. `.env` and `infrastructure/docker/.env.prodlike` stay ignored.
+- **Also:** on Linux the Terraform container (root) leaves the provider cache root's, and
+  `validate.sh`'s cleanup could not remove it ("Permission denied" after the summary; it did not
+  change the result). A container now removes it.
+
+**Verified** (locally, no AWS call), on a fresh clone in a Linux Docker-in-Docker container as
+an unprivileged user, as on the CI runner:
+- unchanged: the same three failures as CI and the cleanup's "Permission denied";
+- with the fix: the host bundle image builds, every `validate.sh` step passes and nothing is
+  left in `/tmp`;
+- Trivy, as CI runs it: no fixable CRITICAL in the four images of `sha-51f28eb…`.
