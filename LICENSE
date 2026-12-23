@@ -1,0 +1,28 @@
+Copyright (c) 2026 Efimija Cuneva
+All rights reserved.
+
+This repository is public so that the work can be seen, for example by prospective
+employers. Being able to see it does not give anyone the right to use it.
+
+You may:
+  - read the source code and the documentation;
+  - clone the repository and run it on your own computer, only to evaluate the work.
+
+Without the prior written permission of the copyright holder, you may not use, copy,
+modify, merge, publish, distribute, sublicense or sell this software, its documentation,
+or any part of them, in any form or for any other purpose.
+
+GitHub's Terms of Service let GitHub users view and fork public repositories on GitHub.
+That permission covers GitHub only and grants no other right; a fork may not be used for
+anything this notice does not allow.
+
+The third-party software this project depends on (listed in backend/uv.lock and
+frontend/package-lock.json) belongs to its authors and is used under its own licenses.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE
+OR ITS USE.
+
+To ask for permission, contact the copyright holder through GitHub.

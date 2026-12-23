@@ -229,8 +229,8 @@ target_column, model_family, predictions[{prediction, probabilities?}]}`.
 | GET | `/api/v1/reports/{report_id}` | 200 | *planned*: report content + artifact links |
 | GET | `/api/v1/artifacts/{artifact_id}/download` | 200 / 307 | *planned*: stream or presigned redirect (for the frontend) |
 
-The two "supports the frontend" endpoints are small additions to the brief's list. The UI
-needs them to show the current user and to display charts without exposing the bucket.
+Two endpoints exist for the frontend: the UI needs them to show the current user and to
+display charts without exposing the bucket.
 
 ## 8. Job status lifecycle
 

@@ -339,3 +339,9 @@ reference: [docs/api.md](docs/api.md) and the live OpenAPI spec at `/docs`.
 | [runbook.md](docs/runbook.md) | the owner's procedure: gates G1 and G2, pre-flight, acceptance run, operation, teardown |
 | [decisions.md](docs/decisions.md) | architecture decision records |
 | [IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md) | implementation status and acceptance checklist |
+
+## License
+
+Copyright (c) 2026 Efimija Cuneva. All rights reserved. The code is public so that the work
+can be seen; it may not be used, copied or distributed without permission. See
+[LICENSE](LICENSE).
